@@ -224,7 +224,7 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
   <nav class="nav" id="nav">
     <button data-tab="overview" class="on"><span class="ico">◉</span>概览</button>
     <button data-tab="tasks"><span class="ico">▤</span>任务<span class="badge" id="badgeTasks">0</span></button>
-    <button data-tab="sessions"><span class="ico">◈</span>会话绑定</button>
+    <button data-tab="sessions"><span class="ico">◈</span>成员绑定</button>
     <button data-tab="config"><span class="ico">⚙</span>配置</button>
     <button data-tab="doctor"><span class="ico">✚</span>自检</button>
     <button data-tab="logs"><span class="ico">≡</span>日志</button>
@@ -342,12 +342,12 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
       </div>
     </section>
 
-    <!-- 会话绑定 -->
+    <!-- 成员绑定 -->
     <section class="pane" id="pane-sessions">
       <div class="card">
         <header>
-          <h2>每个成员绑哪个会话</h2>
-          <span class="hint">一个应用开着五个对话，只有其中一个该进群</span>
+          <h2>每个成员盯哪个 Codex 任务</h2>
+          <span class="hint">一个应用开着五个任务，只有其中一个该进群</span>
         </header>
         <div class="pad">
           <div class="grid g3" id="sessionCards"></div>
@@ -625,7 +625,7 @@ function av(id, name){
 const TITLES = {
   overview: ['概览', '服务状态、成员、访问地址'],
   tasks:    ['任务', '排队、运行、失败的任务都在这里'],
-  sessions: ['会话绑定', '每个成员绑到哪个会话'],
+  sessions: ['成员绑定', '哪个 Codex 任务进群'],
   config:   ['配置', '改完保存即生效，端口除外'],
   doctor:   ['自检', '环境检查与调试端口探测'],
   logs:     ['日志', '事件流与运行日志'],
@@ -758,7 +758,7 @@ async function taskAction(tid, action, to){
   } catch (e) { toast(e.message, true); }
 }
 
-/* ---------------------------------------------------------------- 会话绑定 */
+/* ---------------------------------------------------------------- 成员绑定 */
 async function loadSessions(){
   const d = await api('/config');
   CFG = d.config;
@@ -778,11 +778,19 @@ function renderSessionCards(){
     let fields = '';
     if (aid === 'codex') {
       fields = `
+        <div class="field"><label>从本机 Codex 任务里选</label>
+          <div class="row" style="gap:8px">
+            <select id="sessPick" class="grow" onchange="pickSession(this.value)">
+              <option value="">— 点右边按钮扫描 —</option>
+            </select>
+            <button class="btn" onclick="scanSessions()">扫描本机任务</button>
+          </div>
+        </div>
         <div class="field"><label>thread id</label>
-          <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="th_abc123"></div>
+          <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="01a22ce5-..."></div>
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-        <span class="tip">填了 id 才会替换 <code>{session}</code>；留空就是普通 --continue。</span>`;
+        <span class="tip">填了 id，下次派活就走 <code>exec resume &lt;id&gt;</code> 接着那个对话往下说；留空则是房间自己新开一条。</span>`;
     } else if (aid === 'antigravity') {
       fields = `
         <div class="field"><label>期望标题（含片段即可）</label>
@@ -815,6 +823,45 @@ document.getElementById('sessionCards').addEventListener('click', e => {
   const seg = b.closest('.seg.mode');
   seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
 });
+
+/* ------------------------------------------------- 扫本机会话 → 变成群成员 */
+let SCANNED = {};
+
+async function scanSessions(){
+  const sel = document.getElementById('sessPick');
+  if (sel) { sel.innerHTML = '<option value="">扫描中…</option>'; sel.disabled = true; }
+  try {
+    const d = await api('/sessions/scan?limit=20');
+    SCANNED = {};
+    (d.sessions || []).forEach(s => { SCANNED[s.id] = s; });
+    if (!d.count) {
+      if (sel) { sel.innerHTML = '<option value="">没扫到会话</option>'; sel.disabled = false; }
+      toast('~/.codex/sessions 里没有可用的任务', true);
+      return;
+    }
+    if (sel) {
+      sel.innerHTML = '<option value="">— 选一个任务 —</option>' + d.sessions.map(s => {
+        const dir = (s.cwd || '').split('/').filter(Boolean).pop() || '';
+        return `<option value="${esc(s.id)}">${esc(s.when)} · ${esc(dir)} · ${esc(s.title)}</option>`;
+      }).join('');
+      sel.disabled = false;
+    }
+    toast(`扫到 ${d.count} 个任务`);
+  } catch (e) {
+    if (sel) { sel.innerHTML = '<option value="">扫描失败</option>'; sel.disabled = false; }
+    toast(e.message, true);
+  }
+}
+
+function pickSession(id){
+  const s = SCANNED[id];
+  if (!s) return;
+  const idInp = document.querySelector('input[data-s="codex"][data-k="id"]');
+  const lbInp = document.querySelector('input[data-s="codex"][data-k="label"]');
+  if (idInp) idInp.value = s.id;
+  if (lbInp && !lbInp.value.trim()) lbInp.value = s.title.slice(0, 16);
+  toast('已填入，点「保存绑定」就生效');
+}
 
 async function saveSessions(){
   const session_mode = {};

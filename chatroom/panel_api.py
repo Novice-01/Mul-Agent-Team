@@ -382,6 +382,21 @@ async def doctor(request: Request):
     }
 
 
+@router.get("/sessions/scan")
+async def scan_sessions(request: Request, limit: int = 20):
+    """列出本机最近的 Codex 会话，给"把某个对话变成群成员"用。
+
+    只读 ~/.codex/sessions，不碰会话内容本身。
+    """
+    guard(request)
+    try:
+        import codex_sessions
+        rows = await asyncio.to_thread(codex_sessions.list_sessions, min(max(limit, 1), 100))
+    except Exception as exc:
+        raise HTTPException(400, f"扫描失败：{exc}")
+    return {"ok": True, "count": len(rows), "sessions": rows}
+
+
 @router.post("/probe")
 async def probe(request: Request):
     """探一个调试端口，把页面列表还给面板，顺便看看能不能认出是哪个应用。"""
