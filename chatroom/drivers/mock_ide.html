@@ -1,10 +1,18 @@
 <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>Mock IDE</title>
-<style>body{font:14px system-ui;padding:20px}#log div{border-bottom:1px solid #eee;padding:6px 0}</style>
+<style>body{font:14px system-ui;padding:20px}#log div,#ce-log div{border-bottom:1px solid #eee;padding:6px 0}
+#ce{border:1px solid #ccc;min-height:42px;padding:6px;width:320px}
+#ce-send{display:inline-block;margin-top:6px;padding:4px 12px;border:1px solid #999;border-radius:4px;cursor:pointer}</style>
 </head><body>
 <h3>Mock Agent Panel</h3>
 <textarea id="prompt" rows="3" cols="50" placeholder="Ask the agent..."></textarea>
 <button id="send">Send</button>
 <div id="log"></div>
+
+<h3>受控编辑器（模拟 WorkBuddy 的聊天框）</h3>
+<div id="ce" contenteditable="true"></div>
+<div id="ce-send" aria-disabled="true">发送</div>
+<div id="ce-log"></div>
+
 <script>
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('prompt').value.trim();
@@ -15,5 +23,43 @@ document.getElementById('send').onclick = () => {
   document.getElementById('prompt').value = '';
   setTimeout(() => { d.textContent += ' (done)'; }, 400);
 };
+</script>
+<script>
+/* 受控编辑器：DOM 只是 model 的渲染结果。
+   只接受「可信」输入（真实键盘 / IME / CDP Input 通道）。
+   脚本派发的 InputEvent（isTrusted=false）和直接改 textContent 都不改变
+   model——于是画面里有字，发送键却一直是禁用的。WorkBuddy 那个输入框
+   就是这个行为，用它来复现「字看得见、发不出去」的坑。 */
+(function () {
+  var model = '';
+  var ce = document.getElementById('ce');
+  var btn = document.getElementById('ce-send');
+  var log = document.getElementById('ce-log');
+
+  function sync() {
+    var empty = !model.trim();
+    btn.setAttribute('aria-disabled', empty ? 'true' : 'false');
+    btn.style.opacity = empty ? '.45' : '1';
+  }
+
+  ce.addEventListener('input', function (e) {
+    if (!e.isTrusted) return;          // 关键：伪造的 input 一律不理
+    model = ce.innerText;
+    sync();
+  });
+
+  btn.addEventListener('click', function () {
+    if (!model.trim()) return;
+    var d = document.createElement('div');
+    d.textContent = 'Echo: ' + model;
+    log.appendChild(d);
+    ce.textContent = '';
+    model = '';
+    sync();
+    setTimeout(function () { d.textContent += ' (done)'; }, 300);
+  });
+
+  sync();
+})();
 </script>
 </body></html>
