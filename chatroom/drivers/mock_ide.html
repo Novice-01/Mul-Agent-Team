@@ -19,6 +19,12 @@
 <button id="v-send">Send</button>
 <div id="v-log"></div>
 
+<h3>多段助手回复（reply 选择器命中多个节点）</h3>
+<div class="asst" data-asst="true">第一条旧回复</div>
+<div class="asst" data-asst="true">第二条旧回复</div>
+<textarea id="m-prompt" rows="2" cols="50"></textarea>
+<button id="m-send">Send</button>
+
 <script>
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('prompt').value.trim();
@@ -88,6 +94,24 @@ document.getElementById('send').onclick = () => {
     d.textContent = 'Echo: ' + t;
     log.appendChild(d);
     setTimeout(function () { d.textContent += ' (done)'; }, 300);
+  };
+})();
+</script>
+<script>
+/* 多段回复：reply 选择器（如 [data-assistant-content]）会同时命中历史回复，
+   老代码只取 querySelector 的第一个节点，新回复出现后文本毫无变化，
+   diff 恒为空 → 一直等到 timeout 才返回「无输出」。 */
+(function () {
+  var p = document.getElementById('m-prompt');
+  document.getElementById('m-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    var d = document.createElement('div');
+    d.className = 'asst';
+    d.setAttribute('data-asst', 'true');
+    d.textContent = 'Echo: ' + t + ' (done)';
+    document.body.appendChild(d);
+    p.value = '';
   };
 })();
 </script>

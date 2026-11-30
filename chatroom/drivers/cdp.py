@@ -144,7 +144,18 @@ class CDPDriver:
         return cur[i:]
 
     def _read_js(self, sel: str) -> str:
-        return f"(()=>{{const e=document.querySelector({json.dumps(sel)});return e?e.innerText:''}})()"
+        """读选择器命中的全部节点并拼接。
+
+        原来用 querySelector 只取第一个——reply 选择器形如
+        `[data-assistant-content="true"]`，对话里每条助手回复都命中它，
+        于是**永远读到最早的那条**：新回复出现后文本不变，diff 为空，
+        ask() 一路等到 timeout（300 s）才返回「无输出」。
+        改成拼接全部命中节点，新内容就落在末尾，diff 才看得见。
+        """
+        return f"""(()=>{{const ns=document.querySelectorAll({json.dumps(sel)});
+  if(!ns.length) return '';
+  if(ns.length===1) return ns[0].innerText;
+  return Array.from(ns).map(e=>e.innerText||'').join('\\n');}})()"""
 
     def _read_input_js(self, sel: str) -> str:
         """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。

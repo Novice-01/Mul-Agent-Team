@@ -83,20 +83,20 @@ async def run() -> None:
     }
     driver = CDPDriver(cfg)
     await driver.connect()
-    print("[1/8] 已连上页面")
+    print("[1/9] 已连上页面")
 
     chunks = []
     r1 = await driver.ask("你好，介绍一下自己", on_chunk=lambda d: chunks.append(d))
     assert "Echo: 你好，介绍一下自己" in r1, r1
     assert "done" in r1, r1
-    print("[2/8] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
+    print("[2/9] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
 
     r2 = await driver.ask("第二轮")
     assert "Echo: 第二轮" in r2, r2
     assert "你好" not in r2, f"第二轮不该重复上一轮内容：{r2}"
-    print("[3/8] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
+    print("[3/9] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
 
-    print(f"[4/8] 流式回调收到 {len(chunks)} 段")
+    print(f"[4/9] 流式回调收到 {len(chunks)} 段")
 
     # 写入要兼容各种输入框。真实踩过的坑：WorkBuddy 的聊天框是
     # div[contenteditable]，老代码直接拿 HTMLInputElement 的 value setter
@@ -115,7 +115,7 @@ async def run() -> None:
         assert st == "ok", f"{sel} 写入返回 {st}"
         assert (got or "").strip() == "hello", f"{sel} 内容不对：{got!r}"
     assert await driver.type_text("#not-here", "x") == "missing"
-    print("[5/8] textarea / input / contenteditable 写入均正常，缺失时返回 missing")
+    print("[5/9] textarea / input / contenteditable 写入均正常，缺失时返回 missing")
 
     # 受控编辑器（mock 页面里那段：非可信 input 一律不理）。
     # 这是「字看得见、发送键却一直禁用、手动也发不出去」那个 bug 的回归测试：
@@ -126,7 +126,7 @@ async def run() -> None:
     assert await dce.send_disabled("#ce-send") is True, "一开始发送键应该是禁用的"
     r4 = await dce.ask("受控编辑器也要能发")
     assert "Echo: 受控编辑器也要能发" in r4, r4
-    print("[6/8] 受控编辑器（拒绝非可信输入）也能正常发送并读回")
+    print("[6/9] 受控编辑器（拒绝非可信输入）也能正常发送并读回")
     await dce.close()
 
     # 虚拟滚动列表：用户气泡总数恒为 1，「条数 +1」这个判据永远不成立。
@@ -140,7 +140,7 @@ async def run() -> None:
     assert "Echo: 虚拟列表也要认得出已发送" in rv, rv
     sent = int(await dv.eval("window.__v_sent") or 0)
     assert sent == 1, f"同一条消息被发送了 {sent} 次（虚拟列表导致误判重发）"
-    print("[7/8] 虚拟滚动列表只发送一次，没有误判重发")
+    print("[7/9] 虚拟滚动列表只发送一次，没有误判重发")
     await dv.close()
 
     # 没配 reply 时退化成整页差分，也要能用
@@ -149,8 +149,18 @@ async def run() -> None:
     await d2.connect()
     r3 = await d2.ask("无回复区也能读")
     assert "Echo: 无回复区也能读" in r3, r3
-    print("[8/8] 无 reply 配置时，整页差分同样可用")
+    print("[8/9] 无 reply 配置时，整页差分同样可用")
     await d2.close()
+
+    # reply 选择器会同时命中历史回复：老代码 querySelector 只读第一个节点，
+    # 新回复出现后文本不变，diff 恒为空 → 死等到 timeout 返回「无输出」。
+    cfg_m = dict(cfg, input="#m-prompt", send="#m-send", reply="[data-asst]", timeout=15)
+    dm = CDPDriver(cfg_m)
+    await dm.connect()
+    rm = await dm.ask("多段回复要读到最新那条")
+    assert "Echo: 多段回复要读到最新那条" in rm, f"没读到最新回复，只拿到：{rm!r}"
+    print("[9/9] reply 命中多个节点时能读到最新一条")
+    await dm.close()
 
     await driver.close()
     print("\n驱动验证通过。")
