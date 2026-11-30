@@ -15,7 +15,8 @@ import sys
 import urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-CFG = os.path.join(BASE, "config.json")
+CFG = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json")
+DB = os.environ.get("CHATROOM_DB") or os.path.join(BASE, "chatroom.db")
 
 OK, BAD, WARN = "✓", "✗", "!"
 results: list[tuple[str, str, str]] = []
@@ -75,8 +76,19 @@ def check_config() -> dict | None:
     return cfg
 
 
-def check_port(cfg: dict) -> None:
+def check_port(cfg: dict, own_port: int | None = None) -> None:
     port = int(cfg.get("port") or 8090)
+    if own_port and port == int(own_port):
+        # 面板里跑自检时服务已经在自己占着这个端口，绑不上是正常的
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1.5)
+            try:
+                s.connect(("127.0.0.1", port))
+                add(OK, f"端口 {port}", "本服务正在监听")
+                return
+            except OSError:
+                add(BAD, f"端口 {port}", "配置里是这个端口，但本机连不上，服务可能没起来")
+                return
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -86,8 +98,19 @@ def check_port(cfg: dict) -> None:
             add(BAD, f"端口 {port}", f"被占用或系统保留（{exc.errno}），改 config.json 的 port")
 
 
+def check_desktop() -> None:
+    """桌面窗口是可选的：没装就退回浏览器打开，不影响服务。"""
+    try:
+        import webview
+        ver = getattr(webview, "__version__", "")
+        add(OK, "桌面窗口 pywebview", ver or "已安装")
+    except Exception:
+        add(WARN, "桌面窗口 pywebview",
+            "未安装 → 面板仍可用浏览器打开；要原生窗口就跑 pip install -r requirements-desktop.txt")
+
+
 def check_db() -> None:
-    path = os.path.join(BASE, "chatroom.db")
+    path = DB
     try:
         with open(path, "a", encoding="utf-8"):
             pass
@@ -144,6 +167,7 @@ def check_drivers(cfg: dict) -> None:
 def main() -> None:
     check_python()
     check_imports()
+    check_desktop()
     cfg = check_config()
     if cfg:
         check_port(cfg)

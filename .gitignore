@@ -4,6 +4,8 @@ config.json
 *.db-wal
 *.db-shm
 *.log
+# 面板改配置前的自动备份，同样是 config 副本（含口令）
+backups/
 
 # Python 运行时
 .venv/

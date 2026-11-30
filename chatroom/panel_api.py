@@ -1,0 +1,524 @@
+"""桌面面板的后端接口。
+
+面板和手机端是同一个服务，但权限完全不同：面板能改 config.json，而
+config.json 里的 codex_cmd 就是一条要执行的命令——改它等于能在这台机器上
+跑任意命令。所以面板接口比手机端严一档，必须同时满足：
+
+  1. 来源是 loopback（127.0.0.1 / ::1）。隧道把 8090 捅到公网之后，
+     手机走的是 100.x 的地址，进不了这些接口。
+  2. token 正确（和手机端同一套）。
+
+路由挂在 /api/panel 下。server.py 用 configure() 注入运行期对象后 include，
+这样不用反向 import server，避免循环依赖。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import platform
+import shutil
+import time
+from datetime import datetime
+
+from fastapi import APIRouter, HTTPException, Request
+
+router = APIRouter(prefix="/api/panel")
+
+_ctx: dict = {}
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+VERSION = "1.1"
+
+
+def configure(**kw) -> None:
+    """由 server.py 注入：db / cfg_path / base / auth / apply_config / dispatch / live_cfg / sessions / logs / started_at"""
+    _ctx.update(kw)
+
+
+# ---------------------------------------------------------------- 守卫
+def _host(request: Request) -> str:
+    return (request.client.host if request.client else "") or ""
+
+
+def guard(request: Request) -> None:
+    host = _host(request)
+    if host not in LOOPBACK:
+        raise HTTPException(
+            status_code=403,
+            detail=f"面板只能在服务端本机打开（当前来源 {host or '未知'}）",
+        )
+    _ctx["auth"](request)
+
+
+# ---------------------------------------------------------------- 配置读写
+def _cfg_path() -> str:
+    return _ctx["cfg_path"]
+
+
+def _read_cfg() -> dict:
+    with open(_cfg_path(), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def validate(cfg: dict) -> list[str]:
+    """只挡会让服务起不来的错误，不追求大而全。"""
+    errs: list[str] = []
+    if not isinstance(cfg, dict):
+        return ["顶层必须是 JSON 对象"]
+
+    token = cfg.get("token")
+    if not isinstance(token, str):
+        errs.append("token 必须是字符串")
+    elif not token:
+        errs.append("token 不能为空（为空等于谁都能进）")
+
+    port = cfg.get("port")
+    if not isinstance(port, int) or isinstance(port, bool):
+        errs.append("port 必须是整数")
+    elif not (1 <= port <= 65535):
+        errs.append("port 必须在 1–65535 之间")
+
+    cmd = cfg.get("codex_cmd")
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
+        errs.append("codex_cmd 必须是非空字符串数组，例如 [\"codex\", \"exec\", \"{prompt}\"]")
+
+    modes = cfg.get("session_mode")
+    if modes is not None:
+        if not isinstance(modes, dict):
+            errs.append("session_mode 必须是对象")
+        else:
+            for aid, mode in modes.items():
+                if mode not in ("duplex", "cooperative", "cdp"):
+                    errs.append(f"session_mode.{aid} 只能是 duplex / cooperative / cdp")
+
+    sched = cfg.get("scheduler")
+    if sched is not None:
+        if not isinstance(sched, dict):
+            errs.append("scheduler 必须是对象")
+        else:
+            for k in ("tick", "nudge_after", "reassign_after", "offline_after"):
+                v = sched.get(k)
+                if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
+                    errs.append(f"scheduler.{k} 必须是非负整数")
+
+    agents = cfg.get("auto_agents")
+    if agents is not None:
+        if not isinstance(agents, list) or not all(a in ("codex", "workbuddy", "antigravity") for a in agents):
+            errs.append("auto_agents 只能是 codex / workbuddy / antigravity 的组合")
+
+    return errs
+
+
+def _backup_dir() -> str:
+    """备份放在 config.json 旁边，而不是代码目录——换配置跑测试时不会污染仓库。"""
+    return os.path.join(os.path.dirname(_cfg_path()) or _ctx["base"], "backups")
+
+
+def _backup() -> str:
+    """配置每次改动前留一份，出问题能翻回去。"""
+    base = _backup_dir()
+    os.makedirs(base, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(base, f"config-{stamp}.json")
+    try:
+        shutil.copy2(_cfg_path(), dest)
+    except Exception:
+        return ""
+    olds = sorted(f for f in os.listdir(base) if f.startswith("config-") and f.endswith(".json"))
+    for f in olds[:-10]:                       # 只留最近 10 份
+        try:
+            os.remove(os.path.join(base, f))
+        except OSError:
+            pass
+    return dest
+
+
+def _save(cfg: dict) -> str:
+    errs = validate(cfg)
+    if errs:
+        raise HTTPException(400, "；".join(errs))
+    backup = _backup()
+    tmp = _cfg_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, _cfg_path())              # 原子替换，避免半截文件
+    _ctx["apply_config"](cfg)
+    return backup
+
+
+# ---------------------------------------------------------------- 概览
+def _size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _human(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+    return f"{n:.1f} GB"
+
+
+def _db_path() -> str:
+    return getattr(_ctx["db"], "DB_PATH", os.path.join(_ctx["base"], "chatroom.db"))
+
+
+def _warnings(cfg: dict, sessions: dict) -> list[dict]:
+    out: list[dict] = []
+
+    token = str(cfg.get("token") or "")
+    if not token:
+        out.append({"level": "bad", "text": "没有设置 token，任何拿到地址的人都能发指令"})
+    elif len(token) < 16:
+        out.append({"level": "warn", "text": f"token 只有 {len(token)} 位，建议 32 位随机串"})
+
+    wd = cfg.get("workdir") or ""
+    if wd and not os.path.isdir(wd):
+        out.append({"level": "bad", "text": f"工作目录不存在：{wd}，agent 会在错误的位置干活"})
+
+    drivers = cfg.get("drivers") or {}
+    for aid in ("antigravity", "workbuddy"):
+        if sessions.get(aid) == "cdp":
+            d = drivers.get(aid) or {}
+            if not d.get("cdp_url"):
+                out.append({"level": "bad", "text": f"{aid} 走 cdp 但没配 cdp_url"})
+            elif str(d.get("input") or "").startswith("<") or not d.get("input"):
+                out.append({"level": "warn", "text": f"{aid} 的 input 选择器还没填，跑一次自动发现"})
+
+    try:
+        import webview  # noqa: F401
+    except Exception:
+        out.append({"level": "warn", "text": "没装 pywebview，桌面窗口开不起来（面板仍可用浏览器打开）"})
+
+    db_path = _db_path()
+    if _size(db_path) > 50 * 1024 * 1024:
+        out.append({"level": "warn", "text": f"数据库已 {_human(_size(db_path))}，可以清理一下旧事件"})
+
+    return out
+
+
+@router.get("/overview")
+async def overview(request: Request):
+    guard(request)
+    cfg = _ctx["live_cfg"]()
+    sessions = _ctx["sessions"]()
+    dbm = _ctx["db"]
+    port = int(cfg.get("port") or 8090)
+    token = str(cfg.get("token") or "")
+    db_path = _db_path()
+
+    return {
+        "ok": True,
+        "version": VERSION,
+        "server": {
+            "host": platform.node(),
+            "os": f"{platform.system()} {platform.release()}",
+            "python": platform.python_version(),
+            "pid": os.getpid(),
+            "port": port,
+            "started_at": _ctx["started_at"],
+            "uptime": int(time.time() - _ctx["started_at"]),
+            "base": _ctx["base"],
+            "db_path": db_path,
+            "db_size": _size(db_path),
+            "db_human": _human(_size(db_path)),
+            "url_local": f"http://127.0.0.1:{port}/?token={token}",
+            "url_panel": f"http://127.0.0.1:{port}/panel?token={token}",
+        },
+        "config": {
+            "token": token,
+            "workdir": cfg.get("workdir") or "",
+            "timeout": cfg.get("timeout"),
+            "require_approval": bool(cfg.get("require_approval", True)),
+            "auto_agents": cfg.get("auto_agents") or [],
+            "codex_cmd": cfg.get("codex_cmd") or [],
+            "scheduler": cfg.get("scheduler") or {},
+            "session_mode": cfg.get("session_mode") or {},
+            "sessions": cfg.get("sessions") or {},
+            "drivers": cfg.get("drivers") or {},
+        },
+        "sessions": sessions,
+        "agents": dbm.agents(),
+        "stats": dbm.stats(),
+        "task_counts": dbm.task_counts(),
+        "warnings": _warnings(cfg, sessions),
+    }
+
+
+# ---------------------------------------------------------------- 配置
+@router.get("/config")
+async def get_config(request: Request):
+    guard(request)
+    cfg = _read_cfg()
+    return {"ok": True, "path": _cfg_path(), "config": cfg}
+
+
+@router.post("/config")
+async def put_config(request: Request):
+    guard(request)
+    body = await request.json()
+    raw = body.get("json")
+    if raw is None:
+        raise HTTPException(400, "缺少 json 字段")
+    if isinstance(raw, dict):
+        cfg = raw
+    else:
+        try:
+            cfg = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, f"JSON 语法错误：第 {exc.lineno} 行第 {exc.colno} 列 {exc.msg}")
+
+    before = _ctx["live_cfg"]()
+    old_port, old_token = int(before.get("port") or 0), str(before.get("token") or "")
+    backup = _save(cfg)
+
+    port = int(cfg.get("port") or 8090)
+    token = str(cfg.get("token") or "")
+    return {
+        "ok": True,
+        "backup": backup,
+        "restart_required": port != old_port,
+        "token_changed": token != old_token,
+        "note": (f"端口从 {old_port} 改成 {port}，需要重启服务端才生效" if port != old_port else "已生效"),
+    }
+
+
+@router.post("/reload")
+async def reload_config(request: Request):
+    """外部改完 config.json（比如跑了 autodiscover.py）后，让服务端重新读一次。"""
+    guard(request)
+    cfg = _read_cfg()
+    errs = validate(cfg)
+    if errs:
+        raise HTTPException(400, "；".join(errs))
+    _ctx["apply_config"](cfg)
+    return {"ok": True, "note": "配置已重新载入，端口改动仍需重启"}
+
+
+# ---------------------------------------------------------------- 会话绑定
+@router.post("/sessions")
+async def put_sessions(request: Request):
+    guard(request)
+    body = await request.json()
+    cfg = _read_cfg()
+
+    if "session_mode" in body:
+        modes = dict(cfg.get("session_mode") or {})
+        for aid, mode in (body["session_mode"] or {}).items():
+            if aid not in ("codex", "workbuddy", "antigravity"):
+                raise HTTPException(400, f"未知成员 {aid}")
+            if mode not in ("duplex", "cooperative", "cdp"):
+                raise HTTPException(400, f"{aid} 的模式只能是 duplex / cooperative / cdp")
+            modes[aid] = mode
+        cfg["session_mode"] = modes
+
+    if "sessions" in body:
+        sess = dict(cfg.get("sessions") or {})
+        for aid, spec in (body["sessions"] or {}).items():
+            if aid not in ("codex", "workbuddy", "antigravity"):
+                raise HTTPException(400, f"未知成员 {aid}")
+            clean = {}
+            for k in ("id", "label", "expect_title", "title"):
+                v = (spec or {}).get(k)
+                if v is not None and str(v).strip():
+                    clean[k] = str(v).strip()
+            if clean:
+                sess[aid] = clean
+            else:
+                sess.pop(aid, None)
+        cfg["sessions"] = sess
+
+    backup = _save(cfg)
+
+    # 绑定变了，状态表里的"所属会话"也要跟着变，手机端成员面板才显示对
+    dbm = _ctx["db"]
+    sess = cfg.get("sessions") or {}
+    for aid in ("codex", "workbuddy", "antigravity"):
+        spec = sess.get(aid) or {}
+        label = spec.get("label") or spec.get("expect_title") or ""
+        dbm.set_agent(aid, session_label=label)
+
+    return {"ok": True, "backup": backup, "sessions": sess,
+            "session_mode": cfg.get("session_mode") or {}}
+
+
+# ---------------------------------------------------------------- 自检 / 探测
+@router.post("/doctor")
+async def doctor(request: Request):
+    guard(request)
+    import importlib
+
+    import doctor as doc
+
+    importlib.reload(doc)                     # 清掉上一次累积的 results
+    cfg = _ctx["live_cfg"]()
+    try:
+        doc.check_python()
+        doc.check_imports()
+        doc.check_desktop()
+        loaded = doc.check_config()
+        if loaded:
+            doc.check_port(loaded, own_port=int(cfg.get("port") or 0))
+            doc.check_db()
+            doc.check_codex(loaded)
+            doc.check_drivers(loaded)
+    except Exception as exc:                  # 自检自己挂了也要有输出
+        doc.add("x", "自检异常", str(exc))
+
+    bad = sum(1 for lvl, _, _ in doc.results if lvl == "x")
+    warn = sum(1 for lvl, _, _ in doc.results if lvl == "!")
+    return {
+        "ok": bad == 0,
+        "bad": bad,
+        "warn": warn,
+        "results": [{"level": lvl, "name": n, "detail": d} for lvl, n, d in doc.results],
+    }
+
+
+@router.post("/probe")
+async def probe(request: Request):
+    """探一个调试端口，把页面列表还给面板，顺便看看能不能认出是哪个应用。"""
+    guard(request)
+    body = await request.json()
+    url = (body.get("url") or "").strip().rstrip("/")
+    if not url.startswith("http"):
+        raise HTTPException(400, "填 http://127.0.0.1:9222 这样的地址")
+    try:
+        from drivers.cdp import list_targets
+        targets = await asyncio.to_thread(list_targets, url)
+    except Exception as exc:
+        raise HTTPException(400, f"连不上：{exc}")
+    pages = [{"title": t.get("title"), "url": t.get("url"), "type": t.get("type")}
+             for t in targets if t.get("type") == "page"]
+    return {"ok": bool(pages), "count": len(pages), "pages": pages}
+
+
+@router.post("/discover")
+async def discover(request: Request):
+    """扫 9222–9226，认出应用并（可选）写进 config.json。"""
+    guard(request)
+    body = await request.json() if await request.body() else {}
+    write = bool(body.get("write"))
+
+    from drivers import autodiscover
+
+    found = []
+    for port in autodiscover.DEFAULT_PORTS:
+        d = await autodiscover.inspect(port)
+        if d:
+            found.append(d)
+
+    out = [{
+        "port": d["cdp_url"],
+        "agent": d.get("_agent"),
+        "title": d.get("_title"),
+        "input": d.get("input"),
+        "send": d.get("send"),
+        "reply": d.get("reply"),
+    } for d in found]
+
+    if not write or not found:
+        return {"ok": True, "found": out, "written": []}
+
+    cfg = _read_cfg()
+    drivers = dict(cfg.get("drivers") or {})
+    modes = dict(cfg.get("session_mode") or {})
+    written = []
+    for d in found:
+        aid = d.get("_agent")
+        if not aid:
+            continue
+        drivers[aid] = {k: v for k, v in d.items() if not k.startswith("_")}
+        modes[aid] = "cdp"
+        written.append(aid)
+    if written:
+        cfg["drivers"] = drivers
+        cfg["session_mode"] = modes
+        _save(cfg)
+    return {"ok": True, "found": out, "written": written}
+
+
+# ---------------------------------------------------------------- 任务
+@router.get("/tasks")
+async def tasks(request: Request, status: str = "", limit: int = 100):
+    guard(request)
+    dbm = _ctx["db"]
+    rows = dbm.recent_tasks(min(max(limit, 1), 500), status or None)
+    return {"ok": True, "count": len(rows), "tasks": rows, "counts": dbm.task_counts()}
+
+
+@router.post("/tasks/{tid}/action")
+async def task_action(tid: str, request: Request):
+    guard(request)
+    body = await request.json()
+    action = body.get("action")
+    dbm = _ctx["db"]
+    task = dbm.get_task(tid)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+
+    if action == "cancel":
+        dbm.set_task(tid, "canceled")
+        dbm.add_event(task.get("assignee"), tid, "canceled", {})
+        note = dbm.add_message("me", "system", f"任务已取消：{(task.get('prompt') or '')[:60]}", tid)
+        await _ctx["broadcast"]({"type": "message", "data": note})
+        return {"ok": True, "status": "canceled"}
+
+    if action in ("retry", "approve"):
+        target = body.get("to") or task.get("assignee") or "codex"
+        dbm.set_task(tid, "queued", assignee=target)
+        dbm.add_event(target, tid, "retried" if action == "retry" else "approved", {})
+        fresh = dbm.get_task(tid)
+        await _ctx["dispatch"](fresh, target)
+        return {"ok": True, "status": "queued", "assignee": target}
+
+    if action == "reassign":
+        target = body.get("to")
+        if target not in ("codex", "workbuddy", "antigravity"):
+            raise HTTPException(400, "to 只能是 codex / workbuddy / antigravity")
+        dbm.set_task(tid, "queued", assignee=target)
+        dbm.add_event(target, tid, "reassigned", {"from": task.get("assignee"), "to": target})
+        note = dbm.add_message("me", "system", f"手动改派给 {target}。", tid)
+        await _ctx["broadcast"]({"type": "message", "data": note})
+        await _ctx["dispatch"](dbm.get_task(tid), target)
+        return {"ok": True, "status": "queued", "assignee": target}
+
+    raise HTTPException(400, "action 只能是 retry / approve / reassign / cancel")
+
+
+# ---------------------------------------------------------------- 日志 / 备份
+@router.get("/events")
+async def events(request: Request, limit: int = 200):
+    guard(request)
+    return {"ok": True, "events": _ctx["db"].recent_events(min(max(limit, 1), 1000))}
+
+
+@router.get("/logs")
+async def logs(request: Request, limit: int = 200):
+    guard(request)
+    buf = _ctx["logs"]()
+    return {"ok": True, "logs": buf[-min(max(limit, 1), 1000):]}
+
+
+@router.post("/backup")
+async def backup(request: Request):
+    guard(request)
+    src = _db_path()
+    if not os.path.exists(src):
+        raise HTTPException(400, "还没有数据库文件")
+    base = _backup_dir()
+    os.makedirs(base, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(base, f"chatroom-{stamp}.db")
+    # WAL 模式下直接拷主文件可能丢最后几条，先 checkpoint 再拷
+    with _ctx["db"].conn() as c:
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    shutil.copy2(src, dest)
+    return {"ok": True, "path": dest, "size": _size(dest), "human": _human(_size(dest))}

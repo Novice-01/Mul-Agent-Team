@@ -1,9 +1,10 @@
 # Agent Room
 
-服务端 + 客户端：**手机发一句话，三个 agent 在各自会话里干活，回信进同一个房间，全部落库。**
+服务端 + 两个客户端：**手机发一句话，三个 agent 在各自会话里干活，回信进同一个房间，全部落库。**
 
 - **服务端**：装 Codex / WorkBuddy / Antigravity 的那台电脑
-- **客户端**：手机浏览器（加到主屏就是个 App），不需要装任何东西
+- **手机端**：浏览器（加到主屏就是个 App），不需要装任何东西
+- **桌面控制台**：同一台电脑上的原生窗口，管配置、任务、会话绑定、自检和日志（见第五节）
 
 ## 会话怎么接进来
 
@@ -122,12 +123,49 @@ tailscale funnel --bg 8090
 
 拿到 `https://你的机器.xxx.ts.net`，手机打开 `.../?token=你的token`，**添加到主屏幕**——有 manifest，会以独立 App 的样子启动，没有地址栏。
 
+## 五、桌面控制台（在服务端本机）
+
+手机端是"发指令"，桌面端是"管这台机器"。双击 **`start_panel.bat`** 开一个原生窗口，里面是六个页签：
+
+| 页签 | 能干什么 |
+|---|---|
+| **概览** | 运行状态、端口、运行时长、数据库大小、三个成员在干什么、本机/手机访问地址（一键复制） |
+| **任务** | 按状态筛任务；被拦截的指令直接点「批准」；失败的重跑；卡住的改派给 Codex 或取消 |
+| **会话绑定** | 每个成员绑哪个会话（Codex 填 thread id、Antigravity 填标题校验、WorkBuddy 填显示名），切换 duplex / cooperative / cdp 通道 |
+| **配置** | 端口、工作目录、`codex_cmd`、超时、自动分发成员、调度器阈值；另有原始 JSON 兜底 |
+| **自检** | 和 `doctor.py` 同一套检查，结果直接列在界面上；探测调试端口、扫描并写入驱动配置 |
+| **日志** | 事件流（谁在什么时候干了什么）+ 服务端运行日志 |
+
+**保存即生效**：除端口外都不需要重启——保存时把配置灌进运行中的进程，重建会话适配器、重载调度器阈值。
+
+**为什么面板要单独一道门**：面板能改 `config.json`，而里面的 `codex_cmd` 就是一条要执行的命令，改它等于能在这台机器上跑任意命令。所以 `/api/panel/*` 比手机端严一档，必须**同时**满足：
+
+1. 请求来自 loopback（`127.0.0.1` / `::1`）——隧道捅到公网后，手机走的是 `100.x`，进不了这些接口
+2. token 正确
+
+所以面板**只能在服务端那台电脑上打开**，从手机访问会被挡成一张说明页。这不是 bug，是设计。
+
+### 装不装 pywebview 都行
+
+```bat
+python desktop.py            :: 原生窗口（需要 pywebview）
+python desktop.py --browser  :: 强制用浏览器
+python start.bat             :: 只要服务，不要窗口
+```
+
+`start_panel.bat` 第一次会尝试 `pip install -r requirements-desktop.txt`；装不上就退回默认浏览器打开 `/panel`，功能完全一样，只是多个地址栏。窗口关掉时，它自己起的服务也会跟着停；如果端口上已经有服务（先跑了 `start.bat`），它会直接复用，不会起第二个。
+
+> 面板是 `client/panel.html`，服务端在 `/panel` 提供；数据接口在 `panel_api.py`。两者都不影响手机端。
+
 ## 目录
 
 ```
 chatroom/
   install.bat        一键安装（建 .venv、装依赖、生成配置）
-  start.bat          启动（端口从 config.json 读）
+  start.bat          启动服务（端口从 config.json 读）
+  start_panel.bat    启动桌面控制台（服务 + 原生窗口）
+  desktop.py         桌面面板启动器（pywebview，缺依赖退回浏览器）
+  panel_api.py       面板数据接口（只认本机来源）
   init_config.py     生成 config.json：随机口令 + 探测端口
   doctor.py          环境自检
   server.py          服务端：页面 + WebSocket + 分发
@@ -137,10 +175,13 @@ chatroom/
   db.py              SQLite
   client/
     index.html       手机端
+    panel.html       桌面控制台
     manifest.json    PWA
     icon.svg
+  requirements-desktop.txt  桌面窗口依赖（可选）
   selftest.py        HTTP 端到端自测
   mcp_selftest.py    MCP 通道自测
+  panel_selftest.py  桌面面板自测（权限、配置、绑定、任务）
 ```
 
 ## 会话绑定：入群的是某个会话，不是整个应用
@@ -372,5 +413,6 @@ python scheduler_selftest.py  :: 调度器：催办与超时改派
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
 python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验
+python panel_selftest.py      :: 桌面面板：权限隔离、配置读写、绑定、任务
 python drivers/probe.py --cdp-url http://127.0.0.1:9223 --json   :: 探测选择器
 ```

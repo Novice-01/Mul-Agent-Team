@@ -159,6 +159,28 @@ def queued_tasks(limit: int = 50) -> list:
     return [dict(r) for r in rows]
 
 
+def recent_tasks(limit: int = 100, status: str | None = None) -> list:
+    """面板用：按状态筛最近任务，新的在前。"""
+    with conn() as c:
+        if status:
+            rows = c.execute(
+                "SELECT * FROM tasks WHERE status=? ORDER BY ts DESC LIMIT ?", (status, limit)
+            ).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM tasks ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def task_counts() -> dict:
+    """面板用：每个状态各有多少条。"""
+    with conn() as c:
+        rows = c.execute("SELECT status, COUNT(*) n FROM tasks GROUP BY status").fetchall()
+    counts = {r["status"]: r["n"] for r in rows}
+    for s in ("queued", "running", "done", "failed", "blocked", "canceled"):
+        counts.setdefault(s, 0)
+    return counts
+
+
 def has_event(task_id: str, etype: str) -> bool:
     with conn() as c:
         r = c.execute(

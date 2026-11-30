@@ -47,7 +47,7 @@ echo   Done
 echo ============================================
 echo.
 echo Next:
-echo   1) double-click start.bat to run the server
+echo   1) double-click start_panel.bat for the desktop console (or start.bat for headless)
 echo   2) run doctor.py to self-check
 echo   3) for phone access use a tunnel, e.g. tailscale funnel --bg 8090
 echo.

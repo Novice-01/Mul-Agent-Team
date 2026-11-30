@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
+from collections import deque
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
 
 import db
+import panel_api
 import sessions
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +67,41 @@ HUB: set[WebSocket] = set()
 db.init()
 SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
 WARNED: dict[str, float] = {}
+STARTED = time.time()
+LOG = logging.getLogger("room")
+
+
+class _RingHandler(logging.Handler):
+    """把最近的日志留在内存里，面板上直接看，不用回去翻控制台窗口。"""
+
+    def __init__(self, cap: int = 400):
+        super().__init__()
+        self.buf: deque = deque(maxlen=cap)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.buf.append({
+                "ts": record.created,
+                "level": record.levelname,
+                "source": record.name,
+                "text": record.getMessage()[:2000],
+            })
+        except Exception:
+            pass
+
+
+RING = _RingHandler()
+logging.getLogger().addHandler(RING)
+logging.getLogger("uvicorn.error").addHandler(RING)
+
+
+def log_note(text: str, level: str = "INFO") -> None:
+    """写一条到面板的「运行日志」。
+
+    不走 logging 过滤：控制台用 --log-level warning 跑的时候，INFO 会被丢掉，
+    但面板上正需要这些「谁在什么时候起了什么任务」的记录。
+    """
+    RING.buf.append({"ts": time.time(), "level": level, "source": "room", "text": text})
 
 # 把「绑定的是哪个会话」写进状态表，前端据此显示
 for _aid, _spec in (CFG.get("sessions") or {}).items():
@@ -71,6 +109,36 @@ for _aid, _spec in (CFG.get("sessions") or {}).items():
     _label = _spec.get("label") or _spec.get("expect_title") or ""
     if _label:
         db.set_agent(_aid, session_label=str(_label))
+
+
+def apply_config(new_cfg: dict) -> None:
+    """把改过的配置灌进运行中的进程：除端口外都热生效，不用重启。
+
+    面板保存配置后走这里。端口改不了是因为监听套接字已经绑好了，
+    那种改动只能重启服务端。
+    """
+    global TOKEN
+    CFG.clear()
+    CFG.update(new_cfg)
+    TOKEN = CFG.get("token") or ""
+
+    SESSIONS.clear()
+    SESSIONS.update({aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")})
+
+    SCHED.clear()
+    SCHED.update({**DEFAULT_CFG["scheduler"], **(CFG.get("scheduler") or {})})
+
+    for aid, spec in (CFG.get("sessions") or {}).items():
+        spec = spec or {}
+        label = spec.get("label") or spec.get("expect_title") or ""
+        db.set_agent(aid, session_label=str(label))
+
+    LOG.info("配置已重载：%s", ", ".join(sorted(new_cfg.keys())))
+    log_note(f"配置已重载：{', '.join(sorted(new_cfg.keys()))}")
+
+
+log_note(f"服务启动：端口 {CFG.get('port')}，工作目录 {CFG.get('workdir')}，"
+     f"成员 {', '.join(SESSIONS)}，token {'已设置' if TOKEN else '为空'}")
 
 
 async def broadcast(payload: dict) -> None:
@@ -108,6 +176,13 @@ async def manifest():
 @app.get("/icon.svg")
 async def icon():
     return FileResponse(os.path.join(CLIENT, "icon.svg"), media_type="image/svg+xml")
+
+
+@app.get("/panel", response_class=HTMLResponse)
+async def panel():
+    """桌面面板页面。数据接口在 /api/panel，只认本机来源。"""
+    with open(os.path.join(CLIENT, "panel.html"), encoding="utf-8") as f:
+        return f.read()
 
 
 @app.get("/api/state")
@@ -181,6 +256,8 @@ async def run_duplex(task: dict, agent_id: str) -> None:
                 error=None if ok else text)
     db.set_agent(agent_id, "idle", "")
     db.add_event(agent_id, tid, "task_done" if ok else "task_failed", {"chars": len(text)})
+    if not ok:
+        log_note(f"{agent_id} 执行 {tid} 失败：{text[:160]}", "WARNING")
     await broadcast({"type": "final", "id": stream_msg["id"], "text": text,
                      "task": tid, "status": "done" if ok else "failed"})
     await broadcast({"type": "agents", "data": db.agents()})
@@ -192,6 +269,7 @@ async def dispatch(task: dict, agent_id: str) -> None:
         try:
             await sess.ensure()
         except sessions.DriverUnavailable as exc:
+            log_note(f"{agent_id} 调试端口连不上，任务 {task['id']} 退回队列：{exc}", "WARNING")
             # 同一个 agent 十分钟内只提示一次，避免每条消息都刷屏
             now = time.time()
             if now - WARNED.get(agent_id, 0) > 600:
@@ -274,7 +352,8 @@ async def scheduler_loop() -> None:
         try:
             await scheduler_tick()
         except Exception as exc:
-            print(f"[scheduler] {exc}", flush=True)
+            LOG.warning("调度器异常：%s", exc)
+            log_note(f"调度器异常：{exc}", "ERROR")
 
 
 @app.on_event("startup")
@@ -393,3 +472,20 @@ async def done(aid: str, request: Request):
 async def health():
     return {"ok": True, "stats": db.stats(), "agents": db.agents(),
             "sessions": {k: v.kind for k, v in SESSIONS.items()}}
+
+
+# ---------------------------------------------------------------- 桌面面板
+panel_api.configure(
+    db=db,
+    base=BASE,
+    cfg_path=CFG_PATH,
+    auth=auth,
+    apply_config=apply_config,
+    dispatch=dispatch,
+    broadcast=broadcast,
+    live_cfg=lambda: CFG,
+    sessions=lambda: {k: v.kind for k, v in SESSIONS.items()},
+    logs=lambda: list(RING.buf),
+    started_at=STARTED,
+)
+app.include_router(panel_api.router)

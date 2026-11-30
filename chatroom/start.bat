@@ -16,6 +16,7 @@ for /f "delims=" %%p in ('"%PY%" -c "import json;print(json.load(open('config.js
 
 echo.
 echo   Agent Room  http://127.0.0.1:%PORT%/
+echo   控制台面板  http://127.0.0.1:%PORT%/panel   (或双击 start_panel.bat 开原生窗口)
 echo   Ctrl+C to stop
 echo.
 "%PY%" -m uvicorn server:app --host 0.0.0.0 --port %PORT%

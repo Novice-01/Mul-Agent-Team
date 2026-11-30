@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Room 控制台</title>
+<style>
+:root{
+  --bg:#f5f6f8; --panel:#fff; --line:#e4e6eb; --line2:#eef0f3;
+  --ink:#1c1f23; --ink2:#4a5058; --sub:#8a8f99; --faint:#b0b5bd;
+  --accent:#2f6fed; --accent-soft:#eaf0fe;
+  --ok:#12a37a; --ok-soft:#e6f6f1;
+  --warn:#c2761f; --warn-soft:#fdf3e5;
+  --bad:#d93025; --bad-soft:#fdecea;
+  --codex:#2f6fed; --wb:#12a37a; --ag:#c2761f;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  display:flex;overflow:hidden;
+}
+button{font:inherit;cursor:pointer}
+input,textarea,select{font:inherit;color:inherit}
+code,kbd{font-family:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;font-size:12px}
+
+/* ---------------------------------------------------------------- 侧栏 */
+.side{
+  flex:0 0 214px;background:#1e2228;color:#c9ced6;
+  display:flex;flex-direction:column;padding:14px 10px 10px;
+}
+.brand{display:flex;align-items:center;gap:9px;padding:2px 8px 16px}
+.brand .dot{
+  width:22px;height:22px;border-radius:7px;flex:0 0 auto;
+  background:linear-gradient(140deg,#4d8dff,#12b7f5);
+  display:flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:700;color:#fff;letter-spacing:-.5px;
+}
+.brand b{font-size:13.5px;font-weight:600;color:#fff;letter-spacing:.2px}
+.brand small{display:block;font-size:10.5px;color:#7d858f;font-weight:400;letter-spacing:.4px}
+
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{
+  display:flex;align-items:center;gap:9px;width:100%;text-align:left;
+  background:transparent;border:0;color:#aab2bd;border-radius:8px;
+  padding:8px 10px;font-size:13px;transition:background .12s,color .12s;
+}
+.nav button:hover{background:#272c34;color:#e6eaf0}
+.nav button.on{background:#2f6fed;color:#fff}
+.nav .ico{width:15px;text-align:center;font-size:12.5px;opacity:.9}
+.nav .badge{
+  margin-left:auto;background:#3a4048;color:#cfd5dd;border-radius:9px;
+  font-size:10.5px;padding:0 6px;min-width:18px;text-align:center;
+}
+.nav button.on .badge{background:rgba(255,255,255,.22);color:#fff}
+
+.side .foot{margin-top:auto;padding:10px 8px 2px;font-size:10.5px;color:#6d757f;line-height:1.7}
+.side .foot a{color:#8fa6c9;text-decoration:none}
+.side .foot a:hover{text-decoration:underline}
+
+/* ---------------------------------------------------------------- 主区 */
+.main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.top{
+  flex:0 0 auto;background:var(--panel);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:12px;padding:11px 20px;
+}
+.top h1{font-size:15px;font-weight:600;margin:0}
+.top .desc{font-size:11.5px;color:var(--sub);margin-top:1px}
+.top .grow{flex:1}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;border-radius:20px;
+  padding:4px 11px;font-size:11.5px;background:var(--ok-soft);color:#0d7a5b;
+}
+.pill i{width:6px;height:6px;border-radius:50%;background:currentColor;display:block}
+.pill.off{background:#f0f1f3;color:#7a8089}
+.btn{
+  border:1px solid var(--line);background:#fff;color:var(--ink2);
+  border-radius:7px;padding:5px 11px;font-size:12.5px;
+  white-space:nowrap;flex:0 0 auto;
+}
+.btn:hover{border-color:#cfd3da;background:#fafbfc}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:#2a63d6}
+.btn.danger{color:var(--bad);border-color:#f2c6c2}
+.btn.danger:hover{background:var(--bad-soft)}
+.btn.sm{padding:3px 8px;font-size:11.5px;border-radius:6px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+
+.body{flex:1 1 auto;overflow-y:auto;padding:18px 20px 40px}
+.pane{display:none}
+.pane.on{display:block}
+
+/* 卡片 / 表格 */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:14px;overflow:hidden}
+.card > header{
+  display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line2);
+}
+.card > header h2{font-size:12.5px;font-weight:600;margin:0;color:var(--ink)}
+.card > header .hint{font-size:11.5px;color:var(--sub);font-weight:400}
+.card > header .grow{flex:1}
+.card .pad{padding:14px}
+
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1080px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.kv{display:flex;flex-direction:column;gap:3px}
+.kv .k{font-size:11px;color:var(--sub);letter-spacing:.3px}
+.kv .v{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.kv .v small{font-size:11px;font-weight:400;color:var(--sub)}
+
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+th{font-size:11px;color:var(--sub);font-weight:500;background:#fafbfc;letter-spacing:.3px;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.mono{font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--ink2)}
+td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;white-space:nowrap}
+.tag.queued{background:#eef1f6;color:#5a6577}
+.tag.running{background:var(--accent-soft);color:#2455c3}
+.tag.done{background:var(--ok-soft);color:#0d7a5b}
+.tag.failed{background:var(--bad-soft);color:#b3251c}
+.tag.blocked{background:var(--warn-soft);color:#9a5b12}
+.tag.canceled{background:#f2f3f5;color:#8a8f99}
+.tag.online{background:var(--ok-soft);color:#0d7a5b}
+.tag.working{background:var(--accent-soft);color:#2455c3}
+.tag.idle{background:#eef1f6;color:#5a6577}
+.tag.offline{background:#f2f3f5;color:#9aa0a8}
+
+.av{width:26px;height:26px;border-radius:50%;color:#fff;display:flex;align-items:center;
+  justify-content:center;font-size:11px;font-weight:600;flex:0 0 auto}
+.who{display:flex;align-items:center;gap:8px}
+
+.alert{display:flex;gap:9px;align-items:flex-start;padding:9px 12px;border-radius:8px;
+  font-size:12.5px;margin-bottom:8px;line-height:1.5}
+.alert:last-child{margin-bottom:0}
+.alert .ic{flex:0 0 auto;font-weight:700;font-size:12px;line-height:1.6}
+.alert.warn{background:var(--warn-soft);color:#8a5210}
+.alert.bad{background:var(--bad-soft);color:#a1201a}
+.alert.ok{background:var(--ok-soft);color:#0d7a5b}
+
+/* 表单 */
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field > label{font-size:11.5px;color:var(--sub)}
+.field .tip{font-size:11px;color:var(--faint)}
+.field input[type=text],.field input[type=password],.field input[type=number],.field select,.field textarea{
+  border:1px solid var(--line);border-radius:7px;padding:7px 10px;background:#fafbfc;outline:none;
+  width:100%;transition:border-color .12s,background .12s;
+}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:#b9d3fb;background:#fff}
+.field textarea{resize:vertical;font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;line-height:1.6}
+.row{display:flex;gap:10px;align-items:flex-end}
+.row > *{min-width:0}
+.row .grow{flex:1}
+.check{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2);margin-bottom:7px}
+.check input{accent-color:var(--accent)}
+.inline{display:flex;align-items:center;gap:6px}
+.inline code{background:#f2f3f5;border-radius:4px;padding:1px 5px;color:#3d434b}
+
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#fafbfc}
+.seg button{border:0;background:transparent;padding:4px 10px;font-size:12px;color:var(--ink2)}
+.seg button + button{border-left:1px solid var(--line2)}
+.seg button.on{background:#fff;color:var(--accent);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.ops{display:flex;gap:5px;flex-wrap:wrap}
+
+.agent-card{border:1px solid var(--line);border-radius:9px;padding:13px 14px;background:#fff}
+.agent-card h3{margin:0 0 3px;font-size:13px;display:flex;align-items:center;gap:8px}
+.agent-card .meta{font-size:11px;color:var(--sub);margin-bottom:10px}
+.agent-card .mode{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+
+.term{
+  background:#1e2228;color:#cfd6de;border-radius:8px;padding:11px 12px;
+  font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;line-height:1.7;
+  max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word;
+}
+.term .lv-WARNING{color:#e6b566}
+.term .lv-ERROR,.term .lv-CRITICAL{color:#f08a80}
+.term .lv-INFO{color:#8fb4e8}
+.term .src{color:#6f7885}
+
+.empty{text-align:center;color:var(--faint);font-size:12.5px;padding:26px 10px}
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(12px);
+  background:#23272e;color:#fff;border-radius:9px;padding:9px 16px;font-size:12.5px;
+  box-shadow:0 8px 24px rgba(0,0,0,.2);opacity:0;pointer-events:none;transition:all .18s;z-index:50;
+  max-width:80vw;
+}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.bad{background:#a1201a}
+
+/* 门 / 拦截页 */
+.gate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px;z-index:40}
+.gate[hidden]{display:none}
+.gate .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;max-width:380px;width:100%}
+.gate h2{font-size:15px;margin:0 0 6px}
+.gate p{font-size:12.5px;color:var(--sub);margin:0 0 14px;line-height:1.6}
+.gate input{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 11px;margin-bottom:11px;outline:none}
+.gate button{width:100%;border:0;border-radius:8px;height:38px;background:var(--accent);color:#fff;font-weight:600}
+</style>
+</head>
+<body>
+
+<div class="gate" id="gate" hidden>
+  <div class="box">
+    <h2 id="gateTitle">输入访问口令</h2>
+    <p id="gateDesc">口令在服务端 config.json 的 token 字段里。面板接口只接受本机来源。</p>
+    <input id="gateInput" type="password" placeholder="token" autocomplete="current-password">
+    <button onclick="saveToken()">进入控制台</button>
+  </div>
+</div>
+
+<aside class="side">
+  <div class="brand">
+    <div class="dot">AR</div>
+    <div>
+      <b>Agent Room</b>
+      <small>控制台</small>
+    </div>
+  </div>
+  <nav class="nav" id="nav">
+    <button data-tab="overview" class="on"><span class="ico">◉</span>概览</button>
+    <button data-tab="tasks"><span class="ico">▤</span>任务<span class="badge" id="badgeTasks">0</span></button>
+    <button data-tab="sessions"><span class="ico">◈</span>会话绑定</button>
+    <button data-tab="config"><span class="ico">⚙</span>配置</button>
+    <button data-tab="doctor"><span class="ico">✚</span>自检</button>
+    <button data-tab="logs"><span class="ico">≡</span>日志</button>
+  </nav>
+  <div class="foot">
+    <div id="ver">v1.1</div>
+    <div><a href="/" target="_blank">打开手机版 →</a></div>
+  </div>
+</aside>
+
+<div class="main">
+  <div class="top">
+    <div>
+      <h1 id="pageTitle">概览</h1>
+      <div class="desc" id="pageDesc">服务状态、成员、访问地址</div>
+    </div>
+    <div class="grow"></div>
+    <div class="pill" id="statusPill"><i></i><span>连接中</span></div>
+    <button class="btn" onclick="refresh(true)">刷新</button>
+  </div>
+
+  <div class="body">
+    <!-- 概览 -->
+    <section class="pane on" id="pane-overview">
+      <div class="card" id="warnCard" hidden>
+        <header><h2>需要注意</h2></header>
+        <div class="pad" id="warns"></div>
+      </div>
+
+      <div class="grid g4" style="margin-bottom:14px">
+        <div class="card" style="margin:0"><div class="pad kv">
+          <span class="k">服务状态</span>
+          <span class="v" id="ovState">—</span>
+          <span class="k" id="ovUptime"></span>
+        </div></div>
+        <div class="card" style="margin:0"><div class="pad kv">
+          <span class="k">监听端口</span>
+          <span class="v" id="ovPort">—</span>
+          <span class="k" id="ovPid"></span>
+        </div></div>
+        <div class="card" style="margin:0"><div class="pad kv">
+          <span class="k">数据库</span>
+          <span class="v" id="ovDb">—</span>
+          <span class="k" id="ovDbPath"></span>
+        </div></div>
+        <div class="card" style="margin:0"><div class="pad kv">
+          <span class="k">数据量</span>
+          <span class="v" id="ovCounts">—</span>
+          <span class="k">消息 / 任务 / 事件</span>
+        </div></div>
+      </div>
+
+      <div class="card">
+        <header><h2>群成员</h2><span class="hint">入群的是会话，不是应用</span></header>
+        <table>
+          <thead><tr><th style="width:170px">成员</th><th style="width:110px">通道</th><th style="width:100px">状态</th><th>当前活动 / 绑定会话</th></tr></thead>
+          <tbody id="agentRows"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <header><h2>访问方式</h2><span class="hint">口令只在服务端本机可见</span></header>
+        <div class="pad">
+          <div class="field">
+            <label>本机（这个面板）</label>
+            <div class="row">
+              <input type="text" id="urlLocal" readonly>
+              <button class="btn" onclick="copyVal('urlLocal')">复制</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>手机 / 平板（走隧道，例如 tailscale funnel）</label>
+            <div class="row">
+              <input type="text" id="urlMobile" readonly>
+              <button class="btn" onclick="copyVal('urlMobile')">复制</button>
+            </div>
+            <span class="tip">把 <code>&lt;你的机器&gt;</code> 换成隧道域名；手机加桌面后就是独立 App。</span>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label>访问口令</label>
+            <div class="row">
+              <input type="text" id="tokenBox" readonly value="••••••••••••">
+              <button class="btn" onclick="toggleToken()" id="tokenToggle">显示</button>
+              <button class="btn" onclick="copyToken()">复制</button>
+              <button class="btn" onclick="rotateToken()">换一个</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 任务 -->
+    <section class="pane" id="pane-tasks">
+      <div class="card">
+        <header>
+          <h2>任务队列</h2>
+          <div class="seg" id="taskFilter">
+            <button data-f="" class="on">全部</button>
+            <button data-f="queued">排队</button>
+            <button data-f="running">运行中</button>
+            <button data-f="done">完成</button>
+            <button data-f="failed">失败</button>
+            <button data-f="blocked">已拦截</button>
+          </div>
+          <div class="grow"></div>
+          <button class="btn sm" onclick="loadTasks()">刷新</button>
+        </header>
+        <table>
+          <thead><tr>
+            <th style="width:120px">时间</th><th style="width:110px">负责人</th>
+            <th style="width:80px">状态</th><th>指令</th><th style="width:210px">操作</th>
+          </tr></thead>
+          <tbody id="taskRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 会话绑定 -->
+    <section class="pane" id="pane-sessions">
+      <div class="card">
+        <header>
+          <h2>每个成员绑哪个会话</h2>
+          <span class="hint">一个应用开着五个对话，只有其中一个该进群</span>
+        </header>
+        <div class="pad">
+          <div class="grid g3" id="sessionCards"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="pad row">
+          <div class="grow" style="font-size:12px;color:var(--sub)">
+            保存后立即生效（Codex 的 <code>{session}</code> 下次派活时替换；Antigravity 每次发送前校验标题）。
+          </div>
+          <button class="btn" onclick="loadSessions()">重新载入</button>
+          <button class="btn primary" onclick="saveSessions()">保存绑定</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 配置 -->
+    <section class="pane" id="pane-config">
+      <div class="card">
+        <header><h2>基本</h2><span class="hint" id="cfgPath"></span></header>
+        <div class="pad">
+          <div class="grid g2">
+            <div class="field">
+              <label>监听端口</label>
+              <input type="number" id="cfgPort" min="1" max="65535">
+              <span class="tip">改端口要重启服务端；其余改动保存即生效。</span>
+            </div>
+            <div class="field">
+              <label>工作目录（agent 执行任务时的 cwd）</label>
+              <input type="text" id="cfgWorkdir">
+            </div>
+          </div>
+          <div class="field">
+            <label>Codex 命令模板（一行一个参数）</label>
+            <textarea id="cfgCodex" rows="3" spellcheck="false"></textarea>
+            <span class="tip"><code>{prompt}</code> 会被替换成指令，<code>{session}</code> 会被替换成绑定的 thread id。</span>
+          </div>
+          <div class="grid g2">
+            <div class="field">
+              <label>单任务超时（秒）</label>
+              <input type="number" id="cfgTimeout" min="30">
+            </div>
+            <div class="field">
+              <label>自动分发成员</label>
+              <div style="padding-top:4px">
+                <label class="check"><input type="checkbox" id="agCodex"> Codex</label>
+                <label class="check"><input type="checkbox" id="agWorkbuddy"> WorkBuddy</label>
+                <label class="check"><input type="checkbox" id="agAntigravity"> Antigravity</label>
+              </div>
+            </div>
+          </div>
+          <label class="check" style="margin-bottom:0">
+            <input type="checkbox" id="cfgApproval">
+            危险指令需要我回复 yes 才执行（rm -rf / git push --force 之类）
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <header><h2>调度器</h2><span class="hint">服务端作为自动化层：催办、判离线、超时改派</span></header>
+        <div class="pad">
+          <label class="check"><input type="checkbox" id="schEnabled"> 启用调度器</label>
+          <div class="grid g4">
+            <div class="field"><label>扫描间隔（秒）</label><input type="number" id="schTick" min="2"></div>
+            <div class="field"><label>多久催办（秒）</label><input type="number" id="schNudge" min="0"></div>
+            <div class="field"><label>多久改派（秒）</label><input type="number" id="schReassign" min="0"></div>
+            <div class="field"><label>多久判离线（秒）</label><input type="number" id="schOffline" min="0"></div>
+          </div>
+          <div class="field" style="margin-bottom:0;max-width:260px">
+            <label>改派给谁</label>
+            <select id="schFallback">
+              <option value="codex">Codex</option>
+              <option value="workbuddy">WorkBuddy</option>
+              <option value="antigravity">Antigravity</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <header>
+          <h2>原始 config.json</h2>
+          <span class="hint">结构化表单覆盖不到的字段在这里改</span>
+          <div class="grow"></div>
+          <button class="btn sm" onclick="loadRaw()">从磁盘重读</button>
+        </header>
+        <div class="pad">
+          <textarea id="cfgRaw" rows="14" spellcheck="false"></textarea>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button class="btn" onclick="reloadServerConfig()">让服务端重读磁盘配置</button>
+        <button class="btn" onclick="backupDb()">备份数据库</button>
+        <button class="btn primary" onclick="saveConfig()">保存配置</button>
+      </div>
+    </section>
+
+    <!-- 自检 -->
+    <section class="pane" id="pane-doctor">
+      <div class="card">
+        <header>
+          <h2>环境自检</h2>
+          <span class="hint">和 doctor.py 同一套检查，只是结果搬到界面上</span>
+          <div class="grow"></div>
+          <button class="btn primary sm" onclick="runDoctor()">运行自检</button>
+        </header>
+        <div class="pad" id="doctorOut"><div class="empty">点「运行自检」开始</div></div>
+      </div>
+
+      <div class="card">
+        <header><h2>调试端口</h2><span class="hint">IDE 带 --remote-debugging-port 启动后才有</span></header>
+        <div class="pad">
+          <div class="row" style="margin-bottom:12px">
+            <input type="text" id="probeUrl" class="grow" value="http://127.0.0.1:9222"
+                   style="border:1px solid var(--line);border-radius:7px;padding:7px 10px;background:#fafbfc;outline:none">
+            <button class="btn" onclick="probePort()">探测</button>
+          </div>
+          <div class="row" style="margin-bottom:12px">
+            <button class="btn" onclick="discover(false)">扫描 9222–9226</button>
+            <button class="btn" onclick="discover(true)">扫描并写入配置</button>
+            <span style="font-size:11.5px;color:var(--sub)">认出应用后会把选择器写进 config.json，并切成 cdp 模式</span>
+          </div>
+          <div id="probeOut"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 日志 -->
+    <section class="pane" id="pane-logs">
+      <div class="card">
+        <header>
+          <h2>事件流</h2><span class="hint">谁在什么时候干了什么</span>
+          <div class="grow"></div>
+          <button class="btn sm" onclick="loadEvents()">刷新</button>
+        </header>
+        <table>
+          <thead><tr><th style="width:120px">时间</th><th style="width:110px">成员</th><th style="width:140px">类型</th><th>详情</th></tr></thead>
+          <tbody id="eventRows"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <header>
+          <h2>运行日志</h2><span class="hint">服务端进程最近 400 条</span>
+          <div class="grow"></div>
+          <button class="btn sm" onclick="loadLogs()">刷新</button>
+        </header>
+        <div class="pad"><div class="term" id="logBox">—</div></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---------------------------------------------------------------- 基础设施 */
+const Q = new URLSearchParams(location.search);
+let TOKEN = Q.get('token') || localStorage.getItem('room_token') || '';
+if (Q.get('token')) localStorage.setItem('room_token', Q.get('token'));
+
+const gate = document.getElementById('gate');
+const toastEl = document.getElementById('toast');
+let OV = null;            // 最近一次 overview
+let CFG = null;           // 最近一次磁盘配置
+let showToken = false;
+let tab = 'overview';
+let doctorRan = false;
+
+const HEX = { codex:'#2f6fed', workbuddy:'#12a37a', antigravity:'#c2761f', me:'#12b7f5' };
+const NAMES = { codex:'Codex', workbuddy:'WorkBuddy', antigravity:'Antigravity', me:'我' };
+const INITIAL = { codex:'C', workbuddy:'W', antigravity:'A', me:'我' };
+const MODE_LABEL = { duplex:'双工（服务端拉起）', cooperative:'协作（队列自取）', cdp:'CDP 直控' };
+
+function toast(msg, bad){
+  toastEl.textContent = msg;
+  toastEl.className = 'toast on' + (bad ? ' bad' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { toastEl.className = 'toast'; }, 2600);
+}
+
+async function api(path, opts = {}) {
+  const o = Object.assign({ headers: {} }, opts);
+  o.headers['x-token'] = TOKEN;
+  if (o.body && typeof o.body !== 'string') {
+    o.headers['Content-Type'] = 'application/json';
+    o.body = JSON.stringify(o.body);
+  }
+  const r = await fetch('/api/panel' + path, o);
+  if (r.status === 403) { blocked(); throw new Error('forbidden'); }
+  if (r.status === 401) { gate.hidden = false; throw new Error('unauthorized'); }
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { detail: text }; }
+  if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+  return data;
+}
+
+function blocked(){
+  document.getElementById('gateTitle').textContent = '面板只能在服务端本机打开';
+  document.getElementById('gateDesc').textContent =
+    '这个页面能读写 config.json（等于能执行命令），所以接口只接受 127.0.0.1 的请求。' +
+    '请在那台电脑上双击 start_panel.bat。';
+  document.getElementById('gateInput').style.display = 'none';
+  gate.querySelector('button').style.display = 'none';
+  gate.hidden = false;
+}
+
+function saveToken(){
+  const v = document.getElementById('gateInput').value.trim();
+  if (!v) return;
+  TOKEN = v; localStorage.setItem('room_token', v);
+  gate.hidden = true;
+  boot();
+}
+
+function copyText(t){
+  navigator.clipboard.writeText(t).then(() => toast('已复制'), () => toast('复制失败，手动选中吧', true));
+}
+function copyVal(id){ copyText(document.getElementById(id).value); }
+function copyToken(){ if (OV) copyText(OV.config.token); }
+
+function randomToken(len){
+  const abc = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const buf = new Uint8Array(len);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, b => abc[b % abc.length]).join('');
+}
+
+async function rotateToken(){
+  if (!confirm('换一个新口令？手机端要用新口令重新打开，旧口令立刻失效。')) return;
+  try {
+    const d = await api('/config');
+    const cfg = d.config;
+    cfg.token = randomToken(32);
+    await api('/config', { method: 'POST', body: { json: cfg } });
+    TOKEN = cfg.token;
+    localStorage.setItem('room_token', TOKEN);
+    history.replaceState(null, '', '/panel?token=' + encodeURIComponent(TOKEN) + '#overview');
+    showToken = false;
+    document.getElementById('tokenToggle').textContent = '显示';
+    toast('已换新口令，手机端请用新链接重新打开');
+    loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+function toggleToken(){
+  showToken = !showToken;
+  document.getElementById('tokenToggle').textContent = showToken ? '隐藏' : '显示';
+  document.getElementById('tokenBox').value = showToken ? (OV ? OV.config.token : '') : '••••••••••••';
+}
+
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+function tsText(ts){
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function dur(sec){
+  sec = Math.max(0, Math.floor(sec));
+  if (sec < 60) return sec + ' 秒';
+  if (sec < 3600) return Math.floor(sec/60) + ' 分 ' + (sec%60) + ' 秒';
+  if (sec < 86400) return Math.floor(sec/3600) + ' 小时 ' + Math.floor(sec%3600/60) + ' 分';
+  return Math.floor(sec/86400) + ' 天 ' + Math.floor(sec%86400/3600) + ' 小时';
+}
+function av(id, name){
+  return `<div class="av" style="background:${HEX[id] || '#9aa0a8'}">${INITIAL[id] || (name || '?')[0]}</div>`;
+}
+
+/* ---------------------------------------------------------------- 导航 */
+const TITLES = {
+  overview: ['概览', '服务状态、成员、访问地址'],
+  tasks:    ['任务', '排队、运行、失败的任务都在这里'],
+  sessions: ['会话绑定', '每个成员绑到哪个会话'],
+  config:   ['配置', '改完保存即生效，端口除外'],
+  doctor:   ['自检', '环境检查与调试端口探测'],
+  logs:     ['日志', '事件流与运行日志'],
+};
+
+document.getElementById('nav').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-tab]');
+  if (!btn) return;
+  switchTab(btn.dataset.tab);
+});
+
+function switchTab(name){
+  tab = name;
+  if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + name));
+  document.getElementById('pageTitle').textContent = TITLES[name][0];
+  document.getElementById('pageDesc').textContent = TITLES[name][1];
+  if (name === 'tasks') loadTasks();
+  if (name === 'sessions') loadSessions();
+  if (name === 'config') loadConfig();
+  if (name === 'doctor' && !doctorRan) runDoctor();
+  if (name === 'logs') { loadEvents(); loadLogs(); }
+}
+
+window.addEventListener('hashchange', () => {
+  const h = location.hash.slice(1);
+  if (TITLES[h] && h !== tab) switchTab(h);
+});
+
+/* ---------------------------------------------------------------- 概览 */
+async function loadOverview(){
+  OV = await api('/overview');
+  const s = OV.server;
+
+  document.getElementById('statusPill').className = 'pill';
+  document.getElementById('statusPill').innerHTML = '<i></i><span>运行中</span>';
+  document.getElementById('ver').textContent = 'v' + OV.version;
+
+  document.getElementById('ovState').textContent = '运行中';
+  document.getElementById('ovUptime').textContent = '已运行 ' + dur(s.uptime);
+  document.getElementById('ovPort').textContent = s.port;
+  document.getElementById('ovPid').textContent = 'PID ' + s.pid + ' · ' + s.python;
+  document.getElementById('ovDb').textContent = s.db_human;
+  document.getElementById('ovDbPath').textContent = s.db_path.replace(/^.*[\\/]/, '');
+  document.getElementById('ovCounts').textContent =
+    `${OV.stats.messages} / ${OV.stats.tasks} / ${OV.stats.events}`;
+
+  // 成员
+  const rows = OV.agents.map(a => {
+    const mode = OV.sessions[a.id] || '—';
+    const status = a.status || 'idle';
+    const label = a.session_label
+      ? `<span style="color:var(--faint)">会话：${esc(a.session_label)}</span>`
+      : '<span style="color:var(--faint)">未绑定会话</span>';
+    const act = a.status === 'working' ? esc(a.activity || '工作中') : label;
+    return `<tr>
+      <td><div class="who">${av(a.id, a.name)}<b>${esc(a.name)}</b></div></td>
+      <td><span class="tag ${mode === 'cooperative' ? 'queued' : 'running'}">${esc(MODE_LABEL[mode] || mode)}</span></td>
+      <td><span class="tag ${status}">${{online:'在线',working:'工作中',idle:'空闲',offline:'未连接'}[status] || status}</span></td>
+      <td>${act}${a.status === 'working' ? '<div style="color:var(--faint);margin-top:2px">' + label + '</div>' : ''}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('agentRows').innerHTML = rows || '<tr><td colspan="4" class="empty">没有成员</td></tr>';
+
+  // 访问地址
+  document.getElementById('urlLocal').value = s.url_local;
+  document.getElementById('urlMobile').value =
+    'https://<你的机器>.ts.net/?token=' + OV.config.token;
+  document.getElementById('tokenBox').value = showToken ? OV.config.token : '••••••••••••';
+
+  // 提醒
+  const warns = OV.warnings || [];
+  const box = document.getElementById('warnCard');
+  if (!warns.length) { box.hidden = true; }
+  else {
+    box.hidden = false;
+    document.getElementById('warns').innerHTML = warns.map(w =>
+      `<div class="alert ${w.level === 'bad' ? 'bad' : 'warn'}"><span class="ic">${w.level === 'bad' ? '✗' : '!'}</span><span>${esc(w.text)}</span></div>`
+    ).join('');
+  }
+
+  const q = OV.task_counts.queued || 0, r = OV.task_counts.running || 0;
+  const badge = document.getElementById('badgeTasks');
+  badge.textContent = q + r;
+  badge.style.display = (q + r) ? '' : 'none';
+}
+
+/* ---------------------------------------------------------------- 任务 */
+let taskFilter = '';
+document.getElementById('taskFilter').addEventListener('click', e => {
+  const b = e.target.closest('button[data-f]');
+  if (!b) return;
+  taskFilter = b.dataset.f;
+  document.querySelectorAll('#taskFilter button').forEach(x => x.classList.toggle('on', x === b));
+  loadTasks();
+});
+
+async function loadTasks(){
+  const d = await api('/tasks?limit=100' + (taskFilter ? '&status=' + taskFilter : ''));
+  const rows = d.tasks.map(t => {
+    const ops = [];
+    if (t.status === 'blocked') {
+      ops.push(`<button class="btn sm primary" onclick="taskAction('${t.id}','approve')">批准</button>`);
+      ops.push(`<button class="btn sm danger" onclick="taskAction('${t.id}','cancel')">取消</button>`);
+    } else if (['queued', 'running'].includes(t.status)) {
+      ops.push(`<button class="btn sm" onclick="taskAction('${t.id}','reassign','codex')">改派 Codex</button>`);
+      ops.push(`<button class="btn sm danger" onclick="taskAction('${t.id}','cancel')">取消</button>`);
+    } else {
+      ops.push(`<button class="btn sm" onclick="taskAction('${t.id}','retry')">重跑</button>`);
+    }
+    const result = t.result || t.error || '';
+    return `<tr>
+      <td class="mono">${tsText(t.ts)}</td>
+      <td>${t.assignee ? `<div class="who">${av(t.assignee, NAMES[t.assignee])}<span>${esc(NAMES[t.assignee] || t.assignee)}</span></div>` : '<span style="color:var(--faint)">未分配</span>'}</td>
+      <td><span class="tag ${t.status}">${{queued:'排队',running:'运行中',done:'完成',failed:'失败',blocked:'已拦截',canceled:'已取消'}[t.status] || t.status}</span></td>
+      <td><span class="ell" title="${esc(t.prompt)}">${esc(t.prompt)}</span>
+        ${result ? `<span class="ell" style="color:var(--faint);font-size:11.5px" title="${esc(result)}">${esc(result)}</span>` : ''}</td>
+      <td><div class="ops">${ops.join('')}</div></td>    </tr>`;
+  }).join('');
+  document.getElementById('taskRows').innerHTML = rows || '<tr><td colspan="5" class="empty">这个筛选下没有任务</td></tr>';
+}
+
+async function taskAction(tid, action, to){
+  try {
+    await api('/tasks/' + encodeURIComponent(tid) + '/action', { method: 'POST', body: { action, to } });
+    toast(action === 'cancel' ? '已取消' : action === 'approve' ? '已批准，开始执行' : '已重新入队');
+    loadTasks();
+    if (tab === 'overview') loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------------------------------------------------------------- 会话绑定 */
+async function loadSessions(){
+  const d = await api('/config');
+  CFG = d.config;
+  document.getElementById('cfgPath').textContent = d.path;
+  renderSessionCards();
+}
+
+function renderSessionCards(){
+  const modes = CFG.session_mode || {};
+  const sess = CFG.sessions || {};
+  const cards = ['codex', 'workbuddy', 'antigravity'].map(aid => {
+    const sp = sess[aid] || {};
+    const mode = modes[aid] || 'cooperative';
+    const modeBtns = ['duplex', 'cooperative', 'cdp'].map(m =>
+      `<button data-a="${aid}" data-m="${m}" class="${m === mode ? 'on' : ''}">${m}</button>`).join('');
+
+    let fields = '';
+    if (aid === 'codex') {
+      fields = `
+        <div class="field"><label>thread id</label>
+          <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="th_abc123"></div>
+        <div class="field"><label>显示名</label>
+          <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
+        <span class="tip">填了 id 才会替换 <code>{session}</code>；留空就是普通 --continue。</span>`;
+    } else if (aid === 'antigravity') {
+      fields = `
+        <div class="field"><label>期望标题（含片段即可）</label>
+          <input type="text" data-s="${aid}" data-k="expect_title" value="${esc(sp.expect_title || '')}" placeholder="重构 data 管线"></div>
+        <div class="field"><label>标题选择器</label>
+          <input type="text" data-s="${aid}" data-k="title" value="${esc(sp.title || '')}" placeholder="h1"></div>
+        <div class="field"><label>显示名</label>
+          <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
+        <span class="tip">只能锁「当前打开的那个对话」，标题不符会中止，不会打错窗口。</span>`;
+    } else {
+      fields = `
+        <div class="field"><label>显示名</label>
+          <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="论文配图"></div>
+        <span class="tip">靠提示词界定：只在粘了开场规则的会话里轮询，换会话就重粘一次。</span>`;
+    }
+
+    return `<div class="agent-card">
+      <h3>${av(aid, NAMES[aid])}<span>${NAMES[aid]}</span></h3>
+      <div class="meta">当前通道：${esc(MODE_LABEL[mode] || mode)}</div>
+      <div class="seg mode" data-seg="${aid}">${modeBtns}</div>
+      ${fields}
+    </div>`;
+  }).join('');
+  document.getElementById('sessionCards').innerHTML = cards;
+}
+
+document.getElementById('sessionCards').addEventListener('click', e => {
+  const b = e.target.closest('.seg.mode button');
+  if (!b) return;
+  const seg = b.closest('.seg.mode');
+  seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+});
+
+async function saveSessions(){
+  const session_mode = {};
+  document.querySelectorAll('.seg.mode').forEach(seg => {
+    const on = seg.querySelector('button.on');
+    if (on) session_mode[seg.dataset.seg] = on.dataset.m;
+  });
+  const sessions = {};
+  document.querySelectorAll('input[data-s]').forEach(inp => {
+    const aid = inp.dataset.s, k = inp.dataset.k;
+    sessions[aid] = sessions[aid] || {};
+    sessions[aid][k] = inp.value;
+  });
+  try {
+    const d = await api('/sessions', { method: 'POST', body: { session_mode, sessions } });
+    CFG.sessions = d.sessions; CFG.session_mode = d.session_mode;
+    toast('已保存，立即生效');
+    loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------------------------------------------------------------- 配置 */
+async function loadConfig(){
+  const d = await api('/config');
+  CFG = d.config;
+  document.getElementById('cfgPath').textContent = d.path;
+
+  document.getElementById('cfgPort').value = CFG.port || 8090;
+  document.getElementById('cfgWorkdir').value = CFG.workdir || '';
+  document.getElementById('cfgCodex').value = (CFG.codex_cmd || []).join('\n');
+  document.getElementById('cfgTimeout').value = CFG.timeout || 900;
+  document.getElementById('cfgApproval').checked = !!CFG.require_approval;
+
+  const auto = CFG.auto_agents || [];
+  document.getElementById('agCodex').checked = auto.includes('codex');
+  document.getElementById('agWorkbuddy').checked = auto.includes('workbuddy');
+  document.getElementById('agAntigravity').checked = auto.includes('antigravity');
+
+  const s = CFG.scheduler || {};
+  document.getElementById('schEnabled').checked = s.enabled !== false;
+  document.getElementById('schTick').value = s.tick ?? 10;
+  document.getElementById('schNudge').value = s.nudge_after ?? 180;
+  document.getElementById('schReassign').value = s.reassign_after ?? 900;
+  document.getElementById('schOffline').value = s.offline_after ?? 300;
+  document.getElementById('schFallback').value = s.fallback || 'codex';
+
+  document.getElementById('cfgRaw').value = JSON.stringify(CFG, null, 2);
+}
+
+async function loadRaw(){
+  const d = await api('/config');
+  CFG = d.config;
+  document.getElementById('cfgRaw').value = JSON.stringify(CFG, null, 2);
+  toast('已从磁盘重读');
+}
+
+function buildCfg(){
+  const cfg = JSON.parse(JSON.stringify(CFG));
+  cfg.port = parseInt(document.getElementById('cfgPort').value, 10) || 8090;
+  cfg.workdir = document.getElementById('cfgWorkdir').value.trim();
+  cfg.codex_cmd = document.getElementById('cfgCodex').value.split('\n').map(x => x.trim()).filter(Boolean);
+  cfg.timeout = parseInt(document.getElementById('cfgTimeout').value, 10) || 900;
+  cfg.require_approval = document.getElementById('cfgApproval').checked;
+
+  const auto = [];
+  if (document.getElementById('agCodex').checked) auto.push('codex');
+  if (document.getElementById('agWorkbuddy').checked) auto.push('workbuddy');
+  if (document.getElementById('agAntigravity').checked) auto.push('antigravity');
+  cfg.auto_agents = auto;
+
+  cfg.scheduler = Object.assign({}, cfg.scheduler, {
+    enabled: document.getElementById('schEnabled').checked,
+    tick: parseInt(document.getElementById('schTick').value, 10) || 10,
+    nudge_after: parseInt(document.getElementById('schNudge').value, 10) || 0,
+    reassign_after: parseInt(document.getElementById('schReassign').value, 10) || 0,
+    offline_after: parseInt(document.getElementById('schOffline').value, 10) || 0,
+    fallback: document.getElementById('schFallback').value,
+  });
+  return cfg;
+}
+
+async function saveConfig(){
+  const rawText = document.getElementById('cfgRaw').value.trim();
+  const fromForm = buildCfg();
+  // 表单和原始 JSON 都改过时以 JSON 为准，但要把表单里的结构化改动合并进去
+  let payload = fromForm;
+  try {
+    const raw = JSON.parse(rawText);
+    payload = Object.assign({}, raw, {
+      port: fromForm.port, workdir: fromForm.workdir, codex_cmd: fromForm.codex_cmd,
+      timeout: fromForm.timeout, require_approval: fromForm.require_approval,
+      auto_agents: fromForm.auto_agents, scheduler: fromForm.scheduler,
+    });
+  } catch (e) {
+    toast('原始 JSON 有语法错误：' + e.message, true);
+    return;
+  }
+  try {
+    const d = await api('/config', { method: 'POST', body: { json: payload } });
+    if (d.token_changed) {
+      // 口令换了，当前页面手里的旧口令立刻作废，得就地换掉再继续用
+      TOKEN = String(payload.token || '');
+      localStorage.setItem('room_token', TOKEN);
+      history.replaceState(null, '', '/panel?token=' + encodeURIComponent(TOKEN) + '#config');
+      toast('已保存，口令已更新（手机端需要用新口令重新打开）');
+    } else {
+      toast(d.note || '已保存');
+    }
+    await loadConfig();
+    loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function reloadServerConfig(){
+  try {
+    const d = await api('/reload', { method: 'POST', body: {} });
+    toast(d.note || '已重载');
+    loadConfig(); loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function backupDb(){
+  try {
+    const d = await api('/backup', { method: 'POST', body: {} });
+    toast('已备份 ' + d.human + ' → ' + d.path.split(/[\\/]/).pop());
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------------------------------------------------------------- 自检 */
+async function runDoctor(){
+  doctorRan = true;
+  const out = document.getElementById('doctorOut');
+  out.innerHTML = '<div class="empty">正在检查…</div>';
+  try {
+    const d = await api('/doctor', { method: 'POST', body: {} });
+    const mark = { '✓': ['ok', '✓'], '!': ['warn', '!'], 'x': ['bad', '✗'], '✗': ['bad', '✗'] };
+    const rows = d.results.map(r => {
+      const [cls, sym] = mark[r.level] || ['warn', r.level];
+      return `<div class="alert ${cls}"><span class="ic">${sym}</span>
+        <span><b style="font-weight:600">${esc(r.name)}</b>${r.detail ? ' — ' + esc(r.detail) : ''}</span></div>`;
+    }).join('');
+    const head = d.bad
+      ? `<div class="alert bad"><span class="ic">✗</span><span>有 ${d.bad} 项必须修，${d.warn} 项建议看。</span></div>`
+      : `<div class="alert ok"><span class="ic">✓</span><span>全部通过${d.warn ? `，另有 ${d.warn} 项建议处理` : ''}。</span></div>`;
+    out.innerHTML = head + rows;
+  } catch (e) {
+    out.innerHTML = `<div class="alert bad"><span class="ic">✗</span><span>${esc(e.message)}</span></div>`;
+  }
+}
+
+async function probePort(){
+  const url = document.getElementById('probeUrl').value.trim();
+  const out = document.getElementById('probeOut');
+  out.innerHTML = '<div class="empty">正在连…</div>';
+  try {
+    const d = await api('/probe', { method: 'POST', body: { url } });
+    if (!d.count) { out.innerHTML = '<div class="alert warn"><span class="ic">!</span><span>连上了，但没有页面。应用可能还没加载完。</span></div>'; return; }
+    out.innerHTML = `<div class="alert ok"><span class="ic">✓</span><span>通了，${d.count} 个页面</span></div>` +
+      '<table><thead><tr><th>标题</th><th>地址</th></tr></thead><tbody>' +
+      d.pages.map(p => `<tr><td>${esc(p.title || '(无标题)')}</td><td class="mono"><span class="ell">${esc(p.url)}</span></td></tr>`).join('') +
+      '</tbody></table>';
+  } catch (e) {
+    out.innerHTML = `<div class="alert bad"><span class="ic">✗</span><span>${esc(e.message)}</span></div>
+      <div class="alert warn"><span class="ic">!</span><span>先完全退出该应用，再用 <code>--remote-debugging-port=9222</code> 重新启动（单实例锁会让新进程直接退出）。</span></div>`;
+  }
+}
+
+async function discover(write){
+  const out = document.getElementById('probeOut');
+  out.innerHTML = '<div class="empty">正在扫描 9222–9226…</div>';
+  try {
+    const d = await api('/discover', { method: 'POST', body: { write } });
+    if (!d.found.length) {
+      out.innerHTML = '<div class="alert warn"><span class="ic">!</span><span>没扫到可用的调试端口。带 <code>--remote-debugging-port</code> 重启目标应用再试。</span></div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>端口</th><th>识别为</th><th>输入框</th><th>发送</th></tr></thead><tbody>' +
+      d.found.map(f => `<tr><td class="mono">${esc(f.port)}</td>
+        <td>${f.agent ? esc(NAMES[f.agent] || f.agent) : '<span style="color:var(--faint)">未识别</span>'}</td>
+        <td class="mono"><span class="ell">${esc(f.input || '')}</span></td>
+        <td class="mono"><span class="ell">${esc(f.send || '')}</span></td></tr>`).join('') +
+      '</tbody></table>';
+    if (write) {
+      html += d.written.length
+        ? `<div class="alert ok" style="margin-top:10px"><span class="ic">✓</span><span>已写入 config.json，${d.written.map(a => NAMES[a] || a).join('、')} 切到 cdp 模式。已在运行的服务端需要点一下「让服务端重读磁盘配置」。</span></div>`
+        : '<div class="alert warn" style="margin-top:10px"><span class="ic">!</span><span>扫到了端口，但标题里没有关键字，认不出是哪个 agent。可以在配置里手动填选择器。</span></div>';
+    }
+    out.innerHTML = html;
+  } catch (e) {
+    out.innerHTML = `<div class="alert bad"><span class="ic">✗</span><span>${esc(e.message)}</span></div>`;
+  }
+}
+
+/* ---------------------------------------------------------------- 日志 */
+async function loadEvents(){
+  const d = await api('/events?limit=200');
+  const rows = d.events.slice().reverse().map(e => {
+    const p = e.payload && Object.keys(e.payload).length
+      ? JSON.stringify(e.payload) : '';
+    return `<tr>
+      <td class="mono">${tsText(e.ts)}</td>
+      <td>${e.agent_id ? `<div class="who">${av(e.agent_id, NAMES[e.agent_id])}<span>${esc(NAMES[e.agent_id] || e.agent_id)}</span></div>` : '<span style="color:var(--faint)">系统</span>'}</td>
+      <td><span class="tag queued">${esc(e.type)}</span></td>
+      <td class="mono"><span class="ell" title="${esc(p)}">${esc(p || (e.task_id || ''))}</span></td>
+    </tr>`;
+  }).join('');
+  document.getElementById('eventRows').innerHTML = rows || '<tr><td colspan="4" class="empty">还没有事件</td></tr>';
+}
+
+async function loadLogs(){
+  const d = await api('/logs?limit=400');
+  const box = document.getElementById('logBox');
+  if (!d.logs.length) { box.textContent = '（暂无日志）'; return; }
+  box.innerHTML = d.logs.map(l => {
+    const t = new Date(l.ts * 1000);
+    const p = n => String(n).padStart(2, '0');
+    return `<span class="src">${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}</span> `
+      + `<span class="lv-${l.level}">${l.level.slice(0, 4)}</span> ${esc(l.text)}`;
+  }).join('\n');
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---------------------------------------------------------------- 启动 */
+async function refresh(manual){
+  try {
+    await loadOverview();
+    if (manual) toast('已刷新');
+    if (tab === 'tasks') loadTasks();
+  } catch (e) {
+    if (e.message !== 'forbidden' && e.message !== 'unauthorized') {
+      document.getElementById('statusPill').className = 'pill off';
+      document.getElementById('statusPill').innerHTML = '<i></i><span>连接断开</span>';
+    }
+  }
+}
+
+function boot(){
+  refresh().then(() => {
+    const h = location.hash.slice(1);
+    if (TITLES[h]) switchTab(h);
+    setInterval(() => { if (tab === 'overview') refresh(false); }, 5000);
+    setInterval(() => { if (tab === 'tasks') loadTasks(); }, 5000);
+  }).catch(() => {});
+}
+
+if (!TOKEN) gate.hidden = false; else boot();
+</script>
+</body>
+</html>
