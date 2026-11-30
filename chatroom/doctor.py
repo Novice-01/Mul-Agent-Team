@@ -118,7 +118,8 @@ def probe_cdp(url: str, label: str) -> None:
             pages = json.loads(r.read().decode("utf-8"))
         add(OK, f"{label} 调试端口", f"{len(pages)} 个页面")
     except Exception:
-        add(WARN, f"{label} 调试端口", f"{url} 连不上（没开 --remote-debugging-port？）")
+        add(WARN, f"{label} 调试端口",
+            f"{url} 连不上 → 先完全退出该应用，再用 --remote-debugging-port 重新启动")
 
 
 def check_drivers(cfg: dict) -> None:
@@ -136,7 +137,8 @@ def check_drivers(cfg: dict) -> None:
         for key in ("input", "send"):
             v = str(d.get(key) or "")
             if not v or v.startswith("<"):
-                add(WARN, f"{label} 选择器 {key}", "还没填，跑 drivers/probe.py 拿到再填")
+                add(WARN, f"{label} 选择器 {key}",
+                    "还没填 → 跑 python drivers\\autodiscover.py --write 自动填")
 
 
 def main() -> None:

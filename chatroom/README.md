@@ -193,7 +193,23 @@ curl http://127.0.0.1:9222/json
 
 能看到页面列表就说明通了。
 
-### 配置
+### 一条命令搞定配置
+
+带参数重启应用后，跑：
+
+```bat
+python drivers\autodiscover.py --write
+```
+
+它会扫 9222–9226，认出哪个端口是哪个应用（按窗口标题），自动提取输入框 / 发送按钮 / 回复区的选择器，写进 `config.json` 并把该 agent 切成 `cdp` 模式。重启服务端生效。
+
+只想知道扫到了什么、先不写：
+
+```bat
+python drivers\autodiscover.py
+```
+
+### 手动配置（自动发现失败时）
 
 ```json
 "session_mode": { "antigravity": "cdp" },
