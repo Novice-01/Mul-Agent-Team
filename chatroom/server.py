@@ -122,12 +122,13 @@ def log_note(text: str, level: str = "INFO") -> None:
     """
     RING.buf.append({"ts": time.time(), "level": level, "source": "room", "text": text})
 
-# 把「绑定的是哪个会话」写进状态表，前端据此显示
+# 把「绑定的是哪个会话」写进状态表，前端据此显示。
+# 空 label 也要写：解绑之后如果只跳过空值，界面上会一直挂着上一个任务的
+# 名字，看着像还绑着。
 for _aid, _spec in (CFG.get("sessions") or {}).items():
     _spec = _spec or {}
     _label = _spec.get("label") or _spec.get("expect_title") or ""
-    if _label:
-        db.set_agent(_aid, session_label=str(_label))
+    db.set_agent(_aid, session_label=str(_label))
 
 
 def apply_config(new_cfg: dict) -> None:
