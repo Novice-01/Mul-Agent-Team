@@ -65,6 +65,13 @@ db.init()
 SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
 WARNED: dict[str, float] = {}
 
+# 把「绑定的是哪个会话」写进状态表，前端据此显示
+for _aid, _spec in (CFG.get("sessions") or {}).items():
+    _spec = _spec or {}
+    _label = _spec.get("label") or _spec.get("expect_title") or ""
+    if _label:
+        db.set_agent(_aid, session_label=str(_label))
+
 
 async def broadcast(payload: dict) -> None:
     dead = []

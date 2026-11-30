@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
     status    TEXT NOT NULL DEFAULT 'idle',
     activity  TEXT DEFAULT '',
     last_seen REAL,
-    cursor    INTEGER DEFAULT 0
+    cursor    INTEGER DEFAULT 0,
+    session_label TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_msg_id ON messages(id);
 CREATE INDEX IF NOT EXISTS idx_ev_id ON events(id);
@@ -76,6 +77,9 @@ def conn() -> sqlite3.Connection:
 def init() -> None:
     with conn() as c:
         c.executescript(SCHEMA)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_state)")}
+        if "session_label" not in cols:
+            c.execute("ALTER TABLE agent_state ADD COLUMN session_label TEXT DEFAULT ''")
         for aid, name, kind in AGENTS:
             c.execute(
                 "INSERT OR IGNORE INTO agent_state(id,name,kind,status,activity,last_seen,cursor)"
@@ -188,11 +192,13 @@ def recent_events(limit: int = 30) -> list:
     return out
 
 
-def set_agent(agent_id: str, status: str | None = None, activity: str | None = None) -> None:
+def set_agent(agent_id: str, status: str | None = None, activity: str | None = None,
+              session_label: str | None = None) -> None:
     with conn() as c:
         c.execute(
-            "UPDATE agent_state SET status=COALESCE(?,status), activity=COALESCE(?,activity), last_seen=? WHERE id=?",
-            (status, activity, time.time(), agent_id),
+            "UPDATE agent_state SET status=COALESCE(?,status), activity=COALESCE(?,activity),"
+            " session_label=COALESCE(?,session_label), last_seen=? WHERE id=?",
+            (status, activity, session_label, time.time(), agent_id),
         )
 
 

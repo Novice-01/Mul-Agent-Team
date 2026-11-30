@@ -39,11 +39,14 @@ class DuplexSession:
 
     def _build(self, prompt: str, resume: bool) -> list[str]:
         tpl = self.cfg.get("codex_cmd") or ["codex", "exec", "{prompt}"]
-        args = [a.replace("{prompt}", prompt) for a in tpl]
+        sess = (self.cfg.get("sessions") or {}).get(self.agent_id) or {}
+        sid = str(sess.get("id") or "")
+        args = [a.replace("{prompt}", prompt).replace("{session}", sid) for a in tpl]
+        args = [a for a in args if a != ""]
         if resume and len(args) >= 2 and "--continue" not in args:
             args = [args[0], args[1], "--continue"] + args[2:]
         base, _ = _resolve(args[0])
-        return base + args
+        return base + args[1:]
 
     async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
         """返回 (完整输出, 是否成功)。on_chunk 每读到一行调用一次。"""

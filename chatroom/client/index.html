@@ -326,7 +326,15 @@ function renderAgents(arr){
     ac.className = 'ac';
     ac.textContent = a.status === 'working' ? (a.activity || '工作中')
       : (a.status === 'online' ? '在线' : (a.status === 'idle' ? '空闲' : '未连接'));
-    info.appendChild(nm); info.appendChild(ac);
+    info.appendChild(nm);
+    if (a.session_label) {
+      const sl = document.createElement('div');
+      sl.className = 'ac';
+      sl.style.color = '#b0b5bd';
+      sl.textContent = '会话：' + a.session_label;
+      info.appendChild(sl);
+    }
+    info.appendChild(ac);
     d.appendChild(av); d.appendChild(info);
     box.appendChild(d);
   });

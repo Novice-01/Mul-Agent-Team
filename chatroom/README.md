@@ -143,6 +143,46 @@ chatroom/
   mcp_selftest.py    MCP 通道自测
 ```
 
+## 会话绑定：入群的是某个会话，不是整个应用
+
+一个应用里可能开着五个对话，只有其中一个该进群。所以群成员的身份是**会话**，不是应用。
+
+```json
+"sessions": {
+  "codex":       { "id": "th_abc123", "label": "重构 data 管线" },
+  "antigravity": { "expect_title": "重构 data 管线", "title": "h1", "label": "重构 data 管线" },
+  "workbuddy":   { "label": "论文配图" }
+}
+```
+
+三家能做到的程度不一样：
+
+| Agent | 能否精确指定会话 | 做法 |
+|---|---|---|
+| **Codex** | ✅ 能 | `codex_cmd` 里放 `{session}` 占位符，会替换成 `sessions.codex.id`，上下文接到那个 thread |
+| **Antigravity** | ⚠️ 只能锁定"当前打开的那个" | 用 `expect_title` 校验标题，不符就中止，避免打错会话 |
+| **WorkBuddy** | ✅ 天然就是 | 只在目标会话里粘开场提示词，那个会话才会去 `room_pull` |
+
+### Codex：按 thread id 绑定
+
+```json
+"codex_cmd": ["codex", "exec", "--session", "{session}", "{prompt}"]
+```
+
+`{session}` 会被替换成 `sessions.codex.id`；没填 id 时该参数自动去掉，不会留空。
+
+### Antigravity：只能锁当前对话
+
+CDP 操作的是"界面上正打开的那个对话"，没法按 id 跳转。所以：
+
+1. 先在 IDE 里手动切到目标对话
+2. 把它的标题片段填进 `expect_title`，标题选择器填进 `title`
+3. 之后每次发送前都会校验，**标题不对直接中止**，绝不把话打进别的对话
+
+### WorkBuddy：靠提示词界定
+
+MCP 工具是应用级的，但只有粘了规则的会话会主动轮询。换会话就重新粘一次，等于"换人入群"。
+
 ## 服务端就是自动化层
 
 它替你做四件事，但**不能替一个没有入口的会话"醒过来"**。这两者必须分开：
@@ -331,5 +371,6 @@ python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/
 python scheduler_selftest.py  :: 调度器：催办与超时改派
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
+python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验
 python drivers/probe.py --cdp-url http://127.0.0.1:9223 --json   :: 探测选择器
 ```

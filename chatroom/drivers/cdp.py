@@ -116,6 +116,21 @@ class CDPDriver:
   return true;
 }})()"""
 
+    async def _check_conversation(self) -> None:
+        """确认当前打开的是约定的那个会话，否则宁可不发。"""
+        expect = (self.cfg.get("expect_title") or "").strip()
+        if not expect:
+            return
+        sel = (self.cfg.get("title") or "").strip()
+        if not sel:
+            raise RuntimeError("配置了 expect_title 但没给 title 选择器，无法校验当前会话")
+        await self.wait_for(sel, 5)
+        cur = (await self.eval(self._read_js(sel)) or "").strip()
+        if expect not in cur:
+            raise RuntimeError(
+                f"当前对话是「{cur[:30] or '(空)'}」，不是约定的「{expect}」——已中止，避免打错会话"
+            )
+
     async def ask(self, text: str, on_chunk=None) -> str:
         if not self.ws:
             await self.connect()
@@ -123,6 +138,8 @@ class CDPDriver:
         sel_in = self.cfg["input"]
         sel_send = self.cfg.get("send", "")
         sel_reply = self.cfg.get("reply") or "body"
+
+        await self._check_conversation()
 
         if not await self.wait_for(sel_in, float(self.cfg.get("ready_timeout", 20))):
             raise RuntimeError(f"输入框一直没出现：{sel_in}")

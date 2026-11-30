@@ -49,5 +49,19 @@
       "poll": 0.4,
       "timeout": 300
     }
+  },
+  "sessions": {
+    "codex": {
+      "id": "",
+      "label": ""
+    },
+    "antigravity": {
+      "expect_title": "",
+      "title": "",
+      "label": ""
+    },
+    "workbuddy": {
+      "label": ""
+    }
   }
 }
