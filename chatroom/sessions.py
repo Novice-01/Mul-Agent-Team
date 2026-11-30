@@ -51,6 +51,28 @@ def _insert_after(tpl: list[str], anchor: str, extra: list[str]) -> list[str] | 
     return tpl[: i + 1] + extra + tpl[i + 1:]
 
 
+# 这些才说明「那个 thread 真的没了」，值得换一个新会话重试。
+# 别把 403、超时、rate limit 混进来——它们重试也不会好。
+_STALE_THREAD = (
+    "no rollout found",
+    "rollout not found",
+    "thread not found",
+    "no such thread",
+    "unknown thread",
+    "invalid thread",
+    "session not found",
+    "conversation not found",
+    "failed to resume",
+    "cannot resume",
+    "no conversation found",
+)
+
+
+def _stale_thread(detail: str) -> bool:
+    low = (detail or "").lower()
+    return any(k in low for k in _STALE_THREAD)
+
+
 # ---------------------------------------------------------------- 会话状态
 def _load_state() -> dict:
     try:
@@ -185,8 +207,10 @@ class DuplexSession:
                 return answer or "(无输出)", True
 
             detail = answer or self.last_error or "(无输出)"
-            # 续会话失败（thread 已失效 / 首次运行）→ 丢掉旧 id，用新会话重试一次
-            if resume:
+            # 只有「续会话本身接不上」才丢掉 id 重来。403 余额不足、网络抖动、
+            # 模型报错跟 thread 一点关系都没有，照原样重试只会再失败一次，
+            # 还顺手把用户绑好的那个任务给抹了（之前就是这么丢的）。
+            if resume and _stale_thread(detail):
                 self.started = False
                 self.thread_id = ""
                 self._remember("")
