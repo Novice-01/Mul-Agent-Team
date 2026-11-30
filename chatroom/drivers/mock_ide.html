@@ -13,6 +13,12 @@
 <div id="ce-send" aria-disabled="true">发送</div>
 <div id="ce-log"></div>
 
+<h3>虚拟滚动用户列表（气泡总数不随消息增长）</h3>
+<div id="v-user"><div class="u">旧消息</div></div>
+<textarea id="v-prompt" rows="2" cols="50"></textarea>
+<button id="v-send">Send</button>
+<div id="v-log"></div>
+
 <script>
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('prompt').value.trim();
@@ -60,6 +66,29 @@ document.getElementById('send').onclick = () => {
   });
 
   sync();
+})();
+</script>
+<script>
+/* 虚拟滚动：真实聊天窗里滚出视口的气泡会被卸载，所以「用户消息条数」不是
+   单调递增的——发一条新消息时总数可能原地不动。老代码拿条数判断「发没发
+   出去」，就会误判成被吞然后重发，用户连收好几条同样的任务。 */
+(function () {
+  var box = document.getElementById('v-user');
+  var p = document.getElementById('v-prompt');
+  var log = document.getElementById('v-log');
+  window.__v_sent = 0;
+  document.getElementById('v-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    window.__v_sent++;
+    box.innerHTML = '<div class="u"></div>';   // 旧气泡被卸载，总数恒为 1
+    box.firstChild.textContent = t;
+    p.value = '';
+    var d = document.createElement('div');
+    d.textContent = 'Echo: ' + t;
+    log.appendChild(d);
+    setTimeout(function () { d.textContent += ' (done)'; }, 300);
+  };
 })();
 </script>
 </body></html>

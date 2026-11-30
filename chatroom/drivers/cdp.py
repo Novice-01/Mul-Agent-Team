@@ -248,6 +248,24 @@ class CDPDriver:
         except Exception:
             return 0
 
+    async def _last_user_text(self, sel: str) -> str:
+        """读最后一条用户消息的正文。
+
+        用来判断「这句话到底进没进列表」——比数气泡个数可靠：消息列表是
+        虚拟滚动，顶部旧气泡被卸载后总数可能不变甚至变少，原来的
+        `count > count_before` 会把已经发出去的消息判成被吞，然后重发。
+        """
+        if not sel:
+            return ""
+        try:
+            raw = await self.eval(f"""(()=>{{const n=document.querySelectorAll({json.dumps(sel)});
+  if(!n.length) return "";
+  const e=n[n.length-1];
+  return (e.innerText || e.textContent || "");}})()""")
+            return self._clean(raw or "")
+        except Exception:
+            return ""
+
     async def clear_input(self, sel: str) -> str:
         """清空输入框。同样走真实按键，别直接改 DOM（会破坏编辑器 model）。
 
@@ -296,13 +314,28 @@ class CDPDriver:
                 f"当前对话是「{cur[:30] or '(空)'}」，不是约定的「{expect}」——已中止，避免打错会话"
             )
 
-    async def _send_once(self, sel_in: str, sel_send: str, sel_user: str, text: str) -> bool:
+    async def _send_once(self, sel_in: str, sel_send: str, sel_user: str, text: str,
+                         precheck: bool = False) -> bool:
         """写进去、点发送，返回「这条消息是否真的进了对话列表」。
 
         返回 False 只代表「大概率被吞了」，交给调用方重试；写不进去、发送键
         禁用这类硬错误直接抛，因为没有重试的必要。
+
+        判定「进没进列表」用两个口径：
+          1. 用户气泡数 +1；
+          2. 最后一条用户气泡的正文就是这句话。
+        只认第 1 条会误判并重发——虚拟列表滚上去会把旧气泡卸载，计数原地
+        不动甚至变少，于是「已经发出去了」被判成「被吞」，同一句话连发四遍。
         """
         n_before = await self._count(sel_user) if sel_user else 0
+        user_before = await self._last_user_text(sel_user) if sel_user else ""
+
+        # 重试进来时先看上一轮是不是其实已经发进去了——列表里已经有这句话，
+        # 就不要再输入一遍，否则用户会连收好几条同样的任务。
+        tail = self._clean(text)[:24]
+        if precheck and tail and tail in user_before:
+            return True
+
         typed = await self.type_text(sel_in, text)
         if typed != "ok":
             raise RuntimeError({
@@ -337,7 +370,21 @@ class CDPDriver:
         if not sel_user:
             return True
         await asyncio.sleep(0.8)
-        return await self._count(sel_user) > n_before
+        if await self._count(sel_user) > n_before:
+            return True
+
+        # 口径 2：计数没涨不代表没发出去。虚拟滚动下旧气泡会被卸载，总数
+        # 可能原地不动，甚至比发送前更少。改看最后一条用户消息的正文。
+        # 只要最后一条用户气泡里出现了这句话（哪怕是上一轮重试发进去的），
+        # 就认定已送达——宁可漏发一次让用户重说，也不要重复刷屏。
+        last = await self._last_user_text(sel_user)
+        if tail and tail in last:
+            return True
+
+        # 口径 3（「对方已经在回复就算发送成功」）故意不做：对话正在生成时
+        # 回复区本来就在长，拿它当证据会把「消息被吞」误判成「已送达」，
+        # 用户等半天拿到的是上一轮的答复。宁可重试，也不能静默丢消息。
+        return False
 
     async def ask(self, text: str, on_chunk=None) -> str:
         if not self.ws:
@@ -360,8 +407,11 @@ class CDPDriver:
         # 等对方空下来再发（默认最多等 send_wait 秒）。
         wait = float(self.cfg.get("send_wait", 90))
         end = time.time() + wait
+        attempt = 0
         while True:
-            ok = await self._send_once(sel_in, sel_send, sel_user, text)
+            ok = await self._send_once(sel_in, sel_send, sel_user, text,
+                                       precheck=attempt > 0)
+            attempt += 1
             if ok:
                 break
             if time.time() >= end:
