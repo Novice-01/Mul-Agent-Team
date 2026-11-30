@@ -87,6 +87,9 @@ class DuplexSession:
         if not self.thread_id:
             saved = _load_state().get(agent_id) or {}
             self.thread_id = str(saved.get("thread_id") or "").strip()
+        # 手里已经有 thread id（配置指定或上次落盘）就必须标成 started，
+        # 否则 run() 里的 resume 判定永远为假，重启后每次都会开新会话。
+        self.started = bool(self.thread_id)
 
     # ------------------------------------------------------------ 命令拼装
     def _build(self, prompt: str, resume: bool) -> list[str]:
@@ -155,6 +158,10 @@ class DuplexSession:
                     stderr=asyncio.subprocess.PIPE,
                 )
             except FileNotFoundError:
+                # 工作目录不存在时抛的也是 FileNotFoundError，且报的是 cwd 而不是命令，
+                # 必须分开判断，否则会显示「未找到 codex 命令」把人带偏。
+                if not os.path.isdir(cwd):
+                    return f"[工作目录不存在] {cwd}，改 config.json 的 workdir。", False
                 return "[未找到 codex 命令] 请检查 config.json 的 codex_cmd 或 PATH。", False
             except NotADirectoryError:
                 return f"[工作目录不存在] {cwd}，改 config.json 的 workdir。", False
@@ -256,9 +263,15 @@ class DuplexSession:
         """从事件流里取最终答案；非 json 模式就取 stdout（退回 stderr）。"""
         if not self.json_mode:
             return "".join(out_buf).strip() or "".join(err_buf).strip()
-        text, _ = self._parse("".join(out_buf))
-        if not text:
-            text, _ = self._parse("".join(err_buf))     # 个别版本把事件写到 stderr
+        text, err = self._parse("".join(out_buf))
+        raw_err = "".join(err_buf).strip()
+        if raw_err:
+            t2, e2 = self._parse(raw_err)     # 个别版本把事件写到 stderr
+            text = text or t2
+            err = err or e2
+        # 关键：err_buf 为空时不能再解析一次，否则 last_error 会被冲成空字符串，
+        # 真实的失败原因（余额不足 / 模型无权限）就变成一句「(无输出)」。
+        self.last_error = err
         return text
 
     def _parse(self, raw: str) -> tuple[str, str]:

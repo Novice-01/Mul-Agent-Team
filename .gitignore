@@ -10,6 +10,9 @@ sessions_state.json.tmp
 # 面板改配置前的自动备份，同样是 config 副本（含口令）
 backups/
 
+# 房间工作区：agent 在这里干活，内容随机器而异，不进仓库
+/work/
+
 # Python 运行时
 .venv/
 venv/
