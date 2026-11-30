@@ -58,7 +58,7 @@ def main() -> None:
 
     user_dir = tempfile.mkdtemp()
     chrome = subprocess.Popen([
-        CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+        CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
         f"--remote-debugging-port={CDP_PORT}", f"--user-data-dir={user_dir}",
         f"http://127.0.0.1:{HTTP_PORT}/mock_ide.html",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

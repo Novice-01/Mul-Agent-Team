@@ -46,7 +46,7 @@ def test_codex_session() -> None:
     cmd = s._build("把 csv 合并", resume=False)
     assert "th_abc123" in cmd, cmd
     assert "把 csv 合并" in cmd, cmd
-    print("[1/3] Codex 命令带上了会话 id：", " ".join(cmd))
+    print("[1/8] Codex 命令带上了会话 id：", " ".join(cmd))
 
     cfg2 = dict(cfg)
     cfg2["sessions"] = {"codex": {"id": "", "label": ""}}
@@ -54,7 +54,7 @@ def test_codex_session() -> None:
     cmd2 = s2._build("hi", resume=False)
     assert "th_abc123" not in cmd2
     assert "" not in cmd2, cmd2
-    print("[2/4] 没绑定会话时不留空参数：", " ".join(cmd2))
+    print("[2/8] 没绑定会话时不留空参数：", " ".join(cmd2))
 
 
 def test_resume_cmd() -> None:
@@ -71,7 +71,7 @@ def test_resume_cmd() -> None:
     assert "th_abc123" in resumed, resumed
     assert "--json" in resumed, resumed
     assert resumed.index("resume") < resumed.index("继续"), resumed
-    print("[3/4] 续会话用 exec resume + thread id：", " ".join(resumed))
+    print("[3/8] 续会话用 exec resume + thread id：", " ".join(resumed))
 
     cfg2 = dict(cfg)
     cfg2["sessions"] = {"codex": {"id": ""}}
@@ -80,7 +80,61 @@ def test_resume_cmd() -> None:
     fallback = s2._build("继续", resume=True)
     assert "--last" in fallback, fallback
     assert "--continue" not in fallback, fallback
-    print("[4/4] 没有 thread id 时退回 --last：", " ".join(fallback))
+    print("[4/8] 没有 thread id 时退回 --last：", " ".join(fallback))
+
+
+def test_resume_failure_modes() -> None:
+    """续会话失败分两种，处理完全不同：
+
+    - thread 真没了（no rollout found）→ 换新会话重试，绑定作废是对的
+    - 403 余额不足 / 网络错 → 跟 thread 无关，**不许**重试，更不许把绑定抹掉
+    """
+    tmp = tempfile.mkdtemp()
+    counter = os.path.join(tmp, "n")
+    fake = os.path.join(tmp, "fakecodex.sh")
+
+    def make(stderr_text: str) -> str:
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+            f.write(f'echo "$(( $(cat {counter} 2>/dev/null || echo 0) + 1 ))" > {counter}\n')
+            f.write(f'echo "{stderr_text}" >&2\n')
+            f.write("exit 1\n")
+        os.chmod(fake, 0o755)
+        if os.path.exists(counter):
+            os.remove(counter)
+        return fake
+
+    base = {
+        "sessions": {"codex": {"id": "th_keep"}},
+        "workdir": tmp,
+        "codex_json": False,
+    }
+
+    # 1) 403：不该重试，thread id 必须还在
+    cfg = dict(base, codex_cmd=[make("unexpected status 403 Forbidden: 预扣费额度失败"), "exec", "{prompt}"])
+    s = sessions.DuplexSession("codex", cfg)
+    ok = asyncio.run(s.run("hi", None))[1]
+    calls = int(open(counter).read().strip())
+    assert not ok
+    assert calls == 1, f"403 竟然重试了 {calls} 次"
+    assert s.thread_id == "th_keep", f"绑定被抹掉了：{s.thread_id!r}"
+    print(f"[5/8] 403 不重试、绑定保住（调了 {calls} 次）")
+
+    # 2) thread 失效：允许换新会话重试一次
+    cfg = dict(base, codex_cmd=[make("Error: no rollout found for thread th_keep"), "exec", "{prompt}"])
+    s = sessions.DuplexSession("codex", cfg)
+    ok = asyncio.run(s.run("hi", None))[1]
+    calls = int(open(counter).read().strip())
+    assert not ok
+    assert calls == 2, f"thread 失效应该重试一次，实际 {calls} 次"
+    assert s.thread_id == "", f"失效后应丢弃 id，实际 {s.thread_id!r}"
+    print(f"[6/8] thread 失效才重开会话（调了 {calls} 次）")
+
+    # 3) 关键词判据本身
+    assert sessions._stale_thread("no rollout found")
+    assert not sessions._stale_thread("403 Forbidden")
+    assert not sessions._stale_thread("")
+    print("[7/8] 失效判据只认 thread 相关关键词")
 
 
 async def test_cdp_guard() -> None:
@@ -96,7 +150,7 @@ async def test_cdp_guard() -> None:
             await driver.ask("这条不该发出去")
         except RuntimeError as exc:
             assert "不是约定的" in str(exc), exc
-            print("[3/3] 会话不符时被拦下：", str(exc)[:46])
+            print("[8/8] 会话不符时被拦下：", str(exc)[:46])
         else:
             raise AssertionError("标题不符却没有中止，说明校验没生效")
     finally:
@@ -106,6 +160,7 @@ async def test_cdp_guard() -> None:
 def main() -> None:
     test_codex_session()
     test_resume_cmd()
+    test_resume_failure_modes()
 
     if not CHROME:
         raise SystemExit("没找到 Chrome/Chromium，装一个或设 CHROME 环境变量指向可执行文件")
@@ -115,8 +170,11 @@ def main() -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     user_dir = tempfile.mkdtemp()
+    # --no-sandbox 不能省：Chrome 158 起，headless 的渲染进程在默认沙箱下
+    # 跑完第一条 Runtime.evaluate 就直接断开 WS（报 ConnectionClosedError），
+    # CDP 调用全废。只有自测用的这个临时实例关沙箱，不影响真实浏览器。
     chrome = subprocess.Popen([
-        CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+        CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
         f"--remote-debugging-port={CDP_PORT}", f"--user-data-dir={user_dir}",
         f"http://127.0.0.1:{HTTP_PORT}/mock_ide.html",
     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

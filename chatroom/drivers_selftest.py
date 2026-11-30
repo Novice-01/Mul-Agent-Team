@@ -42,6 +42,7 @@ def launch_chrome(user_dir: str) -> subprocess.Popen:
     return subprocess.Popen([
         CHROME,
         "--headless=new",
+        "--no-sandbox",
         "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
