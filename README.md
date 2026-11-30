@@ -56,9 +56,14 @@ tailscale funnel --bg 8090
 |---|---|---|---|
 | Codex | duplex | 服务端拉起 `codex exec --continue`，读 stdout | 秒级 |
 | Antigravity | cdp | 开调试端口，直接读写 IDE 的 DOM | 秒级 |
-| WorkBuddy | cooperative | 会话挂 MCP 工具自己来取 | 约 1 分钟 |
+| WorkBuddy | cooperative | 会话挂 MCP 工具自己来取（可在面板一键切成 cdp） | 约 1 分钟 |
 
 CDP 驱动需要应用带 `--remote-debugging-port` 启动；选择器用 `drivers/probe.py` 自动探测。
+
+**切换通道不用开终端**：面板 →「成员绑定」→ 对应成员卡片 →「一键接管」，
+后端会自己退出应用、带上原来的启动参数（比如 Antigravity 的 `--proxy-server`）
+加调试端口重启、等你点开一个对话、探好选择器、写进配置并热重载。
+换过对话窗口就点「只重新探测」，不用再重启。
 
 ## 服务端会替你做什么
 

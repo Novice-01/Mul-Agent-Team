@@ -356,7 +356,7 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
       <div class="card">
         <div class="pad row">
           <div class="grow" style="font-size:12px;color:var(--sub)">
-            保存后立即生效（Codex 的 <code>{session}</code> 下次派活时替换；Antigravity 每次发送前校验标题）。
+            保存后立即生效（Codex 的 <code>{session}</code> 下次派活时替换；Antigravity 只在填了安全锁时才校验标题）。
           </div>
           <button class="btn" onclick="loadSessions()">重新载入</button>
           <button class="btn primary" onclick="saveSessions()">保存绑定</button>
@@ -764,7 +764,7 @@ async function loadSessions(){
   CFG = d.config;
   document.getElementById('cfgPath').textContent = d.path;
   renderSessionCards();
-  refreshWbState();
+  refreshCdpState();
 }
 
 function renderSessionCards(){
@@ -792,31 +792,23 @@ function renderSessionCards(){
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
         <span class="tip">填了 id，下次派活就走 <code>exec resume &lt;id&gt;</code> 接着那个对话往下说；留空则是房间自己新开一条。</span>`;
-    } else if (aid === 'antigravity') {
-      fields = `
-        <div class="field"><label>期望标题（含片段即可）</label>
-          <input type="text" data-s="${aid}" data-k="expect_title" value="${esc(sp.expect_title || '')}" placeholder="重构 data 管线"></div>
-        <div class="field"><label>标题选择器</label>
-          <input type="text" data-s="${aid}" data-k="title" value="${esc(sp.title || '')}" placeholder="h1"></div>
-        <div class="field"><label>显示名</label>
-          <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-        <span class="tip">只能锁「当前打开的那个对话」，标题不符会中止，不会打错窗口。</span>`;
     } else {
       fields = `
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="论文配图"></div>
-        <div class="field"><label>接入方式</label>
-          <div class="row" style="gap:8px">
-            <button class="btn primary" onclick="takeOverWb(true)">一键接管（重启并切 CDP）</button>
-            <button class="btn" onclick="takeOverWb(false)">只重新探测</button>
-          </div>
-        </div>
-        <div id="wbCdpMsg" class="tip" style="min-height:16px">${
-          (CFG.session_mode || {}).workbuddy === 'cdp'
-            ? '当前已是 CDP：服务端直接操作界面，秒级。换对话后点「只重新探测」重新锁目标。'
-            : '当前是协作式：要靠会话自己调 room_pull，没人喊就一直等。'
-        }</div>
-        <span class="tip">一键接管会自动退出 WorkBuddy、带调试端口重启、等你点开对话、探好选择器写进配置。重启会让正在跑的会话断掉。</span>`;
+        ${cdpBlock(aid, sp)}
+      `;
+      if (aid === 'antigravity') {
+        fields += `
+        <details style="margin-top:2px">
+          <summary style="cursor:pointer;font-size:11.5px;color:var(--sub)">安全锁（可选，防止打错窗口）</summary>
+          <div class="field" style="margin-top:8px"><label>期望标题（含片段即可）</label>
+            <input type="text" data-s="${aid}" data-k="expect_title" value="${esc(sp.expect_title || '')}" placeholder="留空就不校验"></div>
+          <div class="field"><label>标题选择器</label>
+            <input type="text" data-s="${aid}" data-k="title" value="${esc(sp.title || '')}" placeholder="h1"></div>
+          <span class="tip">只在「发送前」核对当前窗口标题，不符就中止。一键接管会自动认出对话页，一般不用填。</span>
+        </details>`;
+      }
     }
 
     return `<div class="agent-card">
@@ -875,47 +867,75 @@ function pickSession(id){
   toast('已填入，点「保存绑定」就生效');
 }
 
-/* ------------------------------------------------- 一键接管 WorkBuddy */
-let WB_TIMER = null;
+/* ------------------------------------------------- 一键接管（CDP 通道） */
+const CDP_NAME = { workbuddy: 'WorkBuddy', antigravity: 'Antigravity' };
+const CDP_TIMERS = {};
 
-async function takeOverWb(restart){
-  const msg = document.getElementById('wbCdpMsg');
-  if (restart && !confirm('会退出并重启 WorkBuddy，正在跑的那个会话会断。继续？')) return;
+function cdpBlock(aid, sp){
+  const mode = (CFG.session_mode || {})[aid] || 'cooperative';
+  const name = CDP_NAME[aid] || aid;
+  const now = mode === 'cdp'
+    ? '当前已是 CDP：服务端直接操作界面，秒级。换了对话窗口后点「只重新探测」重新锁目标。'
+    : (mode === 'cooperative'
+        ? '当前是协作式：要靠会话自己调 room_pull，没人喊就一直等。'
+        : `当前是${MODE_LABEL[mode] || mode}：服务端自己拉起进程，不走界面。`);
+  return `
+    <div class="field"><label>接入方式</label>
+      <div class="row" style="gap:8px">
+        <button class="btn primary" onclick="takeOver('${aid}', true)">一键接管（重启并切 CDP）</button>
+        <button class="btn" onclick="takeOver('${aid}', false)">只重新探测</button>
+      </div>
+    </div>
+    <div id="cdpMsg_${aid}" class="tip" style="min-height:16px">${now}</div>
+    <span class="tip">一键接管会自动退出 ${name}、带调试端口重启、等你点开对话、探好选择器写进配置。重启会让里面正在跑的会话断掉。</span>`;
+}
+
+async function takeOver(agent, restart){
+  const name = CDP_NAME[agent] || agent;
+  const msg = document.getElementById('cdpMsg_' + agent);
+  if (restart && !confirm(`会退出并重启 ${name}，里面正在跑的会话会断。继续？`)) return;
   if (msg) msg.textContent = '开始…';
   try {
-    const d = await api('/workbuddy/cdp', { method: 'POST', body: { restart } });
+    const d = await api('/cdp/' + agent, { method: 'POST', body: { restart } });
     if (d.already) toast('已经在进行了');
-    pollWbCdp();
+    pollCdp(agent);
   } catch (e) {
     if (msg) msg.textContent = '✗ ' + e.message;
     toast(e.message, true);
   }
 }
 
-async function pollWbCdp(){
-  clearInterval(WB_TIMER);
+async function pollCdp(agent){
+  clearInterval(CDP_TIMERS[agent]);
   const tick = async () => {
     let d;
-    try { d = await api('/workbuddy/cdp'); } catch (e) { clearInterval(WB_TIMER); return; }
-    const msg = document.getElementById('wbCdpMsg');
+    try { d = await api('/cdp/' + agent); } catch (e) { clearInterval(CDP_TIMERS[agent]); return; }
+    const msg = document.getElementById('cdpMsg_' + agent);
     if (msg) msg.textContent = (d.state === 'error' ? '✗ ' : '') + (d.detail || d.state);
     if (!d.running) {
-      clearInterval(WB_TIMER);
-      if (d.state === 'done') { toast('已切到 CDP'); loadSessions(); }
+      clearInterval(CDP_TIMERS[agent]);
+      if (d.state === 'done') { toast(`${CDP_NAME[agent] || agent} 已切到 CDP`); loadSessions(); }
       else if (d.state === 'error') toast(d.detail, true);
     }
   };
   await tick();
-  WB_TIMER = setInterval(tick, 2000);
+  CDP_TIMERS[agent] = setInterval(tick, 2000);
 }
 
-async function refreshWbState(){
-  try {
-    const d = await api('/workbuddy/cdp');
-    if (d.running) { pollWbCdp(); return; }
-    const msg = document.getElementById('wbCdpMsg');
-    if (msg && d.detail) msg.textContent = (d.state === 'error' ? '✗ ' : '') + d.detail;
-  } catch (e) { /* 接口不可用就不显示 */ }
+async function refreshCdpState(){
+  for (const agent of Object.keys(CDP_NAME)) {
+    try {
+      const d = await api('/cdp/' + agent);
+      if (d.running) { pollCdp(agent); continue; }
+      const msg = document.getElementById('cdpMsg_' + agent);
+      if (!msg) continue;
+      if (d.state === 'error') { msg.textContent = '✗ ' + d.detail; }
+      else if (d.mode === 'cdp' && d.port_open === false) {
+        msg.textContent = `通道写着 CDP，但端口 ${d.port} 没开——${CDP_NAME[agent]} 不是带调试端口启动的，点「一键接管」。`;
+      }
+      else if (d.detail) { msg.textContent = d.detail; }
+    } catch (e) { /* 接口不可用就不显示 */ }
+  }
 }
 
 async function saveSessions(){
