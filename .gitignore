@@ -22,3 +22,6 @@ fig1/
 .idea/
 .DS_Store
 Thumbs.db
+
+# UI 自动化库产生的日志
+@AutomationLog.txt

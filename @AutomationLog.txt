@@ -1,1 +1,0 @@
-2026-11-30 15:55:05.824 <stdin>[4] <module> -> Find Control Timeout(10s): {Name: 'WorkBuddy AI', ControlType: WindowControl}
