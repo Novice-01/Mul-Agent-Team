@@ -95,8 +95,14 @@ async def wait_for_panel(cdp_url: str, timeout: float) -> tuple[dict | None, dic
     return None, None
 
 
-def write_config(draft: dict) -> str:
-    with open(CFG_PATH, encoding="utf-8") as f:
+def write_config(draft: dict, path: str | None = None) -> str:
+    """把 drivers.workbuddy 和 session_mode 写进去，返回 token（重载要用）。
+
+    path 由调用方指定：面板那边用的是服务进程自己的 cfg_path，
+    可能和这里的默认值不同（CHATROOM_CONFIG 之类）。
+    """
+    cfg_path = path or CFG_PATH
+    with open(cfg_path, encoding="utf-8") as f:
         cfg = json.load(f)
 
     drivers = dict(cfg.get("drivers") or {})
@@ -109,12 +115,12 @@ def write_config(draft: dict) -> str:
     modes["workbuddy"] = "cdp"
     cfg["session_mode"] = modes
 
-    tmp = CFG_PATH + ".tmp"
+    tmp = cfg_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, CFG_PATH)
+    os.replace(tmp, cfg_path)
     return cfg.get("token") or ""
 
 

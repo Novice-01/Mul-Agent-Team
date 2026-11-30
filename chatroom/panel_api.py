@@ -19,7 +19,9 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import time
+import urllib.request
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -395,6 +397,135 @@ async def scan_sessions(request: Request, limit: int = 20):
     except Exception as exc:
         raise HTTPException(400, f"扫描失败：{exc}")
     return {"ok": True, "count": len(rows), "sessions": rows}
+
+
+# ---------------------------------------------------------------- 一键接管
+# 点一下按钮，后端把 WorkBuddy 换到 CDP 通道：
+#   退出 → 带 --remote-debugging-port 重启 → 等端口 → 等对话面板 →
+#   探 input/send/reply → 写 config.json → 热重载
+# 重启 WorkBuddy 不影响这个服务（服务是独立进程），所以能一口气做完，
+# 不用人开终端敲命令。
+_wb_job: dict = {"running": False, "state": "idle", "detail": "", "log": []}
+
+WB_APP_DEFAULT = "/Applications/WorkBuddy.app"
+WB_PROC = "WorkBuddy.app/Contents/MacOS/WorkBuddy"
+
+
+def _wb_alive() -> bool:
+    try:
+        return subprocess.run(["pgrep", "-f", WB_PROC], capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def _wb_port_open(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _wb_note(state: str, detail: str) -> None:
+    _wb_job.update({"state": state, "detail": detail})
+    log = list(_wb_job.get("log") or [])
+    log.append({"ts": time.time(), "state": state, "detail": detail})
+    _wb_job["log"] = log[-30:]
+
+
+async def _wb_cdp_task(app: str, port: int, wait: float, restart: bool) -> None:
+    try:
+        if restart:
+            _wb_note("quitting", "正在退出 WorkBuddy…（正在跑的那个会话会断）")
+            await asyncio.to_thread(subprocess.run, ["osascript", "-e", 'quit app "WorkBuddy"'],
+                                    capture_output=True, timeout=20)
+            for _ in range(20):
+                if not await asyncio.to_thread(_wb_alive):
+                    break
+                await asyncio.sleep(1)
+            if await asyncio.to_thread(_wb_alive):
+                _wb_note("quitting", "没退干净，强制结束")
+                await asyncio.to_thread(subprocess.run, ["pkill", "-f", WB_PROC],
+                                        capture_output=True, timeout=10)
+                await asyncio.sleep(3)
+
+            _wb_note("launching", f"带调试端口 {port} 启动…")
+            await asyncio.to_thread(
+                subprocess.run,
+                ["open", "-a", app, "--args",
+                 f"--remote-debugging-port={port}", "--remote-allow-origins=*"],
+                capture_output=True, timeout=30)
+
+        _wb_note("waiting", "等调试端口就绪…")
+        ready = False
+        for _ in range(45):
+            if await asyncio.to_thread(_wb_port_open, port):
+                ready = True
+                break
+            await asyncio.sleep(1)
+        if not ready:
+            raise RuntimeError(f"端口 {port} 一直没开。可能这个版本的 WorkBuddy 屏蔽了调试参数。")
+
+        _wb_note("waiting", "请点开 WorkBuddy 里任意一个对话，会自动继续…")
+        import bind_workbuddy_cdp as bw
+        target, info = await bw.wait_for_panel(f"http://127.0.0.1:{port}", wait)
+        if target is None:
+            raise RuntimeError("等太久仍没找到对话输入框。点开一个聊天后，再点「只重新探测」。")
+
+        draft = bw.suggest(info)
+        draft["cdp_url"] = f"http://127.0.0.1:{port}"
+        draft["match"] = ""          # buddy-app:// 页面标题常为空，别按标题匹配
+        draft["timeout"] = 300
+        token = await asyncio.to_thread(bw.write_config, draft, _cfg_path())
+        cfg = _ctx["live_cfg"]() or {}
+        msg = await asyncio.to_thread(bw.reload_running, token, int(cfg.get("port") or 8090))
+        _wb_note("done", f"已切到 CDP（input={draft['input']}，send={draft['send']}）。{msg}")
+    except Exception as exc:
+        _wb_note("error", str(exc))
+    finally:
+        _wb_job["running"] = False
+
+
+@router.get("/workbuddy/cdp")
+async def wb_cdp_status(request: Request):
+    guard(request)
+    cfg = _ctx["live_cfg"]() or {}
+    mode = (cfg.get("session_mode") or {}).get("workbuddy") or "cooperative"
+    out = {"ok": True, "mode": mode, **_wb_job}
+    # 内存里的 done 可能是上一次跑完留下的，而配置早被改回去了（手动切回协作式、
+    # 或者测试结束还原）。这种陈旧的「成功」会让人以为已经接管好了，当 idle 处理。
+    if not out.get("running") and out.get("state") == "done" and mode != "cdp":
+        out.update({"state": "idle", "detail": ""})
+    return out
+
+
+@router.post("/workbuddy/cdp")
+async def wb_cdp_start(request: Request):
+    """restart=true 走全流程；false 只重新探测（端口已经开着的时候）。"""
+    guard(request)
+    body = await request.json() if await request.body() else {}
+    restart = bool(body.get("restart", True))
+    port = int(body.get("port") or 9223)
+    wait = float(body.get("wait") or 180)
+
+    if _wb_job.get("running"):
+        return {"ok": True, "already": True, **_wb_job}
+
+    cfg = _ctx["live_cfg"]() or {}
+    app = str(cfg.get("workbuddy_app") or WB_APP_DEFAULT)
+
+    if restart:
+        if platform.system() != "Darwin":
+            raise HTTPException(
+                400, "一键重启目前只做了 macOS。请手动带 --remote-debugging-port 启动 WorkBuddy，再点「只重新探测」。")
+        if not os.path.exists(app):
+            raise HTTPException(400, f"没找到 {app}；在 config.json 里加 workbuddy_app 指到应用路径")
+    elif not _wb_port_open(port):
+        raise HTTPException(400, f"端口 {port} 没开——WorkBuddy 不是带调试端口启动的，先点「一键接管」。")
+
+    _wb_job.update({"running": True, "state": "starting", "detail": "开始…", "log": []})
+    asyncio.create_task(_wb_cdp_task(app, port, wait, restart))
+    return {"ok": True, "started": True, **_wb_job}
 
 
 @router.post("/probe")

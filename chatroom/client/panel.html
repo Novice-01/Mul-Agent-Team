@@ -764,6 +764,7 @@ async function loadSessions(){
   CFG = d.config;
   document.getElementById('cfgPath').textContent = d.path;
   renderSessionCards();
+  refreshWbState();
 }
 
 function renderSessionCards(){
@@ -804,7 +805,18 @@ function renderSessionCards(){
       fields = `
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="论文配图"></div>
-        <span class="tip">靠提示词界定：只在粘了开场规则的会话里轮询，换会话就重粘一次。</span>`;
+        <div class="field"><label>接入方式</label>
+          <div class="row" style="gap:8px">
+            <button class="btn primary" onclick="takeOverWb(true)">一键接管（重启并切 CDP）</button>
+            <button class="btn" onclick="takeOverWb(false)">只重新探测</button>
+          </div>
+        </div>
+        <div id="wbCdpMsg" class="tip" style="min-height:16px">${
+          (CFG.session_mode || {}).workbuddy === 'cdp'
+            ? '当前已是 CDP：服务端直接操作界面，秒级。换对话后点「只重新探测」重新锁目标。'
+            : '当前是协作式：要靠会话自己调 room_pull，没人喊就一直等。'
+        }</div>
+        <span class="tip">一键接管会自动退出 WorkBuddy、带调试端口重启、等你点开对话、探好选择器写进配置。重启会让正在跑的会话断掉。</span>`;
     }
 
     return `<div class="agent-card">
@@ -861,6 +873,49 @@ function pickSession(id){
   if (idInp) idInp.value = s.id;
   if (lbInp && !lbInp.value.trim()) lbInp.value = s.title.slice(0, 16);
   toast('已填入，点「保存绑定」就生效');
+}
+
+/* ------------------------------------------------- 一键接管 WorkBuddy */
+let WB_TIMER = null;
+
+async function takeOverWb(restart){
+  const msg = document.getElementById('wbCdpMsg');
+  if (restart && !confirm('会退出并重启 WorkBuddy，正在跑的那个会话会断。继续？')) return;
+  if (msg) msg.textContent = '开始…';
+  try {
+    const d = await api('/workbuddy/cdp', { method: 'POST', body: { restart } });
+    if (d.already) toast('已经在进行了');
+    pollWbCdp();
+  } catch (e) {
+    if (msg) msg.textContent = '✗ ' + e.message;
+    toast(e.message, true);
+  }
+}
+
+async function pollWbCdp(){
+  clearInterval(WB_TIMER);
+  const tick = async () => {
+    let d;
+    try { d = await api('/workbuddy/cdp'); } catch (e) { clearInterval(WB_TIMER); return; }
+    const msg = document.getElementById('wbCdpMsg');
+    if (msg) msg.textContent = (d.state === 'error' ? '✗ ' : '') + (d.detail || d.state);
+    if (!d.running) {
+      clearInterval(WB_TIMER);
+      if (d.state === 'done') { toast('已切到 CDP'); loadSessions(); }
+      else if (d.state === 'error') toast(d.detail, true);
+    }
+  };
+  await tick();
+  WB_TIMER = setInterval(tick, 2000);
+}
+
+async function refreshWbState(){
+  try {
+    const d = await api('/workbuddy/cdp');
+    if (d.running) { pollWbCdp(); return; }
+    const msg = document.getElementById('wbCdpMsg');
+    if (msg && d.detail) msg.textContent = (d.state === 'error' ? '✗ ' : '') + d.detail;
+  } catch (e) { /* 接口不可用就不显示 */ }
 }
 
 async function saveSessions(){
