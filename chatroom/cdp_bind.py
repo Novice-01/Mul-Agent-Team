@@ -302,6 +302,30 @@ def reload_running(cfg_token: str, port: int) -> str:
         return f"重载失败（{exc}），重启服务后生效"
 
 
+def _check_js(draft: dict) -> str:
+    """问页面一句：这三个选择器现在能不能命中。"""
+    pairs = {k: draft.get(k) for k in ("input", "send", "reply") if draft.get(k) and draft.get(k) != "body"}
+    body = ",".join(f"{json.dumps(k)}: !!document.querySelector({json.dumps(v)})"
+                    for k, v in pairs.items())
+    return f"(()=>({{{body}}}))()"
+
+
+async def _verify(cdp_url: str, page_url: str, draft: dict) -> dict:
+    """写进配置之前先验一遍。
+
+    探测出来的东西不一定真能用：页面可能刚切过视图、选择器可能只在那张
+    卡片上存在。这里挨个试，命不中的降级处理，别把坏配置写下去让人
+    事后对着「找不到输入框」猜。
+    """
+    d = CDPDriver({"cdp_url": cdp_url, "match": page_url})
+    try:
+        await d.connect()
+        res = await d.eval(_check_js(draft)) or {}
+    finally:
+        await d.close()
+    return res
+
+
 def draft_from(info: dict, cdp_url: str) -> dict:
     """suggest() 的结果 + 本应用必须覆盖的字段。"""
     draft = suggest(info or {})
@@ -339,6 +363,21 @@ async def takeover(agent: str, port: int | None = None, restart: bool = True,
         raise RuntimeError(f"等太久仍没找到 {s['name']} 的对话输入框。点开一个对话后再点「只重新探测」。")
 
     draft = draft_from(info, f"http://127.0.0.1:{port}")
+    url = f"http://127.0.0.1:{port}"
+    if note:
+        note("verifying", "核对探到的选择器…")
+    ok = await _verify(url, target.get("url", ""), draft)
+    if not ok.get("input"):
+        raise RuntimeError(f"探到的输入框 {draft['input']} 在这一页上找不到，多半是页面刚切走了。"
+                           f"确认对话是打开的，再点「只重新探测」。")
+    degraded = []
+    if draft.get("send") and not ok.get("send"):
+        draft["send"] = ""      # 驱动会退化成按 Enter 发送
+        degraded.append("没认出发送键，改用回车发送")
+    if draft.get("reply") and draft["reply"] != "body" and not ok.get("reply"):
+        draft["reply"] = "body"
+        degraded.append("没认出消息区，回复区退回整页")
+
     had_lock = False
     try:
         with open(cfg_path or CFG_PATH, encoding="utf-8") as f:
@@ -349,11 +388,13 @@ async def takeover(agent: str, port: int | None = None, restart: bool = True,
     # 同步调用会把事件循环堵住，服务端答不了，请求自己超时。
     token = await asyncio.to_thread(write_config, draft, cfg_path, agent)
     msg = await asyncio.to_thread(reload_running, token, int(server_port or 8090))
-    detail = (f"已切到 CDP（input={draft['input']}，send={draft['send']}）。{msg}")
+    detail = (f"已切到 CDP（input={draft['input']}，send={draft['send'] or '回车'}）。{msg}")
     if had_lock:
         detail += " 之前的标题锁已清掉（接管即锁当前窗口）。"
+    for d in degraded:
+        detail += f" {d}。"
     if draft["reply"] == "body":
-        detail += " 没认出消息区，回复区退回 body。"
+        detail += " 回复区是整页差分。"
     if note:
         note("done", detail)
     return {"draft": draft, "detail": detail, "page": target.get("title") or ""}

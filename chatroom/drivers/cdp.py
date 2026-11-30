@@ -43,13 +43,51 @@ class CDPDriver:
         self.cfg = cfg
         self._id = 0
         self.ws = None
+        self._missing = ""      # connect() 记下的「哪个选择器在所有页面都没命中」
 
     # ---------------------------------------------------------- 连接
     async def connect(self) -> "CDPDriver":
-        target = pick_target(list_targets(self.cfg["cdp_url"]), self.cfg.get("match", ""))
+        """连上目标页面。
+
+        没配 match 时不能盲取 pages[0]：一个应用常有好几个 page
+        （设置、欢迎页、正在跑的那个对话），打错页面就是「找不到输入框」。
+        所以有 input 选择器时，挨个连上去问一句「你这儿有这个元素吗」，
+        第一个答「有」的就是它；都没有才退回 pages[0]。
+        """
+        targets = [t for t in list_targets(self.cfg["cdp_url"]) if t.get("type") == "page"]
+        target = pick_target(targets, self.cfg.get("match", ""))
         if not target:
             raise RuntimeError(f"{self.cfg['cdp_url']} 上没有可用页面")
-        self.ws = await websockets.connect(target["webSocketDebuggerUrl"], max_size=32 * 1024 * 1024)
+
+        sel = self.cfg.get("input") or ""
+        tried = []
+        for cand in targets:
+            try:
+                ws = await websockets.connect(cand["webSocketDebuggerUrl"],
+                                              max_size=32 * 1024 * 1024)
+            except Exception:
+                continue
+            self.ws = ws
+            if not sel:
+                target = cand
+                break
+            try:
+                if await self.eval(f"!!document.querySelector({json.dumps(sel)})"):
+                    target = cand
+                    break
+            except Exception:
+                pass
+            tried.append(cand.get("title") or cand.get("url", "")[:40])
+            await self.close()
+
+        if not self.ws:
+            # 一个都没有：连回默认页，让 ask() 报出具体是哪个选择器没命中
+            target = pick_target(targets, self.cfg.get("match", ""))
+            self.ws = await websockets.connect(target["webSocketDebuggerUrl"],
+                                              max_size=32 * 1024 * 1024)
+            if tried:
+                self._missing = f"{sel} 在 {len(tried)} 个页面里都没有（试过：{'；'.join(tried[:4])}）"
+        self._target = target
         return self
 
     async def close(self) -> None:
@@ -88,19 +126,61 @@ class CDPDriver:
         return r.get("result", {}).get("value")
 
     # ---------------------------------------------------------- 操作
+    @staticmethod
+    def _diff(before: str, cur: str) -> str:
+        """取「新长出来的那部分」。
+
+        虚拟列表（WorkBuddy 的 .cr-message-list 就是）在滚动时会把顶部
+        旧消息卸载，整段 innerText 的前缀就变了，startswith 直接失效。
+        这时退一步取最长公共前缀，剩下的才是新增内容。
+        """
+        if not before:
+            return cur
+        if cur.startswith(before):
+            return cur[len(before):]
+        n, i = min(len(before), len(cur)), 0
+        while i < n and before[i] == cur[i]:
+            i += 1
+        return cur[i:]
+
     def _read_js(self, sel: str) -> str:
         return f"(()=>{{const e=document.querySelector({json.dumps(sel)});return e?e.innerText:''}})()"
 
     def _type_js(self, sel: str, text: str) -> str:
+        """把文字写进输入框。三种情况分开处理，别硬套 input 的 value setter。
+
+        - textarea / input：走 value setter，React 才认这次改动
+        - contenteditable（现在很多聊天框都是）：没有 value 属性，
+          硬调 HTMLInputElement 的 setter 会抛 Illegal invocation
+        - 其它：退回 textContent
+        返回值带状态，好让调用方分清「找不到」和「写不进去」。
+        """
         return f"""(()=>{{
   const el=document.querySelector({json.dumps(sel)});
-  if(!el) return false;
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto,'value').set;
-  setter.call(el, {json.dumps(text)});
-  el.dispatchEvent(new Event('input',{{bubbles:true}}));
+  if(!el) return 'missing';
+  const text={json.dumps(text)};
   el.focus();
-  return true;
+  if (el.isContentEditable) {{
+    const s=window.getSelection(), r=document.createRange();
+    r.selectNodeContents(el); s.removeAllRanges(); s.addRange(r);
+    let ok=false;
+    try {{ ok=document.execCommand('insertText', false, text); }} catch(e) {{ ok=false; }}
+    if (!ok || (el.innerText||'').trim() !== text.trim()) {{
+      el.textContent = text;
+    }}
+    el.dispatchEvent(new InputEvent('input',{{bubbles:true,cancelable:true,inputType:'insertText',data:text}}));
+    return (el.innerText||'').length ? 'ok' : 'empty';
+  }}
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {{
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto,'value').set;
+    setter.call(el, text);
+    el.dispatchEvent(new Event('input',{{bubbles:true}}));
+    return el.value === text ? 'ok' : 'mismatch';
+  }}
+  el.textContent = text;
+  el.dispatchEvent(new InputEvent('input',{{bubbles:true,inputType:'insertText',data:text}}));
+  return 'ok';
 }})()"""
 
     def _click_js(self, sel: str) -> str:
@@ -142,11 +222,16 @@ class CDPDriver:
         await self._check_conversation()
 
         if not await self.wait_for(sel_in, float(self.cfg.get("ready_timeout", 20))):
-            raise RuntimeError(f"输入框一直没出现：{sel_in}")
+            raise RuntimeError(self._missing or f"输入框一直没出现：{sel_in}")
 
         before = await self.eval(self._read_js(sel_reply)) or ""
-        if not await self.eval(self._type_js(sel_in, text)):
-            raise RuntimeError(f"找不到输入框：{sel_in}")
+        typed = await self.eval(self._type_js(sel_in, text))
+        if typed != "ok":
+            raise RuntimeError({
+                "missing": self._missing or f"找不到输入框：{sel_in}",
+                "empty": f"输入框 {sel_in} 里没写进内容（可能是只读或还没挂载完）",
+                "mismatch": f"输入框 {sel_in} 拒绝这次赋值，可能被框架拦了",
+            }.get(typed, f"写不进输入框 {sel_in}：{typed}"))
 
         sent = False
         if sel_send:
@@ -163,7 +248,7 @@ class CDPDriver:
         while time.time() < deadline:
             await asyncio.sleep(float(self.cfg.get("poll", 0.4)))
             cur = await self.eval(self._read_js(sel_reply)) or ""
-            new = cur[len(before):] if cur.startswith(before) else cur
+            new = self._diff(before, cur)
             if len(new) > emitted:
                 delta = new[emitted:]
                 emitted = len(new)
@@ -175,5 +260,4 @@ class CDPDriver:
             elif emitted and time.time() - last_change >= settle:
                 break
 
-        new = cur[len(before):] if cur.startswith(before) else cur
-        return new.strip()
+        return self._diff(before, cur).strip()

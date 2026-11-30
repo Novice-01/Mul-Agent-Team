@@ -27,7 +27,7 @@ from drivers.cdp import CDPDriver  # noqa: E402
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DRIVERS = os.path.join(BASE_DIR, "drivers")
 HTTP_PORT = 18092
-CDP_PORT = 9223
+CDP_PORT = 9245   # 别用 9223/9222：那是真 WorkBuddy / Antigravity 的端口
 CHROME = find_chrome()
 
 
@@ -53,15 +53,22 @@ def launch_chrome(user_dir: str) -> subprocess.Popen:
 
 
 def wait_cdp(seconds: int = 20) -> None:
+    """等自测自己那个 Chrome 起来。
+
+    只判断「端口有响应」不够：端口可能被真实的 WorkBuddy 占着，
+    那样测试会连着真应用往人家对话框里打字。必须确认页面里有 mock。
+    """
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json", timeout=1) as r:
-                if json.loads(r.read().decode()):
-                    return
+                targets = json.loads(r.read().decode())
+            if any("mock_ide.html" in (t.get("url") or "") for t in targets):
+                return
         except Exception:
-            time.sleep(0.3)
-    raise SystemExit("CDP 端口没起来")
+            pass
+        time.sleep(0.3)
+    raise SystemExit(f"端口 {CDP_PORT} 上没有自测页面——是不是被别的应用占了？")
 
 
 async def run() -> None:
@@ -76,20 +83,41 @@ async def run() -> None:
     }
     driver = CDPDriver(cfg)
     await driver.connect()
-    print("[1/5] 已连上页面")
+    print("[1/6] 已连上页面")
 
     chunks = []
     r1 = await driver.ask("你好，介绍一下自己", on_chunk=lambda d: chunks.append(d))
     assert "Echo: 你好，介绍一下自己" in r1, r1
     assert "done" in r1, r1
-    print("[2/5] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
+    print("[2/6] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
 
     r2 = await driver.ask("第二轮")
     assert "Echo: 第二轮" in r2, r2
     assert "你好" not in r2, f"第二轮不该重复上一轮内容：{r2}"
-    print("[3/5] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
+    print("[3/6] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
 
-    print(f"[4/4] 流式回调收到 {len(chunks)} 段")
+    print(f"[4/6] 流式回调收到 {len(chunks)} 段")
+
+    # 写入要兼容四种输入框。真实踩过的坑：WorkBuddy 的聊天框是
+    # div[contenteditable]，老代码直接拿 HTMLInputElement 的 value setter
+    # 去写，抛 Illegal invocation，报出来却是「找不到输入框」。
+    await driver.eval("""(()=>{
+      const add=(tag,attrs,id)=>{ if(document.getElementById(id)) return;
+        const e=document.createElement(tag);
+        Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));
+        e.id=id; document.body.appendChild(e); };
+      add('textarea',{},'t_area'); add('input',{},'t_input');
+      add('div',{'contenteditable':'true'},'t_ce');
+      return true; })()""")
+    for sel in ("#t_area", "#t_input", "#t_ce"):
+        st = await driver.eval(driver._type_js(sel, "hello"))
+        got = await driver.eval(
+            f"(()=>{{const e=document.querySelector('{sel}');"
+            f"return e.isContentEditable ? e.innerText : e.value}})()")
+        assert st == "ok", f"{sel} 写入返回 {st}"
+        assert (got or "").strip() == "hello", f"{sel} 内容不对：{got!r}"
+    assert await driver.eval(driver._type_js("#not-here", "x")) == "missing"
+    print("[5/6] textarea / input / contenteditable 写入均正常，缺失时返回 missing")
 
     # 没配 reply 时退化成整页差分，也要能用
     cfg2 = {k: v for k, v in cfg.items() if k != "reply"}
@@ -97,7 +125,7 @@ async def run() -> None:
     await d2.connect()
     r3 = await d2.ask("无回复区也能读")
     assert "Echo: 无回复区也能读" in r3, r3
-    print("[5/5] 无 reply 配置时，整页差分同样可用")
+    print("[6/6] 无 reply 配置时，整页差分同样可用")
     await d2.close()
 
     await driver.close()

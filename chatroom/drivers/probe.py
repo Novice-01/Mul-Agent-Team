@@ -23,33 +23,86 @@ from drivers.cdp import CDPDriver, list_targets  # noqa: E402
 
 COLLECT_JS = r"""
 (() => {
+  const vis = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  };
+  const rect = (el) => {
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+  };
   const sel = (el) => {
-    if (el.id) return '#' + CSS.escape(el.id);
+    const tag = el.tagName.toLowerCase();
+    if (el.id && !/^[0-9]/.test(el.id)) return '#' + CSS.escape(el.id);
     const dt = el.getAttribute('data-testid');
     if (dt) return `[data-testid="${dt}"]`;
     const al = el.getAttribute('aria-label');
-    if (al) return `${el.tagName.toLowerCase()}[aria-label="${al}"]`;
+    if (al) return `${tag}[aria-label="${al}"]`;
     const ph = el.getAttribute('placeholder');
-    if (ph) return `${el.tagName.toLowerCase()}[placeholder="${ph}"]`;
+    if (ph) return `${tag}[placeholder="${ph}"]`;
+    // 可编辑区优先用属性选，别用类名：类名多是 CSS Modules 的
+    // _editable_1cxd2_1 这种哈希，改一版就失效
+    if (el.isContentEditable) return `${tag}[contenteditable="true"]`;
     const cls = (el.className || '').toString().trim().split(/\s+/).filter(Boolean);
-    if (cls.length) return el.tagName.toLowerCase() + '.' + cls.slice(0, 2).join('.');
-    return el.tagName.toLowerCase();
+    const stable = cls.filter(c => !/^_?[A-Za-z]+_[a-z0-9]{5,}_[0-9]+$/.test(c));
+    // 只取第一个类名：第二个多半是状态修饰（--virtual-anchored 之类），
+    // 状态一变选择器就废。首类名太泛时才多带一个。
+    const GENERIC = /^(content|container|wrapper|main|list|item|row|box|inner|outer|root|panel|section|body|area|view|scroll)$/;
+    const use = stable.length ? (GENERIC.test(stable[0]) ? stable.slice(0, 2) : stable.slice(0, 1)) : [];
+    if (use.length) return tag + '.' + use.join('.');
+    if (cls.length) return tag + '.' + cls.slice(0, 1).join('.');
+    return tag;
   };
   const pick = (el) => ({
     tag: el.tagName.toLowerCase(),
     selector: sel(el),
     aria: el.getAttribute('aria-label') || '',
     placeholder: el.getAttribute('placeholder') || '',
+    editable: !!el.isContentEditable,
     text: (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40),
-    visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
+    visible: vis(el),
+    rect: rect(el),
   });
-  const q = (s, n) => [...document.querySelectorAll(s)].filter(e => e.offsetParent !== null).slice(0, n).map(pick);
+  const q = (s, n) => [...document.querySelectorAll(s)].filter(vis).slice(0, n).map(pick);
+
+  // 发送键：很多应用不是 <button>，WorkBuddy 就是个带 cr-input-toolbar__send
+  // 类名的 div，按「文字/类名/aria 里有 send/发送/提交」来找
+  // 只看类名 / aria / title，不看 innerText——整页容器的 innerText 里随便
+  // 一句话带「发送」二字就会把自己认成发送键（刚踩过）。
+  // 例外：叶子节点上用短文字当标签的按钮。
+  const sends = [...document.querySelectorAll('button, [role="button"], div, span, a')]
+    .filter(el => {
+      if (!vis(el) || el.children.length > 2) return false;
+      const hay = ((el.className || '').toString() + ' ' + (el.getAttribute('aria-label') || '')
+        + ' ' + (el.getAttribute('title') || '')).toLowerCase();
+      if (/send|发送|提交|submit/.test(hay)) return true;
+      const t = (el.innerText || '').trim();
+      return t.length <= 12 && /^(send|发送|提交|submit)$/i.test(t);
+    })
+    .slice(0, 10).map(pick);
+
+  // 消息区：优先「真的在滚动」的容器，而且要带子节点——空 div 不算
+  // 侧边栏的对话列表也带 conversation/message 字样，必须排掉，
+  // 否则「消息区」会被认成左边那一列标题
+  const NOISE = /logo|sidebar|conversation-list|conversation-item|conversation-section|conversation-tasks|agent-card|tab|popover|tooltip|menu/;
+  const areas = [...document.querySelectorAll('[role="log"], main, section, div, ul')]
+    .filter(el => {
+      if (!vis(el)) return false;
+      const hay = ((el.className || '').toString() + ' ' + (el.id || '')).toLowerCase();
+      if (NOISE.test(hay)) return false;
+      return /message|chat|conversation|transcript|log|msg/.test(hay);
+    })
+    .slice(0, 24)
+    .map(el => ({...pick(el), kids: el.children.length,
+                 sh: el.scrollHeight, ch: el.clientHeight}));
+
   return {
     title: document.title,
     url: location.href,
     inputs: q('textarea, input[type="text"], [contenteditable="true"], [role="textbox"]', 12),
     buttons: q('button, [role="button"]', 20),
-    areas: q('[role="log"], [data-testid*="message"], [class*="message"], [class*="chat"], [class*="conversation"], [class*="transcript"], [class*="log"], [class*="msg"], [id*="log"], [id*="message"], main', 10),
+    sends,
+    areas,
   };
 })()
 """
@@ -76,22 +129,52 @@ def render(page: dict, index: int) -> None:
         print(f"    {e['selector']:<52} {e['text'][:28]}")
 
 
+def _near(send: dict, box: list) -> float:
+    """发送键离输入框的远近。发送键通常在输入框正下方靠右，所以：
+
+    - 竖直差越小越好
+    - 水平只要落在输入框那一列（左右各放 40px 余量）就不罚；
+      完全偏到侧边栏去了才按距离重罚
+    """
+    x, y, w, h = box
+    sx, sy, sw, sh = send.get("rect") or [0, 0, 0, 0]
+    dy = abs((sy + sh / 2) - (y + h / 2))
+    if x - 40 <= sx <= x + w + 40:
+        dx = 0
+    else:
+        dx = min(abs(sx - x), abs(sx - (x + w)))
+    return dy + dx * 2
+
+
 def suggest(page: dict) -> dict:
-    """给一份能直接用的配置草案。"""
-    inputs = [e for e in page["inputs"] if e["tag"] in ("textarea", "div")] or page["inputs"]
+    """给一份能直接用的配置草案。
+
+    宁可留空也不要瞎猜：
+    - send 为空 → 驱动退化成按 Enter 发送，比点错按钮安全得多
+    - reply 为空 → 退回 body 整页差分
+    """
+    inputs = page.get("inputs") or []
+    # 可编辑区优先（聊天框现在多半是 contenteditable，选择器也更稳）
+    inputs = sorted(inputs, key=lambda e: (not e.get("editable"), e["tag"] != "textarea"))
+    inp = inputs[0] if inputs else None
+
     send = None
-    for e in page["buttons"]:
-        label = (e["text"] + " " + e["aria"]).lower()
-        if any(k in label for k in ("send", "发送", "submit", "提交", "run", "运行")):
-            send = e
-            break
-    areas = page["areas"]
+    if inp:
+        cands = sorted(page.get("sends") or [], key=lambda e: _near(e, inp["rect"]))
+        # 只接受离输入框足够近的，别把侧边栏的「运行」当成发送
+        if cands and _near(cands[0], inp["rect"]) < 260:
+            send = cands[0]
+
+    areas = [a for a in (page.get("areas") or []) if a.get("kids")]
+    areas.sort(key=lambda a: ((a.get("sh") or 0) - (a.get("ch") or 0)) > 40, reverse=True)
+    areas.sort(key=lambda a: (a.get("sh") or 0), reverse=True)
+
     return {
         "cdp_url": "http://127.0.0.1:9222",
-        "match": (page["title"] or "")[:20],
-        "input": inputs[0]["selector"] if inputs else "<填输入框选择器>",
-        "send": send["selector"] if send else "<填发送按钮选择器>",
-        "reply": areas[-1]["selector"] if areas else "body",
+        "match": "",
+        "input": inp["selector"] if inp else "<填输入框选择器>",
+        "send": send["selector"] if send else "",
+        "reply": areas[0]["selector"] if areas else "body",
         "settle": 1.5,
         "poll": 0.4,
         "timeout": 180,
