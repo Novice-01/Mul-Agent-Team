@@ -97,18 +97,24 @@ def cmd_pull(cfg: dict, agent: str, as_json: bool) -> None:
 
 
 def main() -> None:
+    # --task 两处都能写：放在子命令前后都行。
+    # 子命令那份用 SUPPRESS，否则子解析器的默认 None 会把前面已经解析到的
+    # 值盖掉（argparse 的子命令会把默认值一并写回主 namespace）。
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--task", default=argparse.SUPPRESS, help="关联的任务 id")
+
     ap = argparse.ArgumentParser(description="Agent Room 客户端")
     ap.add_argument("--agent", required=True, help="codex / workbuddy / antigravity")
     ap.add_argument("--task", default=None, help="关联的任务 id")
     ap.add_argument("--json", action="store_true", help="输出原始 JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("pull", help="取未读消息和待办任务")
-    p_say = sub.add_parser("say", help="在房间里说一句")
+    sub.add_parser("pull", parents=[common], help="取未读消息和待办任务")
+    p_say = sub.add_parser("say", parents=[common], help="在房间里说一句")
     p_say.add_argument("text")
-    p_status = sub.add_parser("status", help="更新当前在做什么")
+    p_status = sub.add_parser("status", parents=[common], help="更新当前在做什么")
     p_status.add_argument("text")
-    p_done = sub.add_parser("done", help="报告任务完成")
+    p_done = sub.add_parser("done", parents=[common], help="报告任务完成")
     p_done.add_argument("result")
 
     args = ap.parse_args()
