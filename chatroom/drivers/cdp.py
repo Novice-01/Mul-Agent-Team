@@ -147,10 +147,22 @@ class CDPDriver:
         return f"(()=>{{const e=document.querySelector({json.dumps(sel)});return e?e.innerText:''}})()"
 
     def _read_input_js(self, sel: str) -> str:
-        """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。"""
+        """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。
+
+        WorkBuddy 的聊天框是 Slate 编辑器，空的时候 placeholder 是真实 DOM
+        节点（`data-slate-placeholder`），innerText 会把「今天帮你做些什么？」
+        一起读出来——于是「空输入框」看起来永远有内容，发送后的清空确认
+        全部误判。读之前先把 placeholder 藏起来，读完再放回去。
+        """
         return f"""(()=>{{const e=document.querySelector({json.dumps(sel)});
   if(!e) return '';
-  return (typeof e.value === 'string') ? e.value : (e.innerText || '');}})()"""
+  if (typeof e.value === 'string') return e.value;
+  const ph = e.querySelectorAll('[data-slate-placeholder="true"], [data-placeholder]');
+  const saved = [];
+  ph.forEach(n => {{ saved.push(n.style.display); n.style.display = 'none'; }});
+  const t = e.innerText || '';
+  ph.forEach((n, i) => {{ n.style.display = saved[i]; }});
+  return t;}})()"""
 
     def _click_js(self, sel: str) -> str:
         return f"(()=>{{const b=document.querySelector({json.dumps(sel)});if(!b)return false;b.click();return true}})()"
@@ -189,8 +201,8 @@ class CDPDriver:
                 await self.call("Input.dispatchKeyEvent",
                                 {"type": "char", "text": ch, "unmodifiedText": ch})
 
-        got = (await self.eval(self._read_input_js(sel)) or "").strip()
-        return "ok" if got == text.strip() else "mismatch"
+        got = self._clean(await self.eval(self._read_input_js(sel)))
+        return "ok" if got == self._clean(text) else "mismatch"
 
     async def click_real(self, sel: str) -> bool:
         """用真实鼠标事件点击元素中心。
@@ -222,6 +234,44 @@ class CDPDriver:
             "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
         })
 
+    async def press_key(self, key: str, code: str = "", vk: int = 0) -> None:
+        base = {"key": key, "code": code or key,
+                "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+        await self.call("Input.dispatchKeyEvent", {"type": "keyDown", **base})
+        await self.call("Input.dispatchKeyEvent", {"type": "keyUp", **base})
+
+    async def _count(self, sel: str) -> int:
+        if not sel:
+            return 0
+        try:
+            return int(await self.eval(f"document.querySelectorAll({json.dumps(sel)}).length") or 0)
+        except Exception:
+            return 0
+
+    async def clear_input(self, sel: str) -> str:
+        """清空输入框。同样走真实按键，别直接改 DOM（会破坏编辑器 model）。
+
+        Input.insertText('') 是没用的——空字符串不产生编辑动作，得发删除键。
+        """
+        await self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(sel)});
+  if(!e) return false;
+  e.focus();
+  if (e.isContentEditable) {{
+    const r=document.createRange(); r.selectNodeContents(e);
+    const s=window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }} else if (typeof e.select === 'function') {{ e.select(); }}
+  return true;}})()""")
+        await self.press_key("Backspace", "Backspace", 8)
+        await self.press_key("Delete", "Delete", 46)
+        return self._clean(await self.eval(self._read_input_js(sel)))
+
+    @staticmethod
+    def _clean(s: str) -> str:
+        """比较内容前先洗一遍：contenteditable 清空后常留 \\ufeff / \\u200b
+        这类零宽字符，看起来是空的，字符串比较却是非空——会把「已清空」
+        误判成「没发出去」。"""
+        return (s or "").replace("\ufeff", "").replace("\u200b", "").strip()
+
     async def send_disabled(self, sel: str) -> bool:
         """发送键当前是不是禁用的（aria-disabled / disabled / pointer-events）。"""
         return bool(await self.eval(f"""(()=>{{const b=document.querySelector({json.dumps(sel)});
@@ -246,6 +296,49 @@ class CDPDriver:
                 f"当前对话是「{cur[:30] or '(空)'}」，不是约定的「{expect}」——已中止，避免打错会话"
             )
 
+    async def _send_once(self, sel_in: str, sel_send: str, sel_user: str, text: str) -> bool:
+        """写进去、点发送，返回「这条消息是否真的进了对话列表」。
+
+        返回 False 只代表「大概率被吞了」，交给调用方重试；写不进去、发送键
+        禁用这类硬错误直接抛，因为没有重试的必要。
+        """
+        n_before = await self._count(sel_user) if sel_user else 0
+        typed = await self.type_text(sel_in, text)
+        if typed != "ok":
+            raise RuntimeError({
+                "missing": self._missing or f"找不到输入框：{sel_in}",
+                "mismatch": f"输入框 {sel_in} 里的内容和要发的不一致——可能被框架拦了或者有字数限制",
+            }.get(typed, f"写不进输入框 {sel_in}：{typed}"))
+
+        # 发送键禁用 = 编辑器没认可这次输入（DOM 有字、model 还是空）。
+        # 这时候点它、按回车都没用，早点说清楚。
+        if sel_send and await self.send_disabled(sel_send):
+            raise RuntimeError(
+                f"文字写进去了，但发送键（{sel_send}）仍是禁用状态——"
+                f"输入框所在编辑器没认可这次输入。多半是页面里的受控编辑器"
+                f"拦掉了非原生输入，需要改用 CDP Input 通道。")
+
+        sent = await self.click_real(sel_send) if sel_send else False
+        if not sent:
+            await self.press_enter()
+
+        # 发出去之后输入框通常会被清空；没清空就再补一次回车，然后判定失败。
+        await asyncio.sleep(1.2)
+        left = self._clean(await self.eval(self._read_input_js(sel_in)))
+        if left == self._clean(text):
+            await self.press_enter()
+            await asyncio.sleep(1.2)
+            left = self._clean(await self.eval(self._read_input_js(sel_in)))
+            if left == self._clean(text):
+                raise RuntimeError(
+                    "消息没发出去：输入框里的字还在，发送键也点过了。"
+                    "看看是不是发送键选择器不对，或者这个对话处于只读状态。")
+
+        if not sel_user:
+            return True
+        await asyncio.sleep(0.8)
+        return await self._count(sel_user) > n_before
+
     async def ask(self, text: str, on_chunk=None) -> str:
         if not self.ws:
             await self.connect()
@@ -260,39 +353,24 @@ class CDPDriver:
             raise RuntimeError(self._missing or f"输入框一直没出现：{sel_in}")
 
         before = await self.eval(self._read_js(sel_reply)) or ""
-        typed = await self.type_text(sel_in, text)
-        if typed != "ok":
-            raise RuntimeError({
-                "missing": self._missing or f"找不到输入框：{sel_in}",
-                "mismatch": f"输入框 {sel_in} 里的内容和要发的不一致——可能被框架拦了或者有字数限制",
-            }.get(typed, f"写不进输入框 {sel_in}：{typed}"))
+        sel_user = self.cfg.get("user_msg") or ""
 
-        # 发送键禁用 = 编辑器没认可这次输入（DOM 有字、model 还是空）。
-        # 这时候点它、按回车都没用，早点说清楚，别让人干等 300 秒超时。
-        if sel_send and await self.send_disabled(sel_send):
-            raise RuntimeError(
-                f"文字写进去了，但发送键（{sel_send}）仍是禁用状态——"
-                f"输入框所在编辑器没认可这次输入。多半是页面里的受控编辑器"
-                f"（React/Lexical 这类）拦掉了非原生输入，需要改用 CDP Input 通道。")
-
-        sent = False
-        if sel_send:
-            sent = await self.click_real(sel_send)
-        if not sent:
-            await self.press_enter()
-
-        # 发出去之后输入框通常会被清空；没清空就再补一次回车，然后判定失败。
-        # 不然会一直等到 timeout，用户只看到「卡着」。
-        await asyncio.sleep(1.2)
-        left = (await self.eval(self._read_input_js(sel_in)) or "").strip()
-        if left == text.strip():
-            await self.press_enter()
-            await asyncio.sleep(1.2)
-            left = (await self.eval(self._read_input_js(sel_in)) or "").strip()
-            if left == text.strip():
+        # 对话正在生成回复时，输入会被吃掉：框清空了，列表里什么都没多。
+        # 这时候硬发只会白等。所以「写→发→确认进了列表」放进重试循环，
+        # 等对方空下来再发（默认最多等 send_wait 秒）。
+        wait = float(self.cfg.get("send_wait", 90))
+        end = time.time() + wait
+        while True:
+            ok = await self._send_once(sel_in, sel_send, sel_user, text)
+            if ok:
+                break
+            if time.time() >= end:
                 raise RuntimeError(
-                    "消息没发出去：输入框里的字还在，发送键也点过了。"
-                    "看看是不是发送键选择器不对，或者这个对话处于只读/忙碌状态。")
+                    f"消息被吞了：输入框清空了，但对话列表里没有多出这条消息"
+                    f"（{sel_user} 还是 {await self._count(sel_user)} 条），"
+                    f"已经等了 {wait:.0f} 秒。这个对话多半一直在生成回复——"
+                    f"等它空下来，或者换一个空闲的对话再派活。")
+            await asyncio.sleep(3)
 
         deadline = time.time() + float(self.cfg.get("timeout", 180))
         settle = float(self.cfg.get("settle", 1.5))

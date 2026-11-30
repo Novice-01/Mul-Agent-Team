@@ -36,6 +36,11 @@ COLLECT_JS = r"""
     if (el.id && !/^[0-9]/.test(el.id)) return '#' + CSS.escape(el.id);
     const dt = el.getAttribute('data-testid');
     if (dt) return `[data-testid="${dt}"]`;
+    // 语义属性比类名可靠（类名是 CSS Modules 生成的，改版就变）
+    for (const k of ['data-assistant-content', 'data-markdown-content']) {
+      const v = el.getAttribute(k);
+      if (v) return `[${k}="${v}"]`;
+    }
     const al = el.getAttribute('aria-label');
     if (al) return `${tag}[aria-label="${al}"]`;
     const ph = el.getAttribute('placeholder');
@@ -85,6 +90,18 @@ COLLECT_JS = r"""
   // 侧边栏的对话列表也带 conversation/message 字样，必须排掉，
   // 否则「消息区」会被认成左边那一列标题
   const NOISE = /logo|sidebar|conversation-list|conversation-item|conversation-section|conversation-tasks|agent-card|tab|popover|tooltip|menu/;
+  // 有语义标记的聊天组件（WorkBuddy 是 data-assistant-content / data-markdown-content）
+  // 比按类名猜准得多：读出来只有回复正文，不带时间戳、耗时、模型名这些噪声
+  const assistant = [...document.querySelectorAll(
+      '[data-assistant-content="true"], [data-markdown-content="true"], [data-role="assistant"], .assistant-message')]
+    .filter(vis).slice(0, 6).map(el => ({...pick(el), kids: el.children.length}));
+
+  // 用户自己发的消息，用来确认「这次真的发出去了」：
+  // 发送后它不增长，就说明消息被吞了（对话正在生成时就是这样）
+  const userMsgs = [...document.querySelectorAll(
+      '.cr-self-message, [data-role="user"], .user-message, [class*="self-message"]')]
+    .filter(vis).slice(0, 4).map(pick);
+
   const areas = [...document.querySelectorAll('[role="log"], main, section, div, ul')]
     .filter(el => {
       if (!vis(el)) return false;
@@ -103,6 +120,8 @@ COLLECT_JS = r"""
     buttons: q('button, [role="button"]', 20),
     sends,
     areas,
+    assistant,
+    userMsgs,
   };
 })()
 """
@@ -165,6 +184,21 @@ def suggest(page: dict) -> dict:
         if cands and _near(cands[0], inp["rect"]) < 260:
             send = cands[0]
 
+    assistant = [a for a in (page.get("assistant") or []) if a.get("kids")]
+    if assistant:
+        # 只取回复正文，别退回去读整块消息列表（那里混着时间戳和耗时）
+        return {
+            "cdp_url": "http://127.0.0.1:9222",
+            "match": "",
+            "input": inp["selector"] if inp else "<填输入框选择器>",
+            "send": send["selector"] if send else "",
+            "reply": assistant[0]["selector"],
+            "user_msg": (page.get("userMsgs") or [{}])[0].get("selector", ""),
+            "settle": 1.5,
+            "poll": 0.4,
+            "timeout": 180,
+        }
+
     areas = [a for a in (page.get("areas") or []) if a.get("kids")]
     areas.sort(key=lambda a: ((a.get("sh") or 0) - (a.get("ch") or 0)) > 40, reverse=True)
     areas.sort(key=lambda a: (a.get("sh") or 0), reverse=True)
@@ -175,6 +209,7 @@ def suggest(page: dict) -> dict:
         "input": inp["selector"] if inp else "<填输入框选择器>",
         "send": send["selector"] if send else "",
         "reply": areas[0]["selector"] if areas else "body",
+        "user_msg": (page.get("userMsgs") or [{}])[0].get("selector", ""),
         "settle": 1.5,
         "poll": 0.4,
         "timeout": 180,
