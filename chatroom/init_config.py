@@ -36,12 +36,21 @@ def pick_port(start: int = 8090, tries: int = 40) -> int:
     return start
 
 
+# 桌面版 Codex 自带 CLI，但不一定在 PATH 里（macOS 上尤其常见）。
+_APP_CANDIDATES = [
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+    os.path.expanduser("~/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+]
+
+
 def codex_hint() -> str:
     path = shutil.which("codex")
     if not path:
+        for cand in _APP_CANDIDATES:
+            if os.path.exists(cand):
+                return cand
         return "codex"
-    if path.lower().endswith((".cmd", ".bat")):
-        return path.replace("\\", "/")
     return path.replace("\\", "/")
 
 

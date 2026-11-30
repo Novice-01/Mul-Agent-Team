@@ -32,7 +32,8 @@ CFG_PATH = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json"
 def read_cfg() -> dict:
     if not os.path.exists(CFG_PATH):
         print(f"找不到 {CFG_PATH}")
-        print("先跑 install.bat 或 python init_config.py 生成配置。")
+        install = "install.bat" if os.name == "nt" else "./install.sh"
+        print(f"先跑 {install} 或 python init_config.py 生成配置。")
         sys.exit(1)
     with open(CFG_PATH, encoding="utf-8") as f:
         return json.load(f)

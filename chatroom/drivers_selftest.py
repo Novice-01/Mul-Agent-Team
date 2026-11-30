@@ -21,13 +21,14 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from drivers import find_chrome  # noqa: E402
 from drivers.cdp import CDPDriver  # noqa: E402
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DRIVERS = os.path.join(BASE_DIR, "drivers")
 HTTP_PORT = 18092
 CDP_PORT = 9223
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+CHROME = find_chrome()
 
 
 def serve() -> ThreadingHTTPServer:
@@ -103,8 +104,8 @@ async def run() -> None:
 
 
 def main() -> None:
-    if not os.path.exists(CHROME):
-        raise SystemExit(f"没找到 Chrome：{CHROME}")
+    if not CHROME:
+        raise SystemExit("没找到 Chrome/Chromium，装一个或设 CHROME 环境变量指向可执行文件")
     httpd = serve()
     user_dir = tempfile.mkdtemp()
     chrome = launch_chrome(user_dir)

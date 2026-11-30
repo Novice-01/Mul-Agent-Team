@@ -23,11 +23,15 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# 别让自测读写真实的 sessions_state.json
+os.environ.setdefault("CHATROOM_STATE", os.path.join(tempfile.mkdtemp(), "sessions_state.json"))
+
 import sessions  # noqa: E402
+from drivers import find_chrome  # noqa: E402
 from drivers.cdp import CDPDriver  # noqa: E402
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+CHROME = find_chrome()
 HTTP_PORT = 18101
 CDP_PORT = 9231
 
@@ -50,7 +54,33 @@ def test_codex_session() -> None:
     cmd2 = s2._build("hi", resume=False)
     assert "th_abc123" not in cmd2
     assert "" not in cmd2, cmd2
-    print("[2/3] 没绑定会话时不留空参数：", " ".join(cmd2))
+    print("[2/4] 没绑定会话时不留空参数：", " ".join(cmd2))
+
+
+def test_resume_cmd() -> None:
+    """续会话必须走 `codex exec resume`，不能是 `--continue`（后者不存在）。"""
+    cfg = {
+        "codex_cmd": ["codex", "exec", "{prompt}"],
+        "sessions": {"codex": {"id": "th_abc123"}},
+        "workdir": tempfile.mkdtemp(),
+    }
+    s = sessions.DuplexSession("codex", cfg)
+    resumed = s._build("继续", resume=True)
+    assert "resume" in resumed, resumed
+    assert "--continue" not in resumed, resumed
+    assert "th_abc123" in resumed, resumed
+    assert "--json" in resumed, resumed
+    assert resumed.index("resume") < resumed.index("继续"), resumed
+    print("[3/4] 续会话用 exec resume + thread id：", " ".join(resumed))
+
+    cfg2 = dict(cfg)
+    cfg2["sessions"] = {"codex": {"id": ""}}
+    s2 = sessions.DuplexSession("codex", cfg2)
+    s2.thread_id = ""                     # 忽略本机记下的历史 thread
+    fallback = s2._build("继续", resume=True)
+    assert "--last" in fallback, fallback
+    assert "--continue" not in fallback, fallback
+    print("[4/4] 没有 thread id 时退回 --last：", " ".join(fallback))
 
 
 async def test_cdp_guard() -> None:
@@ -75,6 +105,10 @@ async def test_cdp_guard() -> None:
 
 def main() -> None:
     test_codex_session()
+    test_resume_cmd()
+
+    if not CHROME:
+        raise SystemExit("没找到 Chrome/Chromium，装一个或设 CHROME 环境变量指向可执行文件")
 
     httpd = ThreadingHTTPServer(
         ("127.0.0.1", HTTP_PORT), partial(SimpleHTTPRequestHandler, directory=os.path.join(BASE_DIR, "drivers")))

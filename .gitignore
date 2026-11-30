@@ -4,6 +4,9 @@ config.json
 *.db-wal
 *.db-shm
 *.log
+# 记住每个 agent 续的是哪个 thread，属于本机运行状态
+sessions_state.json
+sessions_state.json.tmp
 # 面板改配置前的自动备份，同样是 config 副本（含口令）
 backups/
 

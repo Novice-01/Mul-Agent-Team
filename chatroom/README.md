@@ -55,6 +55,20 @@
 
 **开机自启**：`Win+R` → `shell:startup` → 把 `start.bat` 的快捷方式拖进去。
 
+### macOS / Linux
+
+同样的四件事，脚本换成本仓库的 `.sh`：
+
+```bash
+./install.sh      # 建 venv、装依赖、生成 config.json
+./start.sh        # 无界面启动
+./start_panel.sh  # 开原生窗口（没装 pywebview 会自动退回浏览器）
+
+.venv/bin/python doctor.py   # 自检
+```
+
+Linux 上如果没有 `python3-venv`，先 `sudo apt install python3-venv`。
+
 > `config.json` 里 `session_mode` 决定每个 agent 用哪种通道，默认 Codex 双工、Antigravity 走 CDP、WorkBuddy 走队列。Antigravity 如果没开调试端口，任务会自动退回队列，不会失败。
 
 ## 二、把三个会话接进来
@@ -70,9 +84,22 @@
 如果 `codex` 不在 PATH，写绝对路径，比如
 `["C:\\Users\\你\\AppData\\Roaming\\npm\\codex.cmd", "exec", "{prompt}"]`。
 
+续会话是自动的，不用配：第一条消息跑完后服务端会记住 `thread_id`（存在 `sessions_state.json`），
+之后自动改写成 `codex exec resume <thread_id> --json <prompt>`。两个开关：
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `codex_resume` | `true` | 关掉就是每条消息都开新会话 |
+| `codex_json` | `true` | 用 `--json` 拿事件流，进度和最终答复分开；关掉退回纯文本解析 |
+| `codex_skip_git_check` | `true` | 工作目录不是 git 仓库时也允许执行；关掉后 codex 会拒绝在非仓库目录跑 |
+
+如果 `codex exec` 需要额外参数（比如固定模型 `-m`），直接写进 `codex_cmd`：
+`["codex", "exec", "-m", "gpt-6-luna", "{prompt}"]`。
+要完全自定义续会话写法，另配 `codex_resume_cmd`，里面可以用 `{session}` 和 `{prompt}`。
+
 ### WorkBuddy（MCP）
 
-在 `~/.workbuddy-ai/mcp.json` 里加：
+WorkBuddy 的 MCP 配置在 `~/.workbuddy/mcp.json`（Windows 是 `%USERPROFILE%\.workbuddy\mcp.json`），在里面加：
 
 ```json
 {
@@ -85,6 +112,14 @@
 }
 ```
 
+Mac / Linux 上把路径换成绝对路径，例如：
+
+```json
+"args": ["/Users/你/chatroom/mcp_server.py", "--agent", "workbuddy"]
+```
+
+建议用 `.venv/bin/python` 的绝对路径当 command，避免 `python` 指到没装 `mcp` 的那个解释器。
+
 重启 WorkBuddy，在会话里确认工具已加载（应该有 `room_pull` 等 5 个）。
 
 ### Antigravity（MCP）
@@ -95,6 +130,8 @@
 command: python
 args:    C:\tools\chatroom\mcp_server.py --agent antigravity
 ```
+
+Mac / Linux 同理，路径换成 `/Users/你/chatroom/mcp_server.py`。
 
 ## 三、每个会话开场粘一段
 

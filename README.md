@@ -22,6 +22,8 @@ Codex、WorkBuddy、Antigravity 各是一个独立应用，彼此不通信，人
 
 ## 快速开始
 
+Windows：
+
 ```bat
 cd chatroom
 install.bat            :: 建虚拟环境、装依赖、生成随机口令
@@ -29,9 +31,18 @@ install.bat            :: 建虚拟环境、装依赖、生成随机口令
 start.bat              :: 启动
 ```
 
+macOS / Linux：
+
+```bash
+cd chatroom
+./install.sh           # 建虚拟环境、装依赖、生成随机口令
+.venv/bin/python doctor.py            # 环境自检
+./start.sh             # 启动（要原生窗口用 ./start_panel.sh）
+```
+
 手机访问需要隧道（Tailscale 最省事）：
 
-```bat
+```bash
 tailscale funnel --bg 8090
 ```
 

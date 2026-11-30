@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections import deque
 
@@ -35,6 +36,8 @@ DEFAULT_CFG = {
     "workdir": os.path.expanduser("~"),
     "codex_cmd": ["codex", "exec", "{prompt}"],
     "codex_resume": True,
+    "codex_json": True,
+    "codex_skip_git_check": True,
     "timeout": 900,
     "auto_agents": ["codex", "workbuddy", "antigravity"],
     "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
@@ -56,11 +59,27 @@ if os.path.exists(CFG_PATH):
         CFG.update(json.load(f))
 
 TOKEN = CFG.get("token") or ""
-DANGER = re.compile(
-    r"(rm\s+-rf|del\s+/[sq]|format\s+[a-z]:|git\s+push\s+--force|git\s+reset\s+--hard"
-    r"|shutdown|reg\s+delete|Remove-Item.*-Recurse|rd\s+/s)",
-    re.IGNORECASE,
-)
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+# 危险指令提示。这只是「提醒确认」，不是沙箱——agent 自己生成的命令不走这里。
+# 原正则只认 rm -rf 这一种写法，rm -fr / rm -r -f 都能绕过去。
+_DANGER_PATTERNS = [
+    # rm -rf / rm -fr / rm -r -f / rm -f -r / rm -- -rf
+    r"\brm\b\s+(?:--\s+)?(?:-{1,2}[a-zA-Z]+\s+)*-{1,2}[a-zA-Z]*[rf][a-zA-Z]*\b",
+    r"\brd\s+/s\b",
+    r"\bdel\s+/[sq]\b",
+    r"\bformat\s+[a-z]:",
+    r"\bgit\s+push\b[^\n]*?\s(?:--force|-f)\b",
+    r"\bgit\s+reset\s+--hard\b",
+    r"\bshutdown\b",
+    r"\breboot\b",
+    r"\breg\s+delete\b",
+    r"\bRemove-Item\b[^\n]*?-Recurse",
+    r"\bmkfs(\.\w+)?\b",
+    r"\bdd\s+if=",
+    r"\bchmod\s+-R\s+777\b",
+]
+DANGER = re.compile("|".join(_DANGER_PATTERNS), re.IGNORECASE)
 
 app = FastAPI(title="Agent Room")
 HUB: set[WebSocket] = set()
@@ -118,8 +137,13 @@ def apply_config(new_cfg: dict) -> None:
     那种改动只能重启服务端。
     """
     global TOKEN
+    # 用默认值兜底：手写/精简过的 config.json 只给几个键时，
+    # 直接 clear+update 会把 timeout、scheduler 这些默认值抹掉，
+    # 之后就报 KeyError。
+    merged = dict(DEFAULT_CFG)
+    merged.update(new_cfg or {})
     CFG.clear()
-    CFG.update(new_cfg)
+    CFG.update(merged)
     TOKEN = CFG.get("token") or ""
 
     SESSIONS.clear()
@@ -153,12 +177,27 @@ async def broadcast(payload: dict) -> None:
         HUB.discard(ws)
 
 
+def _client_host(request: Request) -> str:
+    return (request.client.host if request.client else "") or ""
+
+
 def auth(request: Request) -> None:
-    if not TOKEN:
-        return
+    """校验来源。
+
+    token 为空时以前是直接放行——服务一旦被隧道捅到公网，等于任何人都能
+    在这台机器上执行指令。现在改成「没配 token 就只认本机」，既不影响
+    本机调试，也不会把门敞着。
+    """
     supplied = request.query_params.get("token") or request.headers.get("x-token") or ""
-    if supplied != TOKEN:
-        raise HTTPException(status_code=401, detail="bad token")
+    if TOKEN:
+        if not secrets.compare_digest(str(supplied), str(TOKEN)):
+            raise HTTPException(status_code=401, detail="bad token")
+        return
+    if _client_host(request) not in LOOPBACK:
+        raise HTTPException(
+            status_code=403,
+            detail="config.json 里没有设置 token，只接受本机请求；设置 token 后手机端才能访问",
+        )
 
 
 # ---------------------------------------------------------------- 客户端
@@ -199,9 +238,15 @@ async def state(request: Request):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
-    if TOKEN and token != TOKEN:
-        await ws.close(code=4401)
-        return
+    if TOKEN:
+        if not secrets.compare_digest(str(token), str(TOKEN)):
+            await ws.close(code=4401)
+            return
+    else:
+        host = (ws.client.host if ws.client else "") or ""
+        if host not in LOOPBACK:
+            await ws.close(code=4403)
+            return
     await ws.accept()
     HUB.add(ws)
     try:
@@ -378,7 +423,9 @@ async def send(request: Request):
             db.set_task(task["id"], "queued", assignee="codex")
             note = db.add_message("me", "system", f"已批准执行：{task['prompt'][:60]}", task["id"])
             await broadcast({"type": "message", "data": note})
-            await run_duplex(db.get_task(task["id"]), "codex")
+            # 必须丢到后台：直接 await 会让这个 HTTP 请求一直挂到 agent 跑完
+            # （最长就是 timeout，900 秒），手机端早就超时了。
+            asyncio.create_task(run_duplex(db.get_task(task["id"]), "codex"))
             return {"ok": True, "approved": task["id"]}
         return {"ok": True, "approved": None}
 
@@ -420,10 +467,14 @@ async def pull(aid: str, request: Request):
     msgs = db.messages_since(agent["cursor"], 50)
     if msgs:
         db.bump_cursor(aid, msgs[-1]["id"])
+    # 取走即标记，否则下一次 room_pull 会把同一条任务再给一遍，重复执行
+    tasks = db.queued_tasks_for(aid)
+    for t in tasks:
+        db.set_task(t["id"], "running", assignee=aid)
     return {
         "agent": aid,
         "messages": msgs,
-        "tasks": db.queued_tasks_for(aid),
+        "tasks": tasks,
         "peers": [a for a in db.agents() if a["id"] != aid],
         "events": db.recent_events(15),
     }

@@ -1,13 +1,15 @@
 {
   "token": "换成一串 32 位随机字符",
   "port": 8090,
-  "workdir": "C:/work",
+  "workdir": "./work",
   "codex_cmd": [
     "codex",
     "exec",
     "{prompt}"
   ],
   "codex_resume": true,
+  "codex_json": true,
+  "codex_skip_git_check": true,
   "timeout": 900,
   "auto_agents": [
     "codex",

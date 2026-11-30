@@ -3,7 +3,7 @@
 服务端要"操作 agent 的会话输入输出"，但三家的能力不一样：
 
   Codex        —— 服务端可以真正接管：拉起子进程，写 prompt，读 stdout。
-                  会话连续性靠 --continue 续上同一个 thread。
+                  会话连续性靠 `codex exec resume <thread>` 续上同一个 thread。
   WorkBuddy    —— 没有入站接口。服务端只能把任务投进队列，由它自己的会话
   Antigravity     通过 MCP 工具来取（room_pull），干完再调 room_say 回信。
 
@@ -14,8 +14,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
+
+PROMPT = "{prompt}"
+SESSION = "{session}"
+DEFAULT_TPL = ["codex", "exec", PROMPT]
+
+# 记住「每个 agent 续的是哪个 thread」。放独立文件而不是 config.json，
+# 是为了避免运行期改配置（面板正在编辑时会互相打架）。
+STATE_PATH = os.environ.get("CHATROOM_STATE") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "sessions_state.json"
+)
 
 
 def _resolve(exe: str) -> tuple[list[str], bool]:
@@ -27,6 +38,39 @@ def _resolve(exe: str) -> tuple[list[str], bool]:
     return [path], True
 
 
+def _render(tpl: list[str], prompt: str, sid: str) -> list[str]:
+    out = [a.replace(PROMPT, prompt).replace(SESSION, sid) for a in tpl]
+    return [a for a in out if a != ""]
+
+
+def _insert_after(tpl: list[str], anchor: str, extra: list[str]) -> list[str] | None:
+    try:
+        i = tpl.index(anchor)
+    except ValueError:
+        return None
+    return tpl[: i + 1] + extra + tpl[i + 1:]
+
+
+# ---------------------------------------------------------------- 会话状态
+def _load_state() -> dict:
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_state(state: dict) -> None:
+    try:
+        tmp = STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATE_PATH)
+    except Exception:
+        pass                              # 记不住也不影响执行，下次退回 --last
+
+
 class DuplexSession:
     """服务端真正持有会话：写输入、读输出、保持同一 thread。"""
 
@@ -36,57 +80,224 @@ class DuplexSession:
         self.agent_id = agent_id
         self.cfg = cfg
         self.started = False
+        self.json_mode = bool(cfg.get("codex_json", True))
+        self.last_error = ""
+        spec = (cfg.get("sessions") or {}).get(agent_id) or {}
+        self.thread_id = str(spec.get("id") or "").strip()
+        if not self.thread_id:
+            saved = _load_state().get(agent_id) or {}
+            self.thread_id = str(saved.get("thread_id") or "").strip()
 
+    # ------------------------------------------------------------ 命令拼装
     def _build(self, prompt: str, resume: bool) -> list[str]:
-        tpl = self.cfg.get("codex_cmd") or ["codex", "exec", "{prompt}"]
-        sess = (self.cfg.get("sessions") or {}).get(self.agent_id) or {}
-        sid = str(sess.get("id") or "")
-        args = [a.replace("{prompt}", prompt).replace("{session}", sid) for a in tpl]
-        args = [a for a in args if a != ""]
-        if resume and len(args) >= 2 and "--continue" not in args:
-            args = [args[0], args[1], "--continue"] + args[2:]
+        tpl = list(self.cfg.get("codex_cmd") or DEFAULT_TPL)
+        if resume:
+            tpl = (list(self.cfg.get("codex_resume_cmd") or [])
+                   or self._derive_resume(tpl, self.thread_id)
+                   or tpl)
+        tpl = self._with_flags(tpl)
+        args = _render(tpl, prompt, self.thread_id)
         base, _ = _resolve(args[0])
         return base + args[1:]
 
+    @staticmethod
+    def _derive_resume(tpl: list[str], sid: str) -> list[str] | None:
+        """把 `codex exec {prompt}` 改写成 `codex exec resume [--last|<id>] {prompt}`。
+
+        注意 codex 没有 `--continue` 这个参数，续会话只有 `exec resume` 一种写法。
+        """
+        try:
+            i = tpl.index("exec")
+        except ValueError:
+            return None
+        rest = [a for a in tpl[i + 1:] if a not in (PROMPT, SESSION)]
+        # 没有 thread id 时 --last 会挑「全局最近一条会话」，可能不是房间的，
+        # 所以优先用 id；拿不到才退回 --last。
+        tail = [sid] if sid else ["--last"]
+        return tpl[: i + 1] + ["resume"] + tail + rest + [PROMPT]
+
+    def _with_flags(self, tpl: list[str]) -> list[str]:
+        """补上服务端需要的两个参数。
+
+        --json        把输出变成可解析的事件流，最终答案和进度才分得开。
+        --skip-git-repo-check
+                      房间的工作目录通常是普通文件夹而不是 git 仓库，
+                      不加这个 codex 会直接拒绝执行（"Not inside a trusted directory"）。
+        """
+        extra: list[str] = []
+        if self.json_mode and "--json" not in tpl:
+            extra.append("--json")
+        if self.cfg.get("codex_skip_git_check", True) and "--skip-git-repo-check" not in tpl:
+            extra.append("--skip-git-repo-check")
+        if not extra:
+            return tpl
+        anchor = "resume" if "resume" in tpl else "exec"
+        return _insert_after(tpl, anchor, extra) or (extra + tpl)
+
+    # ------------------------------------------------------------ 执行
     async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
         """返回 (完整输出, 是否成功)。on_chunk 每读到一行调用一次。"""
         cwd = self.cfg.get("workdir") or os.path.expanduser("~")
+        timeout = float(self.cfg.get("timeout") or 900)
+        self.last_error = ""
+
         for attempt in (0, 1):
-            resume = self.started and self.cfg.get("codex_resume", True) and attempt == 0
+            resume = self.started and bool(self.cfg.get("codex_resume", True)) and attempt == 0
             cmd = self._build(prompt, resume)
-            buf: list[str] = []
+            out_buf: list[str] = []
+            err_buf: list[str] = []
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     cwd=cwd,
+                    stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
+                    stderr=asyncio.subprocess.PIPE,
                 )
             except FileNotFoundError:
                 return "[未找到 codex 命令] 请检查 config.json 的 codex_cmd 或 PATH。", False
+            except NotADirectoryError:
+                return f"[工作目录不存在] {cwd}，改 config.json 的 workdir。", False
 
+            timed_out = False
+            try:
+                await asyncio.wait_for(
+                    self._pump(proc, out_buf, err_buf, on_chunk), timeout=timeout
+                )
+            except asyncio.TimeoutError:
+                timed_out = True
+                await self._kill(proc)
+
+            answer = self._answer(out_buf, err_buf)
+            if timed_out:
+                head = f"[超时 {int(timeout)} 秒，已终止]"
+                return (head + ("\n" + answer if answer else "")), False
+
+            if proc.returncode == 0:
+                self.started = True
+                return answer or "(无输出)", True
+
+            detail = answer or self.last_error or "(无输出)"
+            # 续会话失败（thread 已失效 / 首次运行）→ 丢掉旧 id，用新会话重试一次
+            if resume:
+                self.started = False
+                self.thread_id = ""
+                self._remember("")
+                continue
+            return f"[退出码 {proc.returncode}]\n{detail}", False
+
+        return "(未执行)", False
+
+    async def _pump(self, proc, out_buf: list[str], err_buf: list[str], on_chunk) -> None:
+        """同时抽干 stdout / stderr，避免管道写满把子进程堵死。"""
+
+        async def drain_out() -> None:
             assert proc.stdout is not None
             while True:
                 raw = await proc.stdout.readline()
                 if not raw:
                     break
                 line = raw.decode("utf-8", errors="replace")
-                buf.append(line)
-                await on_chunk(line)
-            await proc.wait()
-            text = "".join(buf).strip()
+                out_buf.append(line)
+                if self.json_mode and on_chunk:
+                    note = self._progress(line)
+                    if note:
+                        await on_chunk(note)
 
-            if proc.returncode == 0:
-                self.started = True
-                return text or "(无输出)", True
+        async def drain_err() -> None:
+            assert proc.stderr is not None
+            while True:
+                raw = await proc.stderr.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace")
+                err_buf.append(line)
+                if not self.json_mode and on_chunk:
+                    await on_chunk(line)
 
-            # 续会话失败（首次运行或 thread 已失效）→ 不带 --continue 重试一次
-            if resume:
-                self.started = False
+        await asyncio.gather(drain_out(), drain_err(), proc.wait())
+
+    @staticmethod
+    async def _kill(proc) -> None:
+        try:
+            proc.kill()
+        except (ProcessLookupError, AttributeError):
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _progress(line: str) -> str:
+        """把 JSON 事件折成人能读的一行，推给手机端当实时进度。"""
+        line = line.strip()
+        if not line.startswith("{"):
+            return ""
+        try:
+            d = json.loads(line)
+        except Exception:
+            return ""
+        kind = d.get("type")
+        item = d.get("item") or {}
+        if kind == "item.started" and item.get("type") == "command_execution":
+            cmd = str(item.get("command") or "").replace("\n", " ")
+            return f"$ {cmd[:160]}\n"
+        if kind == "item.completed" and item.get("type") == "file_change":
+            return "± 文件已修改\n"
+        if kind == "error":
+            return f"[codex] {str(d.get('message') or '')[:200]}\n"
+        if kind == "turn.failed":
+            msg = str((d.get("error") or {}).get("message") or "")
+            return f"[codex] {msg[:200]}\n"
+        return ""
+
+    def _answer(self, out_buf: list[str], err_buf: list[str]) -> str:
+        """从事件流里取最终答案；非 json 模式就取 stdout（退回 stderr）。"""
+        if not self.json_mode:
+            return "".join(out_buf).strip() or "".join(err_buf).strip()
+        text, _ = self._parse("".join(out_buf))
+        if not text:
+            text, _ = self._parse("".join(err_buf))     # 个别版本把事件写到 stderr
+        return text
+
+    def _parse(self, raw: str) -> tuple[str, str]:
+        """返回 (最终答复, 最后一条错误)。顺带记住 thread id。"""
+        msgs: list[str] = []
+        err = ""
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
                 continue
-            return f"[退出码 {proc.returncode}]\n{text}", False
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            kind = d.get("type")
+            if kind == "thread.started":
+                tid = str(d.get("thread_id") or "").strip()
+                if tid and tid != self.thread_id:
+                    self.thread_id = tid
+                    self._remember(tid)
+            elif kind == "item.completed":
+                item = d.get("item") or {}
+                if item.get("type") == "agent_message":
+                    chunk = (item.get("text") or "").strip()
+                    if chunk:
+                        msgs.append(chunk)
+                elif item.get("type") == "error":
+                    err = (item.get("message") or "").strip() or err
+            elif kind == "turn.failed":
+                err = str((d.get("error") or {}).get("message") or err)
+            elif kind == "error":
+                err = str(d.get("message") or err)
+        self.last_error = err
+        return "\n\n".join(msgs).strip(), err
 
-        return "(未执行)", False
+    def _remember(self, tid: str) -> None:
+        state = _load_state()
+        state[self.agent_id] = {"thread_id": tid}
+        _save_state(state)
 
 
 class DriverUnavailable(RuntimeError):
@@ -116,8 +327,6 @@ class CDPSession:
             raise DriverUnavailable(str(exc)) from exc
 
     async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
-        from drivers.cdp import CDPDriver
-
         for attempt in (0, 1):
             try:
                 await self.ensure()

@@ -12,6 +12,8 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
+from typing import Iterator
 
 DB_PATH = os.environ.get("CHATROOM_DB") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "chatroom.db"
@@ -66,12 +68,26 @@ AGENTS = [
 ]
 
 
-def conn() -> sqlite3.Connection:
+@contextmanager
+def conn() -> Iterator[sqlite3.Connection]:
+    """用完即关。
+
+    之前直接返回 Connection，`with conn() as c` 只提交不关闭——sqlite3 的
+    上下文管理器不管 close，长期跑下来每次都漏一个文件句柄，最后会报
+    "too many open files"。这里包一层，异常也保证关掉。
+    """
     c = sqlite3.connect(DB_PATH, timeout=15)
     c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA synchronous=NORMAL")
-    return c
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
 
 
 def init() -> None:
@@ -142,9 +158,14 @@ def get_task(tid: str) -> dict | None:
 
 
 def queued_tasks_for(agent: str, limit: int = 5) -> list:
+    """只给「还没被取走」的任务。
+
+    之前把 running 也带上了，协作式 agent 每次 room_pull 都会拿到同一条，
+    于是同一条指令被重复执行。取走时由调用方改成 running。
+    """
     with conn() as c:
         rows = c.execute(
-            "SELECT * FROM tasks WHERE assignee=? AND status IN ('queued','running') ORDER BY ts ASC LIMIT ?",
+            "SELECT * FROM tasks WHERE assignee=? AND status='queued' ORDER BY ts ASC LIMIT ?",
             (agent, limit),
         ).fetchall()
     return [dict(r) for r in rows]

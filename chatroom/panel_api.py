@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/panel")
 _ctx: dict = {}
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-VERSION = "1.1"
+VERSION = "1.1.1"
 
 
 def configure(**kw) -> None:

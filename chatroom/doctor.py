@@ -46,12 +46,14 @@ def check_imports() -> None:
                 ver = ""
             add(OK, f"依赖 {label}", ver)
         except Exception:
-            add(BAD, f"依赖 {label}", "未安装，跑 install.bat 或 pip install -r requirements.txt")
+            install = "install.bat" if os.name == "nt" else "install.sh"
+            add(BAD, f"依赖 {label}", f"未安装，跑 {install} 或 pip install -r requirements.txt")
 
 
 def check_config() -> dict | None:
     if not os.path.exists(CFG):
-        add(BAD, "config.json", "不存在，先跑 install.bat 或 python init_config.py")
+        install = "install.bat" if os.name == "nt" else "./install.sh"
+        add(BAD, "config.json", f"不存在，先跑 {install} 或 python init_config.py")
         return None
     try:
         with open(CFG, encoding="utf-8") as f:
@@ -161,7 +163,7 @@ def check_drivers(cfg: dict) -> None:
             v = str(d.get(key) or "")
             if not v or v.startswith("<"):
                 add(WARN, f"{label} 选择器 {key}",
-                    "还没填 → 跑 python drivers\\autodiscover.py --write 自动填")
+                    "还没填 → 跑 python drivers/autodiscover.py --write 自动填")
 
 
 def main() -> None:
@@ -193,7 +195,8 @@ def main() -> None:
     elif warn:
         print(f"可以启动，但有 {warn} 项建议处理。")
     else:
-        print("全部正常，双击 start.bat 即可。")
+        launch = "start.bat" if os.name == "nt" else "./start.sh"
+        print(f"全部正常，跑 {launch} 即可。")
 
 
 if __name__ == "__main__":
