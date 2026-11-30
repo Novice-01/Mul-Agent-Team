@@ -1,0 +1,53 @@
+{
+  "token": "换成一串 32 位随机字符",
+  "port": 8090,
+  "workdir": "C:/work",
+  "codex_cmd": [
+    "codex",
+    "exec",
+    "{prompt}"
+  ],
+  "codex_resume": true,
+  "timeout": 900,
+  "auto_agents": [
+    "codex",
+    "workbuddy",
+    "antigravity"
+  ],
+  "session_mode": {
+    "codex": "duplex",
+    "workbuddy": "cooperative",
+    "antigravity": "cdp"
+  },
+  "require_approval": true,
+  "scheduler": {
+    "enabled": true,
+    "tick": 10,
+    "nudge_after": 180,
+    "reassign_after": 900,
+    "offline_after": 300,
+    "fallback": "codex"
+  },
+  "drivers": {
+    "antigravity": {
+      "cdp_url": "http://127.0.0.1:9222",
+      "match": "antigravity",
+      "input": "textarea",
+      "send": "button[aria-label*='Send']",
+      "reply": "[data-testid='chat-log']",
+      "settle": 1.5,
+      "poll": 0.4,
+      "timeout": 180
+    },
+    "workbuddy": {
+      "cdp_url": "http://127.0.0.1:9223",
+      "match": "workbuddy",
+      "input": "<跑 probe.py 得到>",
+      "send": "<跑 probe.py 得到>",
+      "reply": "body",
+      "settle": 1.5,
+      "poll": 0.4,
+      "timeout": 300
+    }
+  }
+}

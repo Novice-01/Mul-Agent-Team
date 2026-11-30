@@ -1,0 +1,15 @@
+{
+  "corp_id": "ww0000000000000000",
+  "agent_id": "1000002",
+  "token": "在企业微信后台自己填的 Token",
+  "encoding_aes_key": "43位 EncodingAESKey",
+  "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=群机器人的KEY",
+  "allow_users": ["你自己的UserID"],
+  "default_agent": "codex",
+  "workdir": "C:\\work",
+  "inbox_dir": "C:\\work\\team\\inbox",
+  "outbox_dir": "C:\\work\\team\\outbox",
+  "port": 8080,
+  "codex_cmd": ["codex", "exec", "{prompt}"],
+  "timeout": 900
+}

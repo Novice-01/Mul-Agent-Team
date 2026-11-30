@@ -1,0 +1,319 @@
+# Agent Room
+
+服务端 + 客户端：**手机发一句话，三个 agent 在各自会话里干活，回信进同一个房间，全部落库。**
+
+- **服务端**：装 Codex / WorkBuddy / Antigravity 的那台电脑
+- **客户端**：手机浏览器（加到主屏就是个 App），不需要装任何东西
+
+## 会话怎么接进来
+
+三家 agent 的能力不同，所以有两种接入方式，但对手机来说没有区别。
+
+| Agent | 方式 | 会话在哪 | 延迟 |
+|---|---|---|---|
+| **Codex** | **双工**：服务端拉起 `codex exec`，写 prompt、读 stdout，`--continue` 续同一 thread | 服务端持有 | 秒级 |
+| **WorkBuddy** | **协作**（默认）：挂 MCP 自己取；也可切成 **CDP 直控** | 你开的那个会话 | 1 分钟 / 秒级 |
+| **Antigravity** | **协作**：同上 | 你开的那个会话 | 你触发时 |
+
+一句话概括：**Codex 是服务端替你开会话，另外两个是你开好会话、让它自己来取。**
+
+> 说明：Codex 的 TUI 会话无法被外部进程接管（stdin 被终端占着）。所以"同一会话"是靠 `--continue` 续上同一个 thread 实现的——上下文连续，但不在你手动开的那个窗口里。
+
+## 一、安装服务端（Windows）
+
+装在有三个 agent 的那台电脑上。
+
+**前置**：Python 3.10 以上。没有就去 https://www.python.org/downloads/ 装，安装时**必须勾选** `Add python.exe to PATH`。
+
+**然后只有一步**：双击 `install.bat`。它会自动做四件事：
+
+1. 检查 Python 版本（低于 3.10 直接报错退出）
+2. 建虚拟环境 `.venv`（不污染系统 Python）
+3. 装依赖 `fastapi / uvicorn / mcp / websockets`
+4. 生成 `config.json`：**随机 32 位口令**、探测空闲端口、建好 `work/` 工作目录
+
+跑完屏幕上会打印你的访问地址，类似：
+
+```
+  端口     : 8090
+  工作目录 : C:/tools/chatroom/work
+  访问口令 : xQ7m...（32 位）
+
+  电脑上打开 : http://127.0.0.1:8090/?token=xQ7m...
+```
+
+**自检**（装完或出问题时跑）：
+
+```bat
+.venv\Scripts\python.exe doctor.py
+```
+
+会逐项检查 Python、依赖、口令强度、端口占用、工作目录、Codex 命令、调试端口，缺什么直接告诉你。全部通过再启动。
+
+**启动**：双击 `start.bat`。端口从 `config.json` 读，不用改脚本。
+
+**开机自启**：`Win+R` → `shell:startup` → 把 `start.bat` 的快捷方式拖进去。
+
+> `config.json` 里 `session_mode` 决定每个 agent 用哪种通道，默认 Codex 双工、Antigravity 走 CDP、WorkBuddy 走队列。Antigravity 如果没开调试端口，任务会自动退回队列，不会失败。
+
+## 二、把三个会话接进来
+
+### Codex（不用手动接）
+
+服务端会自己调 `codex exec`。只要 `codex_cmd` 对：
+
+```json
+"codex_cmd": ["codex", "exec", "{prompt}"]
+```
+
+如果 `codex` 不在 PATH，写绝对路径，比如
+`["C:\\Users\\你\\AppData\\Roaming\\npm\\codex.cmd", "exec", "{prompt}"]`。
+
+### WorkBuddy（MCP）
+
+在 `~/.workbuddy-ai/mcp.json` 里加：
+
+```json
+{
+  "mcpServers": {
+    "agent-room": {
+      "command": "python",
+      "args": ["C:\\tools\\chatroom\\mcp_server.py", "--agent", "workbuddy"]
+    }
+  }
+}
+```
+
+重启 WorkBuddy，在会话里确认工具已加载（应该有 `room_pull` 等 5 个）。
+
+### Antigravity（MCP）
+
+在 IDE 的 MCP 设置里加同样的 server，只把 `--agent` 改成 `antigravity`：
+
+```
+command: python
+args:    C:\tools\chatroom\mcp_server.py --agent antigravity
+```
+
+## 三、每个会话开场粘一段
+
+在三个会话里各粘一次，之后它就知道自己的身份和节奏：
+
+```
+你是 Agent Room 的常驻成员，身份 antigravity（WorkBuddy 会话改成 workbuddy）。
+房间工具：room_pull / room_say / room_status / room_done / room_who。
+
+工作规则：
+1. 每次开始前先调 room_pull()，它返回待办任务、未读消息、其他成员在做什么。
+2. 有待办任务时，先 room_status("正在做什么")，再动手。
+3. 中间结论和提问用 room_say()，不要憋到最后。
+4. 干完调 room_done(任务号, 结果摘要)。
+5. 没有待办就什么都不做，不要空转。
+6. 只在当前会话里工作，不要新开会话。
+```
+
+WorkBuddy 那边如果不想手动，就用**每分钟**的自动化反复执行这段（它的上下文会从 `room_pull` 重建，不依赖记忆）。
+
+## 四、手机
+
+```bat
+tailscale funnel --bg 8090
+```
+
+拿到 `https://你的机器.xxx.ts.net`，手机打开 `.../?token=你的token`，**添加到主屏幕**——有 manifest，会以独立 App 的样子启动，没有地址栏。
+
+## 目录
+
+```
+chatroom/
+  install.bat        一键安装（建 .venv、装依赖、生成配置）
+  start.bat          启动（端口从 config.json 读）
+  init_config.py     生成 config.json：随机口令 + 探测端口
+  doctor.py          环境自检
+  server.py          服务端：页面 + WebSocket + 分发
+  sessions.py        会话适配器：DuplexSession / CooperativeSession
+  mcp_server.py      MCP 工具，给 WorkBuddy / Antigravity 挂
+  agent_client.py    命令行备用（没 MCP 时用它）
+  db.py              SQLite
+  client/
+    index.html       手机端
+    manifest.json    PWA
+    icon.svg
+  selftest.py        HTTP 端到端自测
+  mcp_selftest.py    MCP 通道自测
+```
+
+## 服务端就是自动化层
+
+它替你做四件事，但**不能替一个没有入口的会话"醒过来"**。这两者必须分开：
+
+| 能自动做 | 做不到 |
+|---|---|
+| 派活、重试、判离线 | 叫醒 Antigravity（没有入站接口） |
+| 超时催办（写进房间） | 强制 WorkBuddy 立刻执行（只能等它轮询） |
+| 超时改派给别的 agent | 接管你手动打开的 Codex 终端窗口 |
+| 汇总状态、记录事件 | 在 IDE 里替你点按钮 |
+
+调度器配置：
+
+```json
+"scheduler": {
+  "enabled": true,
+  "tick": 10,             // 每 10 秒扫一次
+  "nudge_after": 180,     // 3 分钟没人领 → 房间里催一句
+  "reassign_after": 900,  // 15 分钟还没人领 → 改派
+  "offline_after": 300,   // 5 分钟没心跳 → 标离线
+  "fallback": "codex"     // 改派给谁
+}
+```
+
+**改派才是解决"Antigravity 不会自己醒"的正解**：不是想办法叫醒它，而是不让任务卡在它身上。它不来，15 分钟后 Codex 接手，你在手机上照样拿到结果。
+
+## 操控 IDE 类应用（CDP 驱动）
+
+三条路，按稳定性排：
+
+| 方式 | 原理 | 稳定性 | 前提 |
+|---|---|---|---|
+| **CDP 注入**（已实现） | 开调试端口，直接读写 IDE 的 DOM | 中，选择器改版要跟着改 | 启动参数 |
+| GUI 自动化 | 截图 + 点坐标 + 打字 | 低，窗口被遮挡/改分辨率就废 | 窗口必须在前台 |
+| 写扩展 | 扩展监听本地端口再注入 | 高 | IDE 允许装第三方扩展 |
+
+### 开启调试端口
+
+```bat
+antigravity.exe --remote-debugging-port=9222
+```
+
+验证：
+
+```bat
+curl http://127.0.0.1:9222/json
+```
+
+能看到页面列表就说明通了。
+
+### 配置
+
+```json
+"session_mode": { "antigravity": "cdp" },
+"drivers": {
+  "antigravity": {
+    "cdp_url": "http://127.0.0.1:9222",
+    "match": "antigravity",
+    "input": "textarea",
+    "send": "button[aria-label*='Send']",
+    "reply": "[data-testid='chat-log']",
+    "settle": 1.5,
+    "timeout": 180
+  }
+}
+```
+
+- `input` / `send` / `reply` 是 CSS 选择器，**必须按你的版本改**
+- 找法：IDE 里按 F12 打开 DevTools → 点输入框 → 右键 Copy selector
+- `settle` 是"回复文字停止变化多久算说完"，流式输出时调大一点
+
+### 连不上会怎样
+
+服务端会写一条系统消息说明原因，任务**退回队列**，等 Antigravity 自己 `room_pull` 来取。不会卡死，也不会静默失败。
+
+### WorkBuddy 也走这条路
+
+它同样是 Electron，同一个驱动就能用。三步：
+
+**1. 带调试端口重启 WorkBuddy**
+
+```bat
+"C://TSL//Applications//WorkBuddyAI//WorkBuddyAI.exe" --remote-debugging-port=9223
+```
+
+（路径按你的实际安装位置改。）
+
+**2. 跑探测器，让它自己找选择器**
+
+```bat
+python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy
+python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
+```
+
+第一条给你看页面上有哪些输入框、按钮、消息区；第二条直接输出能粘贴的配置草案。
+
+**3. 填进 config.json，把模式改掉**
+
+```json
+"session_mode": { "workbuddy": "cdp" },
+"drivers": {
+  "workbuddy": {
+    "cdp_url": "http://127.0.0.1:9223",
+    "input": "#chat-input",
+    "send": "button[aria-label='发送']",
+    "reply": "body",
+    "settle": 2.0
+  }
+}
+```
+
+`reply` 先留 `body`（整页差分），跑一次看看读出来干不干净，脏的话再用 F12 换成具体消息容器。
+
+> 默认仍是 `cooperative`，因为选择器得按你的版本实测。填好并验证通过后再改成 `cdp`；万一端口没开，服务端会自动退回队列，不会卡死。
+
+### 风险
+
+1. **调试端口等于完全控制那个应用**。只绑 `127.0.0.1`，别开在 `0.0.0.0`。
+2. **选择器会随版本失效**。升级后如果报"找不到输入框"，跑一次 `probe.py` 重新填。
+3. **不是所有 Electron 构建都允许 `--remote-debugging-port`**。如果参数被忽略（`curl` 连不上），退回 GUI 自动化（慢且脆）。
+
+## 客户端：QQ 群聊形态
+
+手机端就是按 QQ 群聊做的，因为它的结构天然对得上：**你是群主，三个 agent 是群成员**。
+
+| QQ 的部件 | 这里的对应 |
+|---|---|
+| 群名 + 人数 + 在线数 | Agent Room · 4 人 · 3 在线 |
+| 群公告 | 谁正在工作（实时刷新） |
+| 头像 + 昵称 + 气泡 | 每个 agent 一个颜色，气泡带小尾巴 |
+| 自己的蓝色气泡（右对齐） | 你说的话 |
+| 居中灰色时间 | 超过 5 分钟自动插入一条 |
+| 居中系统提示 | 拦截、催办、改派 |
+| @ 提及 | 弹成员列表，选完自动转成 `/c` `/w` `/a` |
+| 群成员面板 | 右上角 ☰，看每个人在干什么 |
+| "以下是新消息"分隔线 | 你翻历史时来了新消息 |
+| 右下角"有新消息"浮标 | 点一下回到底部 |
+
+输入逻辑跟 QQ 一样：**Enter 发送，Shift+Enter 换行**。底部还有 `/c` `/w` `/a` 快捷键。
+
+### @ 就是定向派活
+
+输入 `@Codex 跑一遍测试`，客户端会转成 `/c 跑一遍测试`，只发给 Codex。不 @ 就是群里所有人。
+
+## 指令
+
+| 你发 | 结果 |
+|---|---|
+| `帮我合并 data 下两个 csv` | 三个 agent 都收到 |
+| `/c ...` `/w ...` `/a ...` | 只发其中一个 |
+| `yes` | 批准被拦截的危险指令 |
+
+## 数据
+
+`chatroom.db`：`messages` / `tasks` / `events` / `agent_state`。重启不丢。
+
+## 已知限制
+
+1. **Antigravity 不会自己醒**。它没有后台进程，只有你在会话里说话（或调 `room_pull`）时才动。调度器能做的只是催办和改派。
+2. **WorkBuddy 有 1 分钟级延迟**，取决于自动化周期。
+3. **不发系统推送**。锁屏收不到"完成"提醒。要的话在 `run_duplex` 结束时加一行企业微信 webhook，`wecom-bridge/` 里有现成的。
+4. **公网暴露 = 公网可执行**。token 必须够长，别用弱口令。
+5. **改派会丢上下文**。任务从 Antigravity 改派给 Codex 时，Codex 拿到的只有任务描述，看不到 Antigravity 那边的中间过程。所以关键任务别指望改派。
+
+## 自测
+
+```bat
+python selftest.py            :: HTTP：分发、拉取、回信、危险拦截
+python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
+python scheduler_selftest.py  :: 调度器：催办与超时改派
+python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
+python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
+python drivers/probe.py --cdp-url http://127.0.0.1:9223 --json   :: 探测选择器
+```

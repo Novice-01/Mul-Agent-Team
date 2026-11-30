@@ -1,0 +1,132 @@
+"""给 WorkBuddy / Antigravity 用的命令行客户端。
+
+它们没有入站接口，只能自己来取。用法：
+
+    python agent_client.py --agent workbuddy pull
+    python agent_client.py --agent workbuddy status "正在跑测试"
+    python agent_client.py --agent workbuddy say "结论是……"
+    python agent_client.py --agent workbuddy done --task 20261130-101010-ab12 "结果"
+
+pull 的输出是给人/模型直接读的纯文本：待办任务 + 未读消息 + 其他 agent 在干什么。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CFG_PATH = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json")
+
+
+def load_cfg() -> dict:
+    cfg = {"base_url": "http://127.0.0.1:8090", "token": ""}
+    if os.path.exists(CFG_PATH):
+        with open(CFG_PATH, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    cfg["base_url"] = os.environ.get("ROOM_URL") or cfg.get("base_url") or f"http://127.0.0.1:{cfg.get('port', 8090)}"
+    cfg["token"] = os.environ.get("ROOM_TOKEN") or cfg.get("token") or ""
+    return cfg
+
+
+def call(cfg: dict, path: str, payload: dict | None = None) -> dict:
+    url = cfg["base_url"].rstrip("/") + path
+    data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST" if data is not None else "GET",
+        headers={"Content-Type": "application/json", "x-token": cfg["token"]},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        print(f"[HTTP {exc.code}] {body}", file=sys.stderr)
+        raise SystemExit(1)
+    except urllib.error.URLError as exc:
+        print(f"[连不上] {cfg['base_url']} —— {exc.reason}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def pull(cfg: dict, agent: str) -> dict:
+    return call(cfg, f"/api/agents/{agent}/pull", {})
+
+
+def format_pull(d: dict) -> str:
+    lines = []
+    tasks = d.get("tasks") or []
+    lines.append(f"== 待办任务（{len(tasks)}）==")
+    if tasks:
+        for t in tasks:
+            lines.append(f"[{t['id']}] {t['prompt']}")
+    else:
+        lines.append("(无)")
+
+    msgs = d.get("messages") or []
+    lines.append(f"\n== 新消息（{len(msgs)}）==")
+    if msgs:
+        for m in msgs:
+            who = "我" if m["sender"] == "me" else m["sender"]
+            lines.append(f"[{who}] {m['content'][:500]}")
+    else:
+        lines.append("(无)")
+
+    lines.append("\n== 其他成员 ==")
+    for p in d.get("peers") or []:
+        act = p.get("activity") or ""
+        lines.append(f"{p['name']}: {p['status']} {act}".rstrip())
+
+    evs = d.get("events") or []
+    if evs:
+        lines.append("\n== 最近事件 ==")
+        for e in evs[-8:]:
+            who = e.get("agent_id") or "系统"
+            lines.append(f"{who} · {e['type']} · {(e.get('task_id') or '')[:18]}")
+    return "\n".join(lines)
+
+
+def cmd_pull(cfg: dict, agent: str, as_json: bool) -> None:
+    d = pull(cfg, agent)
+    print(json.dumps(d, ensure_ascii=False, indent=2) if as_json else format_pull(d))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Agent Room 客户端")
+    ap.add_argument("--agent", required=True, help="codex / workbuddy / antigravity")
+    ap.add_argument("--task", default=None, help="关联的任务 id")
+    ap.add_argument("--json", action="store_true", help="输出原始 JSON")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("pull", help="取未读消息和待办任务")
+    p_say = sub.add_parser("say", help="在房间里说一句")
+    p_say.add_argument("text")
+    p_status = sub.add_parser("status", help="更新当前在做什么")
+    p_status.add_argument("text")
+    p_done = sub.add_parser("done", help="报告任务完成")
+    p_done.add_argument("result")
+
+    args = ap.parse_args()
+    cfg = load_cfg()
+
+    if args.cmd == "pull":
+        cmd_pull(cfg, args.agent, args.json)
+    elif args.cmd == "say":
+        print(json.dumps(call(cfg, f"/api/agents/{args.agent}/say",
+                              {"content": args.text, "task_id": args.task}), ensure_ascii=False))
+    elif args.cmd == "status":
+        print(json.dumps(call(cfg, f"/api/agents/{args.agent}/status",
+                              {"status": "working", "activity": args.text, "task_id": args.task}),
+                         ensure_ascii=False))
+    elif args.cmd == "done":
+        print(json.dumps(call(cfg, f"/api/agents/{args.agent}/done",
+                              {"result": args.result, "task_id": args.task}), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

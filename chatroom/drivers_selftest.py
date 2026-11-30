@@ -1,0 +1,120 @@
+"""验证 CDP 驱动：把文字打进页面、点发送、读回新增回复。
+
+用 Chrome 跑一个"假 IDE 面板"，不需要装 Antigravity。
+
+运行：python drivers_selftest.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from drivers.cdp import CDPDriver  # noqa: E402
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DRIVERS = os.path.join(BASE_DIR, "drivers")
+HTTP_PORT = 18092
+CDP_PORT = 9223
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+
+def serve() -> ThreadingHTTPServer:
+    handler = partial(SimpleHTTPRequestHandler, directory=DRIVERS)
+    httpd = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def launch_chrome(user_dir: str) -> subprocess.Popen:
+    return subprocess.Popen([
+        CHROME,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        f"--remote-debugging-port={CDP_PORT}",
+        f"--user-data-dir={user_dir}",
+        f"http://127.0.0.1:{HTTP_PORT}/mock_ide.html",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wait_cdp(seconds: int = 20) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json", timeout=1) as r:
+                if json.loads(r.read().decode()):
+                    return
+        except Exception:
+            time.sleep(0.3)
+    raise SystemExit("CDP 端口没起来")
+
+
+async def run() -> None:
+    cfg = {
+        "cdp_url": f"http://127.0.0.1:{CDP_PORT}",
+        "input": "#prompt",
+        "send": "#send",
+        "reply": "#log",
+        "settle": 0.8,
+        "poll": 0.2,
+        "timeout": 20,
+    }
+    driver = CDPDriver(cfg)
+    await driver.connect()
+    print("[1/5] 已连上页面")
+
+    chunks = []
+    r1 = await driver.ask("你好，介绍一下自己", on_chunk=lambda d: chunks.append(d))
+    assert "Echo: 你好，介绍一下自己" in r1, r1
+    assert "done" in r1, r1
+    print("[2/5] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
+
+    r2 = await driver.ask("第二轮")
+    assert "Echo: 第二轮" in r2, r2
+    assert "你好" not in r2, f"第二轮不该重复上一轮内容：{r2}"
+    print("[3/5] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
+
+    print(f"[4/4] 流式回调收到 {len(chunks)} 段")
+
+    # 没配 reply 时退化成整页差分，也要能用
+    cfg2 = {k: v for k, v in cfg.items() if k != "reply"}
+    d2 = CDPDriver(cfg2)
+    await d2.connect()
+    r3 = await d2.ask("无回复区也能读")
+    assert "Echo: 无回复区也能读" in r3, r3
+    print("[5/5] 无 reply 配置时，整页差分同样可用")
+    await d2.close()
+
+    await driver.close()
+    print("\n驱动验证通过。")
+
+
+def main() -> None:
+    if not os.path.exists(CHROME):
+        raise SystemExit(f"没找到 Chrome：{CHROME}")
+    httpd = serve()
+    user_dir = tempfile.mkdtemp()
+    chrome = launch_chrome(user_dir)
+    try:
+        wait_cdp()
+        asyncio.run(run())
+    finally:
+        chrome.terminate()
+        httpd.shutdown()
+
+
+if __name__ == "__main__":
+    main()

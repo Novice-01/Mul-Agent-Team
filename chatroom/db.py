@@ -1,0 +1,216 @@
+"""SQLite 存储层：消息、任务、agent 状态、事件流。
+
+三张核心表对应三个需求：
+  messages  —— 我说的话、agent 的回信，全部落库
+  tasks     —— 每条指令的执行状态（排队/运行/完成/失败）
+  events    —— agent 之间的"互相知道"：谁在什么时候干了什么
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+
+DB_PATH = os.environ.get("CHATROOM_DB") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "chatroom.db"
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS messages (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      REAL NOT NULL,
+    sender  TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    content TEXT NOT NULL,
+    task_id TEXT,
+    meta    TEXT
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id       TEXT PRIMARY KEY,
+    ts       REAL NOT NULL,
+    prompt   TEXT NOT NULL,
+    status   TEXT NOT NULL,
+    assignee TEXT,
+    result   TEXT,
+    error    TEXT,
+    updated  REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       REAL NOT NULL,
+    agent_id TEXT,
+    task_id  TEXT,
+    type     TEXT NOT NULL,
+    payload  TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_state (
+    id        TEXT PRIMARY KEY,
+    name      TEXT NOT NULL,
+    kind      TEXT NOT NULL,
+    status    TEXT NOT NULL DEFAULT 'idle',
+    activity  TEXT DEFAULT '',
+    last_seen REAL,
+    cursor    INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_msg_id ON messages(id);
+CREATE INDEX IF NOT EXISTS idx_ev_id ON events(id);
+"""
+
+AGENTS = [
+    ("codex", "Codex", "push"),
+    ("workbuddy", "WorkBuddy", "pull"),
+    ("antigravity", "Antigravity", "pull"),
+]
+
+
+def conn() -> sqlite3.Connection:
+    c = sqlite3.connect(DB_PATH, timeout=15)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA synchronous=NORMAL")
+    return c
+
+
+def init() -> None:
+    with conn() as c:
+        c.executescript(SCHEMA)
+        for aid, name, kind in AGENTS:
+            c.execute(
+                "INSERT OR IGNORE INTO agent_state(id,name,kind,status,activity,last_seen,cursor)"
+                " VALUES(?,?,?,'idle','',?,0)",
+                (aid, name, kind, time.time()),
+            )
+
+
+def add_message(sender: str, kind: str, content: str, task_id: str | None = None, meta: dict | None = None) -> dict:
+    now = time.time()
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO messages(ts,sender,kind,content,task_id,meta) VALUES(?,?,?,?,?,?)",
+            (now, sender, kind, content, task_id, json.dumps(meta or {}, ensure_ascii=False)),
+        )
+        mid = cur.lastrowid
+    return {"id": mid, "ts": now, "sender": sender, "kind": kind, "content": content, "task_id": task_id}
+
+
+def messages_since(since_id: int, limit: int = 100) -> list:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?", (since_id, limit)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def recent_messages(limit: int = 60) -> list:
+    with conn() as c:
+        rows = c.execute("SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+
+def create_task(prompt: str, assignee: str | None) -> dict:
+    tid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
+    now = time.time()
+    with conn() as c:
+        c.execute(
+            "INSERT INTO tasks(id,ts,prompt,status,assignee,updated) VALUES(?,?,?,?,?,?)",
+            (tid, now, prompt, "queued", assignee, now),
+        )
+    add_event(None, tid, "task_created", {"prompt": prompt, "assignee": assignee})
+    return {"id": tid, "ts": now, "prompt": prompt, "status": "queued", "assignee": assignee}
+
+
+def set_task(tid: str, status: str, result: str | None = None, error: str | None = None, assignee: str | None = None) -> None:
+    with conn() as c:
+        if assignee is not None:
+            c.execute("UPDATE tasks SET status=?,result=COALESCE(?,result),error=COALESCE(?,error),assignee=?,updated=? WHERE id=?",
+                      (status, result, error, assignee, time.time(), tid))
+        else:
+            c.execute("UPDATE tasks SET status=?,result=COALESCE(?,result),error=COALESCE(?,error),updated=? WHERE id=?",
+                      (status, result, error, time.time(), tid))
+
+
+def get_task(tid: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    return dict(r) if r else None
+
+
+def queued_tasks_for(agent: str, limit: int = 5) -> list:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM tasks WHERE assignee=? AND status IN ('queued','running') ORDER BY ts ASC LIMIT ?",
+            (agent, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def queued_tasks(limit: int = 50) -> list:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM tasks WHERE status IN ('queued','running') ORDER BY ts ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def has_event(task_id: str, etype: str) -> bool:
+    with conn() as c:
+        r = c.execute(
+            "SELECT 1 FROM events WHERE task_id=? AND type=? LIMIT 1", (task_id, etype)
+        ).fetchone()
+    return r is not None
+
+
+def add_event(agent_id: str | None, task_id: str | None, etype: str, payload: dict | None = None) -> dict:
+    now = time.time()
+    with conn() as c:
+        cur = c.execute(
+            "INSERT INTO events(ts,agent_id,task_id,type,payload) VALUES(?,?,?,?,?)",
+            (now, agent_id, task_id, etype, json.dumps(payload or {}, ensure_ascii=False)),
+        )
+        eid = cur.lastrowid
+    return {"id": eid, "ts": now, "agent_id": agent_id, "task_id": task_id, "type": etype, "payload": payload or {}}
+
+
+def recent_events(limit: int = 30) -> list:
+    with conn() as c:
+        rows = c.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in reversed(rows):
+        d = dict(r)
+        try:
+            d["payload"] = json.loads(d.get("payload") or "{}")
+        except Exception:
+            d["payload"] = {}
+        out.append(d)
+    return out
+
+
+def set_agent(agent_id: str, status: str | None = None, activity: str | None = None) -> None:
+    with conn() as c:
+        c.execute(
+            "UPDATE agent_state SET status=COALESCE(?,status), activity=COALESCE(?,activity), last_seen=? WHERE id=?",
+            (status, activity, time.time(), agent_id),
+        )
+
+
+def bump_cursor(agent_id: str, msg_id: int) -> None:
+    with conn() as c:
+        c.execute("UPDATE agent_state SET cursor=MAX(cursor,?), last_seen=? WHERE id=?",
+                  (msg_id, time.time(), agent_id))
+
+
+def agents() -> list:
+    with conn() as c:
+        rows = c.execute("SELECT * FROM agent_state ORDER BY rowid").fetchall()
+    return [dict(r) for r in rows]
+
+
+def stats() -> dict:
+    with conn() as c:
+        m = c.execute("SELECT COUNT(*) n FROM messages").fetchone()["n"]
+        t = c.execute("SELECT COUNT(*) n FROM tasks").fetchone()["n"]
+        e = c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
+    return {"messages": m, "tasks": t, "events": e}

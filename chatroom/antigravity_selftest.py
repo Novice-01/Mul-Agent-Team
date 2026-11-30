@@ -1,0 +1,128 @@
+"""端到端验证：手机发一条 → 服务端操控"IDE 面板"→ 回复进房间。
+
+用 Chrome 跑一个假面板代替 Antigravity，验证整条链路：
+  /api/send → CDPSession → 注入 DOM → 读回复 → 落库 → 推送
+
+运行：python antigravity_selftest.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DRIVERS = os.path.join(BASE_DIR, "drivers")
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+HTTP_PORT = 18094
+CDP_PORT = 9225
+PORT = 8095
+BASE = f"http://127.0.0.1:{PORT}"
+TOKEN = "ag-test"
+
+
+def post(path: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        BASE + path,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-token": TOKEN},
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def messages() -> list:
+    req = urllib.request.Request(BASE + "/api/state", headers={"x-token": TOKEN})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8"))["messages"]
+
+
+def main() -> None:
+    if not os.path.exists(CHROME):
+        raise SystemExit(f"没找到 Chrome：{CHROME}")
+
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", HTTP_PORT), partial(SimpleHTTPRequestHandler, directory=DRIVERS))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    user_dir = tempfile.mkdtemp()
+    chrome = subprocess.Popen([
+        CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+        f"--remote-debugging-port={CDP_PORT}", f"--user-data-dir={user_dir}",
+        f"http://127.0.0.1:{HTTP_PORT}/mock_ide.html",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    tmp = tempfile.mkdtemp()
+    cfg_path = os.path.join(tmp, "config.json")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "token": TOKEN, "port": PORT, "workdir": tmp,
+            "codex_cmd": ["codex-not-installed", "exec", "{prompt}"],
+            "auto_agents": ["codex", "workbuddy", "antigravity"],
+            "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
+            "require_approval": False,
+            "scheduler": {"enabled": False},
+            "drivers": {"antigravity": {
+                "cdp_url": f"http://127.0.0.1:{CDP_PORT}",
+                "input": "#prompt", "send": "#send", "reply": "#log",
+                "settle": 0.8, "poll": 0.2, "timeout": 25,
+            }},
+        }, f, ensure_ascii=False)
+
+    env = dict(os.environ)
+    env["CHATROOM_CONFIG"] = cfg_path
+    env["CHATROOM_DB"] = os.path.join(tmp, "room.db")
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1",
+         "--port", str(PORT), "--log-level", "warning"],
+        cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(BASE + "/api/health", timeout=1)
+                break
+            except Exception:
+                time.sleep(0.3)
+        print("[1/4] 服务端与模拟面板就绪")
+
+        post("/api/send", {"content": "/a 你好，报一下当前进度"})
+        print("[2/4] 已发送给 Antigravity（走 CDP 操控）")
+
+        deadline = time.time() + 30
+        hit = None
+        while time.time() < deadline:
+            hit = next((m for m in messages()
+                        if m["sender"] == "antigravity" and "Echo" in (m["content"] or "")), None)
+            if hit:
+                break
+            time.sleep(0.4)
+        assert hit, "没有收到 IDE 面板的回复"
+        print("[3/4] 回复已进房间：", hit["content"][:40])
+
+        state = json.loads(urllib.request.urlopen(
+            urllib.request.Request(BASE + "/api/state", headers={"x-token": TOKEN}), timeout=10).read())
+        assert state["sessions"]["antigravity"] == "duplex", state["sessions"]
+        print("[4/4] 会话模式 =", state["sessions"]["antigravity"], "（服务端直控）")
+        print("\n整条链路验证通过。")
+    finally:
+        server.terminate()
+        chrome.terminate()
+        httpd.shutdown()
+        for p in (server, chrome):
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+if __name__ == "__main__":
+    main()

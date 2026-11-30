@@ -1,0 +1,388 @@
+"""聊天室服务端。
+
+职责：
+  1. 给手机客户端提供页面和 WebSocket（client/ 目录）
+  2. 接收指令 → 落库 → 分发给三个 agent
+  3. Codex 走双工（服务端拉起进程、写 prompt、读 stdout）
+     WorkBuddy / Antigravity 走协作（它们通过 MCP 工具自己来取）
+  4. 所有消息 / 任务 / 事件进 SQLite
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+
+import db
+import sessions
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CLIENT = os.path.join(BASE, "client")
+CFG_PATH = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json")
+
+DEFAULT_CFG = {
+    "token": "",
+    "port": 8090,
+    "workdir": os.path.expanduser("~"),
+    "codex_cmd": ["codex", "exec", "{prompt}"],
+    "codex_resume": True,
+    "timeout": 900,
+    "auto_agents": ["codex", "workbuddy", "antigravity"],
+    "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
+    "drivers": {},
+    "require_approval": True,
+    "scheduler": {
+        "enabled": True,
+        "tick": 10,
+        "nudge_after": 180,
+        "reassign_after": 900,
+        "offline_after": 300,
+        "fallback": "codex",
+    },
+}
+
+CFG = dict(DEFAULT_CFG)
+if os.path.exists(CFG_PATH):
+    with open(CFG_PATH, encoding="utf-8") as f:
+        CFG.update(json.load(f))
+
+TOKEN = CFG.get("token") or ""
+DANGER = re.compile(
+    r"(rm\s+-rf|del\s+/[sq]|format\s+[a-z]:|git\s+push\s+--force|git\s+reset\s+--hard"
+    r"|shutdown|reg\s+delete|Remove-Item.*-Recurse|rd\s+/s)",
+    re.IGNORECASE,
+)
+
+app = FastAPI(title="Agent Room")
+HUB: set[WebSocket] = set()
+db.init()
+SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
+WARNED: dict[str, float] = {}
+
+
+async def broadcast(payload: dict) -> None:
+    dead = []
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    for ws in list(HUB):
+        try:
+            await ws.send_text(text)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        HUB.discard(ws)
+
+
+def auth(request: Request) -> None:
+    if not TOKEN:
+        return
+    supplied = request.query_params.get("token") or request.headers.get("x-token") or ""
+    if supplied != TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+
+
+# ---------------------------------------------------------------- 客户端
+@app.get("/", response_class=HTMLResponse)
+async def index() -> str:
+    with open(os.path.join(CLIENT, "index.html"), encoding="utf-8") as f:
+        return f.read()
+
+
+@app.get("/manifest.json")
+async def manifest():
+    return FileResponse(os.path.join(CLIENT, "manifest.json"), media_type="application/manifest+json")
+
+
+@app.get("/icon.svg")
+async def icon():
+    return FileResponse(os.path.join(CLIENT, "icon.svg"), media_type="image/svg+xml")
+
+
+@app.get("/api/state")
+async def state(request: Request):
+    auth(request)
+    return {
+        "messages": db.recent_messages(60),
+        "agents": db.agents(),
+        "events": db.recent_events(20),
+        "stats": db.stats(),
+        "sessions": {k: v.kind for k, v in SESSIONS.items()},
+    }
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket, token: str = ""):
+    if TOKEN and token != TOKEN:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    HUB.add(ws)
+    try:
+        await ws.send_text(json.dumps({
+            "type": "bootstrap",
+            "messages": db.recent_messages(60),
+            "agents": db.agents(),
+        }, ensure_ascii=False, default=str))
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        HUB.discard(ws)
+
+
+# ---------------------------------------------------------------- 执行
+def _context_for(agent_id: str) -> str:
+    peers = [a for a in db.agents() if a["id"] != agent_id]
+    others = " | ".join(f"{a['name']}: {a['status']} {a['activity']}".strip() for a in peers)
+    recent = [e for e in db.recent_events(6) if e["type"] != "message"]
+    ctx = "；".join(f"{e['agent_id'] or 'me'} {e['type']}" for e in recent)
+    return f"[房间上下文] 其他成员：{others}。最近动作：{ctx or '无'}。\n"
+
+
+async def run_duplex(task: dict, agent_id: str) -> None:
+    tid = task["id"]
+    sess = SESSIONS[agent_id]
+    db.set_task(tid, "running", assignee=agent_id)
+    db.set_agent(agent_id, "working", f"执行 {tid}")
+    db.add_event(agent_id, tid, "task_started", {"prompt": task["prompt"]})
+    await broadcast({"type": "agents", "data": db.agents()})
+
+    stream_msg = db.add_message(agent_id, "agent", "", task_id=tid, meta={"stream": True})
+    await broadcast({"type": "message", "data": stream_msg})
+
+    # CDP 直控的是 IDE 自己的会话，它有自己的上下文，不需要我们再塞一份
+    if isinstance(sess, sessions.CDPSession):
+        prompt = task["prompt"]
+    else:
+        prompt = _context_for(agent_id) + f"[我的任务] {task['prompt']}"
+
+    async def on_chunk(line: str) -> None:
+        await broadcast({"type": "chunk", "id": stream_msg["id"], "text": line})
+
+    text, ok = await sess.run(prompt, on_chunk)
+    text = text or "(无输出)"
+
+    with db.conn() as c:
+        c.execute("UPDATE messages SET content=? WHERE id=?", (text, stream_msg["id"]))
+    db.set_task(tid, "done" if ok else "failed", result=text if ok else None,
+                error=None if ok else text)
+    db.set_agent(agent_id, "idle", "")
+    db.add_event(agent_id, tid, "task_done" if ok else "task_failed", {"chars": len(text)})
+    await broadcast({"type": "final", "id": stream_msg["id"], "text": text,
+                     "task": tid, "status": "done" if ok else "failed"})
+    await broadcast({"type": "agents", "data": db.agents()})
+
+
+async def dispatch(task: dict, agent_id: str) -> None:
+    sess = SESSIONS.get(agent_id)
+    if isinstance(sess, sessions.CDPSession):
+        try:
+            await sess.ensure()
+        except sessions.DriverUnavailable as exc:
+            # 同一个 agent 十分钟内只提示一次，避免每条消息都刷屏
+            now = time.time()
+            if now - WARNED.get(agent_id, 0) > 600:
+                WARNED[agent_id] = now
+                note = db.add_message(
+                    "me", "system",
+                    f"{agent_id} 的调试端口连不上（{exc}），任务先留在队列里，"
+                    f"等它自己 room_pull 来取。",
+                    task["id"],
+                )
+                await broadcast({"type": "message", "data": note})
+            await broadcast({"type": "task", "data": task})
+            return
+    if sess and sess.kind == "duplex":
+        asyncio.create_task(run_duplex(task, agent_id))
+    else:
+        # 协作式：任务留在队列里，等它自己来取
+        await broadcast({"type": "task", "data": task})
+
+
+# ---------------------------------------------------------------- 调度器
+SCHED = dict(DEFAULT_CFG["scheduler"])
+SCHED.update(CFG.get("scheduler") or {})
+
+
+async def scheduler_tick() -> None:
+    """服务端作为自动化层：判离线、催办、超时改派。
+
+    注意它做不到的事：唤醒一个没有入站接口的会话。
+    所以对 WorkBuddy / Antigravity 只做"催"和"改派"，不做"叫醒"。
+    """
+    now = time.time()
+
+    for a in db.agents():
+        if a["status"] == "working":
+            continue
+        last = a["last_seen"] or 0
+        if last and now - last > SCHED["offline_after"] and a["status"] != "offline":
+            db.set_agent(a["id"], "offline", "")
+            await broadcast({"type": "agents", "data": db.agents()})
+
+    for t in db.queued_tasks(50):
+        aid = t["assignee"]
+        sess = SESSIONS.get(aid)
+        if not sess or sess.kind == "duplex":
+            continue
+        age = now - t["ts"]
+
+        if (SCHED.get("fallback") and aid != SCHED["fallback"]
+                and age > SCHED["reassign_after"] and not db.has_event(t["id"], "reassigned")):
+            target = SCHED["fallback"]
+            db.set_task(t["id"], "queued", assignee=target)
+            db.add_event(aid, t["id"], "reassigned", {"from": aid, "to": target})
+            span = (f"{int(SCHED['reassign_after'] // 60)} 分钟"
+                    if SCHED['reassign_after'] >= 60 else f"{int(SCHED['reassign_after'])} 秒")
+            note = db.add_message(
+                "me", "system",
+                f"{aid} 超过 {span}没来领取，任务已改派给 {target}。",
+                t["id"],
+            )
+            await broadcast({"type": "message", "data": note})
+            await dispatch(db.get_task(t["id"]), target)
+            continue
+
+        if age > SCHED["nudge_after"] and not db.has_event(t["id"], "nudged"):
+            db.add_event(aid, t["id"], "nudged", {"age": int(age)})
+            note = db.add_message(
+                "me", "system",
+                f"任务仍在等 {aid} 领取（已 {int(age)} 秒）。打开它的会话调用 room_pull 就能拿到。",
+                t["id"],
+            )
+            await broadcast({"type": "message", "data": note})
+
+
+async def scheduler_loop() -> None:
+    if not SCHED.get("enabled", True):
+        return
+    while True:
+        await asyncio.sleep(max(2, int(SCHED.get("tick", 10))))
+        try:
+            await scheduler_tick()
+        except Exception as exc:
+            print(f"[scheduler] {exc}", flush=True)
+
+
+@app.on_event("startup")
+async def _start_scheduler() -> None:
+    asyncio.create_task(scheduler_loop())
+
+
+# ---------------------------------------------------------------- 我发消息
+@app.post("/api/send")
+async def send(request: Request):
+    auth(request)
+    body = await request.json()
+    content = (body.get("content") or "").strip()
+    if not content:
+        raise HTTPException(400, "empty")
+
+    if content.lower() in ("yes", "y", "同意", "允许"):
+        with db.conn() as c:
+            row = c.execute("SELECT * FROM tasks WHERE status='blocked' ORDER BY ts DESC LIMIT 1").fetchone()
+        if row:
+            task = dict(row)
+            db.set_task(task["id"], "queued", assignee="codex")
+            note = db.add_message("me", "system", f"已批准执行：{task['prompt'][:60]}", task["id"])
+            await broadcast({"type": "message", "data": note})
+            await run_duplex(db.get_task(task["id"]), "codex")
+            return {"ok": True, "approved": task["id"]}
+        return {"ok": True, "approved": None}
+
+    user_msg = db.add_message("me", "user", content)
+    await broadcast({"type": "message", "data": user_msg})
+
+    if CFG.get("require_approval") and DANGER.search(content):
+        task = db.create_task(content, None)
+        db.set_task(task["id"], "blocked")
+        note = db.add_message("me", "system",
+                              f"这条指令涉及危险操作，已拦截。回复 yes 执行。\n{content[:120]}", task["id"])
+        await broadcast({"type": "message", "data": note})
+        return {"ok": True, "blocked": task["id"]}
+
+    targets = list(CFG.get("auto_agents") or ["codex"])
+    if content.startswith("/c "):
+        targets, content = ["codex"], content[3:].strip()
+    elif content.startswith("/w "):
+        targets, content = ["workbuddy"], content[3:].strip()
+    elif content.startswith("/a "):
+        targets, content = ["antigravity"], content[3:].strip()
+
+    created = []
+    for aid in targets:
+        task = db.create_task(content, aid)
+        created.append(task)
+        await dispatch(task, aid)
+    return {"ok": True, "tasks": created}
+
+
+# ---------------------------------------------------------------- agent 端
+@app.post("/api/agents/{aid}/pull")
+async def pull(aid: str, request: Request):
+    auth(request)
+    agent = next((a for a in db.agents() if a["id"] == aid), None)
+    if not agent:
+        raise HTTPException(404, "unknown agent")
+    db.set_agent(aid, "online", None)
+    msgs = db.messages_since(agent["cursor"], 50)
+    if msgs:
+        db.bump_cursor(aid, msgs[-1]["id"])
+    return {
+        "agent": aid,
+        "messages": msgs,
+        "tasks": db.queued_tasks_for(aid),
+        "peers": [a for a in db.agents() if a["id"] != aid],
+        "events": db.recent_events(15),
+    }
+
+
+@app.post("/api/agents/{aid}/say")
+async def say(aid: str, request: Request):
+    auth(request)
+    body = await request.json()
+    text = (body.get("content") or "").strip()
+    if not text:
+        raise HTTPException(400, "empty")
+    msg = db.add_message(aid, "agent", text, body.get("task_id"))
+    db.add_event(aid, body.get("task_id"), "message", {"chars": len(text)})
+    await broadcast({"type": "message", "data": msg})
+    return {"ok": True, "id": msg["id"]}
+
+
+@app.post("/api/agents/{aid}/status")
+async def status(aid: str, request: Request):
+    auth(request)
+    body = await request.json()
+    db.set_agent(aid, body.get("status") or "working", body.get("activity") or "")
+    db.add_event(aid, body.get("task_id"), "status", {"activity": body.get("activity") or ""})
+    await broadcast({"type": "agents", "data": db.agents()})
+    return {"ok": True}
+
+
+@app.post("/api/agents/{aid}/done")
+async def done(aid: str, request: Request):
+    auth(request)
+    body = await request.json()
+    tid = body.get("task_id")
+    result = body.get("result") or ""
+    if tid:
+        db.set_task(tid, "done", result=result, assignee=aid)
+        db.add_event(aid, tid, "task_done", {"chars": len(result)})
+    msg = db.add_message(aid, "agent", result or "(完成，无输出)", tid)
+    db.set_agent(aid, "idle", "")
+    await broadcast({"type": "message", "data": msg})
+    await broadcast({"type": "agents", "data": db.agents()})
+    return {"ok": True}
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "stats": db.stats(), "agents": db.agents(),
+            "sessions": {k: v.kind for k, v in SESSIONS.items()}}

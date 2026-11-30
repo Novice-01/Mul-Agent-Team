@@ -1,0 +1,174 @@
+"""环境自检。装完或启动异常时先跑这个。
+
+    python doctor.py
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.metadata as md
+import json
+import os
+import shutil
+import socket
+import sys
+import urllib.request
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CFG = os.path.join(BASE, "config.json")
+
+OK, BAD, WARN = "✓", "✗", "!"
+results: list[tuple[str, str, str]] = []
+
+
+def add(level: str, name: str, detail: str = "") -> None:
+    results.append((level, name, detail))
+
+
+def check_python() -> None:
+    v = sys.version_info
+    ver = f"{v.major}.{v.minor}.{v.micro}"
+    if v >= (3, 10):
+        add(OK, "Python 版本", ver)
+    else:
+        add(BAD, "Python 版本", f"{ver}（需要 3.10 以上）")
+
+
+def check_imports() -> None:
+    for mod, label in [("fastapi", "FastAPI"), ("uvicorn", "Uvicorn"),
+                       ("websockets", "websockets"), ("mcp", "MCP SDK")]:
+        try:
+            importlib.import_module(mod)
+            try:
+                ver = md.version(mod if mod != "mcp" else "mcp")
+            except Exception:
+                ver = ""
+            add(OK, f"依赖 {label}", ver)
+        except Exception:
+            add(BAD, f"依赖 {label}", "未安装，跑 install.bat 或 pip install -r requirements.txt")
+
+
+def check_config() -> dict | None:
+    if not os.path.exists(CFG):
+        add(BAD, "config.json", "不存在，先跑 install.bat 或 python init_config.py")
+        return None
+    try:
+        with open(CFG, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception as exc:
+        add(BAD, "config.json", f"解析失败：{exc}")
+        return None
+
+    token = str(cfg.get("token") or "")
+    if len(token) >= 16 and "换" not in token:
+        add(OK, "访问口令", f"{len(token)} 位")
+    elif not token:
+        add(BAD, "访问口令", "为空，谁都能进")
+    else:
+        add(WARN, "访问口令", f"太短或还是模板值（{len(token)} 位），建议 32 位随机串")
+
+    wd = cfg.get("workdir") or ""
+    if wd and os.path.isdir(wd):
+        add(OK, "工作目录", wd)
+    else:
+        add(WARN, "工作目录", f"{wd or '(空)'} 不存在，agent 会在错误的目录里干活")
+    return cfg
+
+
+def check_port(cfg: dict) -> None:
+    port = int(cfg.get("port") or 8090)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+            add(OK, f"端口 {port}", "空闲")
+        except OSError as exc:
+            add(BAD, f"端口 {port}", f"被占用或系统保留（{exc.errno}），改 config.json 的 port")
+
+
+def check_db() -> None:
+    path = os.path.join(BASE, "chatroom.db")
+    try:
+        with open(path, "a", encoding="utf-8"):
+            pass
+        add(OK, "数据库可写", os.path.basename(path))
+    except Exception as exc:
+        add(BAD, "数据库可写", str(exc))
+
+
+def check_codex(cfg: dict) -> None:
+    tpl = cfg.get("codex_cmd") or ["codex"]
+    exe = tpl[0]
+    if os.path.isabs(exe):
+        if os.path.exists(exe):
+            add(OK, "Codex 命令", exe)
+        else:
+            add(BAD, "Codex 命令", f"{exe} 不存在")
+        return
+    path = shutil.which(exe)
+    if path:
+        add(OK, "Codex 命令", path)
+    else:
+        add(WARN, "Codex 命令", "PATH 里没找到 codex；codex_cmd 第一项可改成绝对路径")
+
+
+def probe_cdp(url: str, label: str) -> None:
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/json", timeout=2) as r:
+            pages = json.loads(r.read().decode("utf-8"))
+        add(OK, f"{label} 调试端口", f"{len(pages)} 个页面")
+    except Exception:
+        add(WARN, f"{label} 调试端口", f"{url} 连不上（没开 --remote-debugging-port？）")
+
+
+def check_drivers(cfg: dict) -> None:
+    modes = cfg.get("session_mode") or {}
+    drivers = cfg.get("drivers") or {}
+    for aid, label in [("antigravity", "Antigravity"), ("workbuddy", "WorkBuddy")]:
+        if modes.get(aid) != "cdp":
+            continue
+        url = (drivers.get(aid) or {}).get("cdp_url")
+        if not url:
+            add(BAD, f"{label} 驱动", "session_mode 是 cdp 但没配 drivers.cdp_url")
+            continue
+        probe_cdp(url, label)
+        d = drivers.get(aid) or {}
+        for key in ("input", "send"):
+            v = str(d.get(key) or "")
+            if not v or v.startswith("<"):
+                add(WARN, f"{label} 选择器 {key}", "还没填，跑 drivers/probe.py 拿到再填")
+
+
+def main() -> None:
+    check_python()
+    check_imports()
+    cfg = check_config()
+    if cfg:
+        check_port(cfg)
+        check_db()
+        check_codex(cfg)
+        check_drivers(cfg)
+
+    def w(text: str) -> int:
+        return sum(2 if ord(ch) > 0x2E80 else 1 for ch in text)
+
+    width = max((w(n) for _, n, _ in results), default=10)
+    print()
+    for level, name, detail in results:
+        pad = " " * max(1, width - w(name) + 2)
+        print(f"  {level} {name}{pad}{detail}")
+
+    bad = sum(1 for l, _, _ in results if l == BAD)
+    warn = sum(1 for l, _, _ in results if l == WARN)
+    print()
+    if bad:
+        print(f"有 {bad} 项必须修，{warn} 项建议看。修完再跑一次。")
+        sys.exit(1)
+    elif warn:
+        print(f"可以启动，但有 {warn} 项建议处理。")
+    else:
+        print("全部正常，双击 start.bat 即可。")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>Mock IDE</title>
+<style>body{font:14px system-ui;padding:20px}#log div{border-bottom:1px solid #eee;padding:6px 0}</style>
+</head><body>
+<h3>Mock Agent Panel</h3>
+<textarea id="prompt" rows="3" cols="50" placeholder="Ask the agent..."></textarea>
+<button id="send">Send</button>
+<div id="log"></div>
+<script>
+document.getElementById('send').onclick = () => {
+  const t = document.getElementById('prompt').value.trim();
+  if (!t) return;
+  const d = document.createElement('div');
+  d.textContent = 'Echo: ' + t;
+  document.getElementById('log').appendChild(d);
+  document.getElementById('prompt').value = '';
+  setTimeout(() => { d.textContent += ' (done)'; }, 400);
+};
+</script>
+</body></html>
