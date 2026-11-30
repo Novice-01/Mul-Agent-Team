@@ -78,10 +78,20 @@ def check_config() -> dict | None:
     return cfg
 
 
+def _serving(port: int) -> bool:
+    """这个端口上跑的是不是本服务（健康端点能通就是）。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def check_port(cfg: dict, own_port: int | None = None) -> None:
     port = int(cfg.get("port") or 8090)
-    if own_port and port == int(own_port):
-        # 面板里跑自检时服务已经在自己占着这个端口，绑不上是正常的
+    # 服务已经在跑的时候绑不上端口是正常的，不能报成「被占用」让人去改配置。
+    # 命令行跑 doctor.py 时没有 own_port，所以还要探一下健康端点。
+    if (own_port and port == int(own_port)) or _serving(port):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(1.5)
             try:
