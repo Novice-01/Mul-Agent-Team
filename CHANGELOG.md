@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **macOS 自包含包**（`packaging/frozen_mac/`）：`./build.sh` 用 PyInstaller 把
+  Python 运行时、fastapi/uvicorn/mcp/pywebview 和整个 `chatroom/` 内核打进
+  `dist/Agent Room.app`（约 75 MB），双击即用。原来的薄壳包只有 772 KB，首次
+  启动才联网建 venv 装依赖，一旦本机 `python3` 是 3.9（macOS 自带）就会在
+  `mcp requires >=3.10` 上失败——「装完不能用」就是这么来的。
+- 同一个二进制承载两条命令：默认起桌面窗口 + 服务，`--mcp --agent <名>`
+  起 MCP stdio 服务器，所以 WorkBuddy 的 MCP 注册可以指向 `.app` 里的可执行
+  文件，不再依赖任何 venv。
+- `./build.sh --dmg` 直接产出 Release 用的 `AgentRoom-<版本>-mac.dmg`。
+
 ## [2.2.0] - 2026-12-01
 
 ### Added

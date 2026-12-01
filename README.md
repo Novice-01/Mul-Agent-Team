@@ -13,11 +13,17 @@
 | 平台 | 文件 | 怎么用 |
 |---|---|---|
 | Windows | `AgentRoom-2.0.1-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
-| macOS | `AgentRoom-2.0.1-mac.dmg` | 拖进「应用程序」。或用 `AgentRoom-2.0.1-mac.tar.gz`，解压后双击 `Agent Room.app` |
+| macOS | `AgentRoom-2.2.0-mac.dmg` | 拖进「应用程序」，双击即用。自带 Python 运行时和依赖，不需要装 Python，不需要联网装依赖 |
 | 安卓 | `AgentRoom-2.0.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
 
 macOS 那个包没有开发者签名：右键 → 打开，或先执行 `xattr -cr "Agent Room.app"`。
-它第一次启动会自己装 Python 依赖（需要联网），之后秒开。
+
+macOS 有两个包，别搞混：
+
+| | 体积 | 首次启动 | 换机器 / 断网 |
+|---|---|---|---|
+| 薄壳包（`build_mac.py` 打的） | ~1 MB | 要联网装依赖，**要求本机 Python ≥ 3.10** | 装不上 |
+| 自包含包（`packaging/frozen_mac/build.sh` 打的） | ~75 MB | 直接开 | 照常可用 |
 
 只要源码就 clone 仓库；只要安装包就去 Releases，**二进制不进版本库**。
 
@@ -108,7 +114,7 @@ chatroom/      共享内核：服务、调度、会话适配、CDP 驱动、面�
 server-win/    Windows 服务端：安装、开机自启、无窗口启动、打包 exe
 server-mac/    macOS 服务端：安装、launchd 自启、AgentRoom.app
 android/       安卓客户端：原生 Kotlin，QQ 风格群聊界面
-packaging/     发行包构建脚本（macOS .app / tar.gz）
+packaging/     发行包构建脚本：build_mac.py 薄壳包，frozen_mac/ 自包含包（PyInstaller）
 wecom-bridge/  企业微信桥：在企业微信里发指令，结果推到群里
 ```
 
@@ -146,6 +152,35 @@ tailscale funnel --bg 8090
 
 然后手机打开 `https://你的地址/?token=你的口令`，加到主屏即可；装了安卓 App
 就把这个 `https://` 地址填进 App。
+
+### 打自包含包（macOS，推荐发布用）
+
+薄壳包的代价是「安装完成 ≠ 能用」：首次双击才建 venv、从 PyPI 拉依赖，断网或
+本机 Python 太旧（macOS 自带 3.9，而 `mcp` 要求 ≥ 3.10）就失败。自包含包把这些
+全打进 `.app`，双击即用：
+
+```bash
+cd packaging/frozen_mac
+./build.sh            # 产出 dist/Agent Room.app
+./build.sh --dmg      # 顺便产出 dist/AgentRoom-<版本>-mac.dmg
+```
+
+脚本会自己选 Python（≥ 3.10）、补 `pyinstaller` 和运行时依赖、把 `chatroom/`
+同步成 `core/`、再交给 PyInstaller。`core/` 和 `app_main.py` 都是生成物，已被
+`.gitignore` 排除；`agentroom.spec` 是打包配置，进仓库。
+
+同一个二进制干两件事，MCP 注册可以直接指向它（不用再依赖 venv）：
+
+```jsonc
+"command": "~/Applications/Agent Room.app/Contents/MacOS/AgentRoom",
+"args": ["--mcp", "--agent", "workbuddy"],
+"env": { "CHATROOM_CONFIG": "~/Library/Application Support/AgentRoom/config.json" }
+```
+
+打包时踩过的两个坑，改 spec 前先看一眼：`mcp` 的 CLI 子包 import 时强依赖
+`typer`，缺了会让 `collect_all("mcp")` 直接崩；`server-mac/app.py` 启动时要确认
+`(bundle)/core/server.py` 存在，否则 `SystemExit`，所以整个 `core/` 必须作为
+data 打进去（`sys._MEIPASS/core` 正是它找的第一个位置）。
 
 ## 三种通道
 
