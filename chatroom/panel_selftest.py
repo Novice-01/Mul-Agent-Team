@@ -203,6 +203,11 @@ def main() -> None:
         code, doc = call("/api/panel/doctor", {}, token=rotated["token"])
         assert code == 200 and doc["results"], doc
         assert any(r["name"].startswith("端口") for r in doc["results"]), doc["results"]
+        # 计数必须和结果对得上：之前按 "x" 数 BAD（实际是 "✗"），
+        # 有 ✗ 也报「必须修 0 项」，自检等于在骗人
+        real_bad = sum(1 for r in doc["results"] if r["level"] == "✗")
+        assert doc["bad"] == real_bad, f"bad 计数不对：报 {doc['bad']}，实际 {real_bad}"
+        assert doc["ok"] == (real_bad == 0), doc
         names = [r["name"] for r in doc["results"]]
         print("\n自检项：", "、".join(names))
         print(f"  必须修 {doc['bad']} 项，建议 {doc['warn']} 项")

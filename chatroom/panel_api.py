@@ -374,8 +374,10 @@ async def doctor(request: Request):
     except Exception as exc:                  # 自检自己挂了也要有输出
         doc.add("x", "自检异常", str(exc))
 
-    bad = sum(1 for lvl, _, _ in doc.results if lvl == "x")
-    warn = sum(1 for lvl, _, _ in doc.results if lvl == "!")
+    # doctor 的 BAD 是 "✗"，不是 "x"。之前按 "x" 数，导致自检永远报
+    # 「必须修 0 项」——明明有 ✗ 也显示全部通过，比不显示还糟。
+    bad = sum(1 for lvl, _, _ in doc.results if lvl == doc.BAD)
+    warn = sum(1 for lvl, _, _ in doc.results if lvl == doc.WARN)
     return {
         "ok": bad == 0,
         "bad": bad,
