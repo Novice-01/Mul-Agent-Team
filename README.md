@@ -163,6 +163,15 @@ tailscale funnel --bg 8090
 然后手机打开 `https://你的地址/?token=你的口令`，加到主屏即可；装了安卓 App
 就把这个 `https://` 地址填进 App。
 
+## 发布
+
+**改动要么三端一起改完，要么先别改。** 三端共用 `chatroom/` 这一份内核，
+发版时由 GitHub Actions 一次把 mac（dmg + tar.gz）、Windows（zip）、安卓（apk）
+都打出来挂到同一个 Release 上：改完 `VERSION` 打个 tag 就行，具体步骤见
+[RELEASE.md](RELEASE.md)。
+
+同一套工作流也能在 Actions 页面手动跑（只出包、不动 Release），用来验证构建。
+
 ### 打自包含包（macOS，推荐发布用）
 
 薄壳包的代价是「安装完成 ≠ 能用」：首次双击才建 venv、从 PyPI 拉依赖，断网或

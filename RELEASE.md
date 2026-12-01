@@ -1,0 +1,83 @@
+# 发布流程
+
+规矩只有一条：**改动要么三端一起改完，要么先别改。** 三端共用同一份内核
+（`chatroom/`），剩下的界面/打包层各写各的。发版时三端资产同一次出齐，
+版本号同源，README 的下载表跟着换。
+
+## 一、三端到底共享什么
+
+| 目录 | 谁在用 | 改了要不要三端重发 |
+|---|---|---|
+| `chatroom/` | 三端全部（Windows/mac 直接跑它，安卓走同一套 HTTP/WS 协议） | **要** |
+| `server-mac/`、`server-win/` | 各自的入口：数据目录、开机自启、打包 | 改谁发谁 |
+| `android/`（Kotlin） | 安卓客户端 | 改了要重发 apk |
+| `packaging/frozen_mac/` | macOS 自包含包 | 改了要重发 dmg |
+
+`server-win/core/` 和 `packaging/frozen_mac/core/` 都是 `chatroom/` 的**同步副本**
+（`sync-core.bat` / `rsync`），不进版本库。别在那儿改代码，改完下次打包就没了。
+
+判断某个改动要不要三端重发，看它动了 `chatroom/` 没有。动了就是三端的事。
+
+## 二、改完先本地自测
+
+共享内核的改动，至少跑这些（都在 `chatroom/` 下，用 python3.10+）：
+
+```bash
+cd chatroom
+python selftest.py            # 服务端：任务、调度、消息
+python drivers_selftest.py    # CDP 驱动：真 Chrome 跑 mock 页面（11 项）
+python fidelity_selftest.py   # 消息保真：结构转换、markdown 渲染
+python ui_selftest.py         # 网页端：思考态出现/收起时机
+```
+
+驱动和界面类的 bug，**先补一条能复现的用例再加修复**——否则下次改别的地方
+又会退回去（`(无输出)` 就是这么来的：修过一次，换个形态又犯）。
+
+## 三、发版
+
+1. 改 `VERSION`（唯一版本来源，安卓 `versionName` 也从这儿读）
+2. 在 `CHANGELOG.md` 顶部加 `## [x.y.z] - 日期`，写清"病因 + 修法"，别只写"修复若干问题"
+3. 提交并推 main
+4. 打 tag 并推：
+
+```bash
+git tag v2.2.1 && git push origin v2.2.1
+```
+
+推 tag 会触发 `.github/workflows/release.yml`，三个 job 并行：
+
+| job | 跑在哪 | 产物 |
+|---|---|---|
+| `mac` | macos-latest | `AgentRoom-<ver>-mac.dmg`、`-mac.tar.gz`（PyInstaller 自包含，内含 Python） |
+| `win` | windows-latest | `AgentRoom-<ver>-win64.zip`（PyInstaller，含 python 运行时） |
+| `android` | ubuntu-latest | `AgentRoom-<ver>.apk`（现编 tsnet 的 AAR + gradle assembleDebug） |
+
+三端都成功后，四件资产挂到同一个 Release 上。**任何一端失败，这一版就不算发完**——
+去 Actions 看日志，或者手动重跑单个 job。
+
+想先验证构建、不想动 Release：Actions 页面手动 `Run workflow`。
+这种情况只出 artifact，不上传（工作流里按 `refs/tags/v*` 判断）。
+
+## 四、发完核对
+
+```bash
+gh release view v<ver> --json assets -q '.assets[] | "\(.name)  \(.size)"'
+```
+
+四件齐全，大小对得上本地 `dist/`。mac 端本机再走一遍：
+
+```bash
+xattr -cr "/Applications/Agent Room.app"   # 未签名，首次打开会被 Gatekeeper 拦
+```
+
+Windows 的 exe 和安卓的 apk，CI 只保证"编得出来、语法/链接没问题"，
+**真机第一次启动还得人点一次**——碰到"双击没反应"这种，只有人眼能发现。
+
+## 五、为什么不在本机一把梭
+
+- Windows exe 只能在 Windows 上打（PyInstaller 不跨平台）
+- apk 要 JDK 17 + Android SDK + NDK + Go（`tsnetbridge` 要 gomobile bind）
+- dmg 要 macOS 的 hdiutil
+
+一台机器凑不齐三套。所以本地只负责 mac 的验证，正式出包交给 CI——
+这条流水线是"三端一起改"唯一能长期成立的落地方式。
