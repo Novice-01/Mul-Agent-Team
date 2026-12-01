@@ -45,5 +45,13 @@ Thumbs.db
 # UI 自动化库产生的日志
 @AutomationLog.txt
 
-# 打包产物（apk 不入库）
+# 发行包和构建中间产物都不进版本库，二进制统一放 GitHub Releases
 dist/
+server-win/dist/
+server-win/core/
+server-mac/core/
+server-win/build/
+server-mac/build/
+
+# PyInstaller
+*.spec

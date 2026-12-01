@@ -4,6 +4,23 @@
 
 不依赖任何 IM 平台，不占用公网端口，所有对话落本地数据库。
 
+当前版本：**2.0.0**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
+
+## 下载安装
+
+从 [Releases](https://github.com/Novice-01/Mul-Agent-Team/releases/latest) 下载对应平台的包：
+
+| 平台 | 文件 | 怎么用 |
+|---|---|---|
+| Windows | `AgentRoom-2.0.0-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
+| macOS | `AgentRoom-2.0.0-mac.dmg` | 拖进「应用程序」。或用 `AgentRoom-2.0.0-mac.tar.gz`，解压后双击 `Agent Room.app` |
+| 安卓 | `AgentRoom-2.0.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
+
+macOS 那个包没有开发者签名：右键 → 打开，或先执行 `xattr -cr "Agent Room.app"`。
+它第一次启动会自己装 Python 依赖（需要联网），之后秒开。
+
+只要源码就 clone 仓库；只要安装包就去 Releases，**二进制不进版本库**。
+
 ## 它解决什么
 
 Codex、WorkBuddy、Antigravity 各是一个独立应用，彼此不通信，人不在电脑前就没法推进。
@@ -19,7 +36,8 @@ Codex、WorkBuddy、Antigravity 各是一个独立应用，彼此不通信，人
 chatroom/      共享内核：服务、调度、会话适配、CDP 驱动、面板接口、手机端页面
 server-win/    Windows 服务端：安装、开机自启、无窗口启动、打包 exe
 server-mac/    macOS 服务端：安装、launchd 自启、AgentRoom.app
-android/       安卓客户端：WebView 壳 + 地址/口令记忆
+android/       安卓客户端：原生 Kotlin，QQ 风格群聊界面
+packaging/     发行包构建脚本（macOS .app / tar.gz）
 wecom-bridge/  企业微信桥：在企业微信里发指令，结果推到群里
 ```
 
@@ -38,8 +56,8 @@ wecom-bridge/  企业微信桥：在企业微信里发指令，结果推到群�
 （或 `./build-app.sh` 生成可双击的 `AgentRoom.app`）。数据在
 `~/Library/Application Support/AgentRoom`。
 
-**安卓**：Android Studio 打开 `android/`，Run。首次启动填「地址 + 口令」，
-口令在控制台「概览 → 访问口令」里复制。
+**安卓**：装 Releases 里的 APK，或 Android Studio 打开 `android/` 后 Run。
+首次启动填「地址 + 口令」，口令在控制台「概览 → 访问口令」里复制。
 
 **只想要最轻的方式**（不开原生窗口，纯网页）：直接跑内核：
 

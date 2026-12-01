@@ -16,8 +16,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -62,9 +65,101 @@ def wait_ready(port: int, timeout: float = 25.0) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- 开窗口
+def _app_mode_cmd() -> list[str] | None:
+    """找一个能用 `--app=` 打开的内核浏览器。
+
+    Windows 10/11 一定有 Edge；macOS / Linux 装了 Chrome 也行。
+    `--app=` 开出来的窗口没有地址栏、没有标签页，看着就是个独立程序 ——
+    比退回默认浏览器体面得多，而且不用往包里塞 pythonnet。
+    """
+    cands: list[str] = []
+    if sys.platform == "win32":
+        # 有的机器上 Edge 主程序叫 msedge.exe，有的叫 "Microsoft Edge.exe"
+        # （本地化安装包就是后者），两个都试一遍
+        for root in (
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("LOCALAPPDATA"),
+        ):
+            if root:
+                for sub, exe in (
+                    (r"Microsoft\Edge\Application", "msedge.exe"),
+                    (r"Microsoft\Edge\Application", "Microsoft Edge.exe"),
+                    (r"Google\Chrome\Application", "chrome.exe"),
+                ):
+                    cands.append(os.path.join(root, sub, exe))
+        for name in ("msedge", "chrome", "Microsoft Edge"):
+            hit = shutil.which(name)
+            if hit:
+                cands.append(hit)
+    elif sys.platform == "darwin":
+        cands += [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+            hit = shutil.which(name)
+            if hit:
+                cands.append(hit)
+
+    for c in cands:
+        if c and os.path.exists(c):
+            return [c]
+    return None
+
+
+def show_panel(url: str, title: str = "Agent Room") -> str:
+    """打开控制台窗口，返回实际用的方式：pywebview / app-window / browser。
+
+    三档，能用哪个用哪个：
+      1. pywebview —— 真原生窗口（装了才有，Windows 上还要 pythonnet）
+      2. Edge/Chrome 的 --app 模式 —— 没有地址栏，窗口关掉进程就结束
+      3. 默认浏览器 —— 最后兜底，窗口和进程脱钩，只能 Ctrl+C 停
+    第 2 档用的是独立 profile（不退你的浏览器），关窗口 = 进程退出，
+    所以「关掉窗口服务跟着停」这件事在第 2 档是成立的。
+    """
+    try:
+        import webview  # noqa: F401
+    except ImportError:
+        webview = None
+
+    if webview is not None:
+        webview.create_window(
+            title,
+            url,
+            width=1240,
+            height=830,
+            min_size=(980, 660),
+            background_color="#f5f6f8",
+        )
+        webview.start()
+        return "pywebview"
+
+    cmd = _app_mode_cmd()
+    if cmd:
+        profile = os.path.join(tempfile.gettempdir(), "agentroom-panel-profile")
+        args = cmd + [
+            f"--app={url}",
+            "--window-size=1240,830",
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+        try:
+            subprocess.Popen(args).wait()
+            return "app-window"
+        except OSError:
+            pass
+
+    webbrowser.open(url)
+    return "browser"
+
+
 class Background:
     """托管 uvicorn 线程，窗口关闭时能干净地停掉。"""
-
     def __init__(self) -> None:
         self.server = None
         self.thread: threading.Thread | None = None
@@ -117,26 +212,7 @@ def main() -> None:
 
     print(f"控制台 : {url}")
 
-    use_native = not args.browser
-    if use_native:
-        try:
-            import webview
-        except ImportError:
-            use_native = False
-            print("（没有 pywebview，用浏览器打开；想要原生窗口跑 pip install -r requirements-desktop.txt）")
-
-    if use_native:
-        webview.create_window(
-            "Agent Room 控制台",
-            url,
-            width=1240,
-            height=830,
-            min_size=(980, 660),
-            background_color="#f5f6f8",
-        )
-        # 窗口关掉之后 webview.start() 才返回，这时再收服务
-        webview.start()
-    else:
+    if args.browser:
         webbrowser.open(url)
         print("按 Ctrl+C 停止。")
         try:
@@ -144,6 +220,17 @@ def main() -> None:
                 time.sleep(1)
         except KeyboardInterrupt:
             pass
+    else:
+        mode = show_panel(url)
+        if mode == "browser":
+            print("（没有可用的窗口内核，已用默认浏览器打开；按 Ctrl+C 停止）")
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                pass
+        else:
+            print("窗口已关闭。")
 
     if own_server:
         print("正在停止服务…")

@@ -1,0 +1,40 @@
+# Changelog
+
+这个项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
+安装包挂在对应的 GitHub Release 上。
+
+## [Unreleased]
+
+## [2.0.0] - 2026-12-01
+
+### Added
+
+- **安卓原生客户端**：替掉原来的 WebView 壳，Kotlin + RecyclerView 实现 QQ 风格群聊界面
+  （自己右侧蓝气泡、agent 左侧白气泡带名字、居中时间/系统提示、成员抽屉）。
+- **三端安装包**：Windows 单目录 exe（zip）、macOS 可双击 `.app`（tar.gz，附一键生成 dmg 的脚本）、安卓 APK。
+- **桌面控制台窗口三级回退**：pywebview → Edge/Chrome 的无地址栏应用窗口 → 默认浏览器。
+  应用窗口用独立 profile，关掉窗口进程就结束，不会出现关了窗口服务还在后台跑的情况。
+- 面板新增「任务、成员绑定、配置、自检、日志」六个页签，数据接口只允许本机访问。
+- 新增 `packaging/build_mac.py` 与 `server-win/build-dist.bat`，可重复产出安装包。
+
+### Changed
+
+- 服务端控制台 UI 换成 WorkBuddy 的设计语言（近黑主按钮 `#000000e6`、品牌青 `#00c29a`、发丝边框）。
+- 项目拆成 `chatroom/`（唯一一份内核）+ `server-win/` + `server-mac/` + `android/`
+  + `wecom-bridge/`，平台目录只保留入口、安装、自启和打包。
+- 安卓构建链固定为 AGP 7.4.2 / Gradle 7.6.4 / JDK 17 / compileSdk 33。
+
+### Fixed
+
+- 面板自检把 doctor 的 `✗` 当成 `x` 统计，导致有错误也显示「必须修 0 项」。
+- 给模块级工具函数起名 `note` 撞上 `dispatch()` 里的局部变量，触发 `UnboundLocalError`。
+- 自测用的假 codex 是 `#!/bin/sh` 脚本，Windows 上报 `WinError 193`。
+- CDP 首连抓到 Chrome 的 `about:blank`，标题校验读到空串还以为通过——改成跳过 `about:` 并按超时重探。
+- 面板改配置时备份目录写在代码里，挪动目录后找不到——改到配置旁边。
+- 安卓发消息失败会静默丢掉内容——现在把原文放回输入框；首次渲染也可能重复画两遍。
+- 打包后首次运行用 `sys.executable` 去跑 `init_config.py`，等于把 exe 自己重启一遍——改成进程内调用。
+- 打包后 `__file__` 指向 `_internal` 而不是 exe 目录，配置会写错地方——改用 `sys.executable` 定位。
+
+[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.0

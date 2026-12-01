@@ -28,7 +28,11 @@ import webbrowser
 from pathlib import Path
 
 APP_NAME = "AgentRoom"
-APP_DIR = Path(__file__).resolve().parent
+# 打包后 __file__ 指向 _internal 里的入口脚本，不是 exe 所在目录；
+# 配置和数据要跟着 exe 走，所以冻结时以 sys.executable 为准。
+APP_DIR = (Path(sys.executable).resolve().parent
+           if getattr(sys, "frozen", False)
+           else Path(__file__).resolve().parent)
 
 
 # ---------------------------------------------------------------- 路径
@@ -86,14 +90,44 @@ def ensure_config(core: Path, home: Path) -> None:
     if cfg.exists():
         return
     print(f"首次运行，正在生成配置：{cfg}")
-    subprocess.run(
-        [sys.executable, str(core / "init_config.py"), "--workdir", str(home / "work")],
-        cwd=str(core),
-        check=True,
-    )
+    if getattr(sys, "frozen", False):
+        # 打包后 sys.executable 是 AgentRoom.exe 自己，再 subprocess 跑
+        # init_config.py 等于把整个程序重启一遍（而且参数还不认识），
+        # 所以直接在当前进程里调。core 已经在 sys.path 上了。
+        import init_config
+
+        argv = sys.argv
+        sys.argv = ["init_config.py", "--workdir", str(home / "work")]
+        try:
+            init_config.main()
+        finally:
+            sys.argv = argv
+    else:
+        subprocess.run(
+            [sys.executable, str(core / "init_config.py"), "--workdir", str(home / "work")],
+            cwd=str(core),
+            check=True,
+        )
 
 
 # ---------------------------------------------------------------- 启动
+def setup_console(home: Path) -> None:
+    """窗口模式（PyInstaller --noconsole）下 sys.stdout 是 None，print 会直接抛异常。
+
+    这个文件里到处是 print，所以启动第一件事就是把它们接进日志文件。
+    顺便：双击 exe 的用户看不到控制台，出了问题只能靠这个日志。
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log = home / "server.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    f = open(log, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = f
+    if sys.stderr is None:
+        sys.stderr = f
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Agent Room 服务端（Windows）")
     ap.add_argument("--headless", action="store_true", help="只跑服务，不开窗口")
@@ -103,6 +137,7 @@ def main() -> None:
     args = ap.parse_args()
 
     core, home = prepare()
+    setup_console(home)
     ensure_config(core, home)
 
     import desktop  # 内核里的服务托管 + 健康检查，别在这里重写一遍
@@ -138,29 +173,13 @@ def main() -> None:
             while True:
                 time.sleep(1)
         else:
-            use_native = not args.browser
-            if use_native:
-                try:
-                    import webview
-                except ImportError:
-                    use_native = False
-                    print("（没装 pywebview，用浏览器打开；想要原生窗口跑 install.bat 的桌面依赖）")
-
-            if use_native:
-                webview.create_window(
-                    "Agent Room",
-                    panel_url,
-                    width=1240,
-                    height=830,
-                    min_size=(980, 660),
-                    background_color="#f5f6f8",
-                )
-                webview.start()
-            else:
-                webbrowser.open(panel_url)
-                print("按 Ctrl+C 停止。")
+            mode = desktop.show_panel(panel_url)
+            if mode == "browser":
+                print("（没有可用的窗口内核，已用默认浏览器打开；按 Ctrl+C 停止）")
                 while True:
                     time.sleep(1)
+            else:
+                print(f"窗口已关闭（{mode}）。")
     except KeyboardInterrupt:
         pass
     finally:
@@ -170,5 +189,37 @@ def main() -> None:
     print("已退出。")
 
 
+def run() -> None:
+    """双击 exe 时用这个入口：崩了要弹窗，不能一声不响地消失。"""
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException:
+        import traceback
+
+        tb = traceback.format_exc()
+        log = home_dir() / "server.log"
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("\n--- 启动失败 ---\n" + tb + "\n")
+        except OSError:
+            pass
+        # 没有控制台的时候，用户唯一能看到的就是这个框
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"启动失败：{tb.strip().splitlines()[-1]}\n\n日志：{log}",
+                "Agent Room",
+                0x10,
+            )
+        except Exception:
+            pass
+        raise
+
+
 if __name__ == "__main__":
-    main()
+    run()

@@ -86,11 +86,23 @@ def ensure_config(core: Path, home: Path) -> None:
     if cfg.exists():
         return
     print(f"首次运行，正在生成配置：{cfg}")
-    subprocess.run(
-        [sys.executable, str(core / "init_config.py"), "--workdir", str(home / "work")],
-        cwd=str(core),
-        check=True,
-    )
+    if getattr(sys, "frozen", False):
+        # 打包后 sys.executable 是 .app 里的启动器，不是 python；
+        # 再 subprocess 等于把程序重启一遍。直接进程内调。
+        import init_config
+
+        argv = sys.argv
+        sys.argv = ["init_config.py", "--workdir", str(home / "work")]
+        try:
+            init_config.main()
+        finally:
+            sys.argv = argv
+    else:
+        subprocess.run(
+            [sys.executable, str(core / "init_config.py"), "--workdir", str(home / "work")],
+            cwd=str(core),
+            check=True,
+        )
 
 
 # ---------------------------------------------------------------- 启动
@@ -138,29 +150,13 @@ def main() -> None:
             while True:
                 time.sleep(1)
         else:
-            use_native = not args.browser
-            if use_native:
-                try:
-                    import webview
-                except ImportError:
-                    use_native = False
-                    print("（没装 pywebview，用浏览器打开；想要原生窗口跑 ./install.sh 的桌面依赖）")
-
-            if use_native:
-                webview.create_window(
-                    "Agent Room",
-                    panel_url,
-                    width=1240,
-                    height=830,
-                    min_size=(980, 660),
-                    background_color="#f5f6f8",
-                )
-                webview.start()
-            else:
-                webbrowser.open(panel_url)
-                print("按 Ctrl+C 停止。")
+            mode = desktop.show_panel(panel_url)
+            if mode == "browser":
+                print("（没有可用的窗口内核，已用默认浏览器打开；按 Ctrl+C 停止）")
                 while True:
                     time.sleep(1)
+            else:
+                print(f"窗口已关闭（{mode}）。")
     except KeyboardInterrupt:
         pass
     finally:

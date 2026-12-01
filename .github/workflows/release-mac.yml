@@ -1,0 +1,43 @@
+name: Release macOS DMG
+
+# .dmg 只能用 macOS 的 hdiutil 生成，Windows 上做不出来。
+# 打 v* 标签时，这个 job 在 Mac  runners 上把 tar.gz 里的 .app 转成正规 dmg，
+# 并直接挂到同一个 GitHub Release 上；也可以从 Actions 页面手动重跑。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show version
+        run: |
+          VER="$(cat VERSION)"
+          echo "VERSION=$VER"
+          test -n "$VER"
+
+      - name: Build .app bundle
+        run: python3 packaging/build_mac.py
+
+      - name: Make DMG
+        run: |
+          mkdir -p .release-stage
+          tar -xzf dist/AgentRoom-*-mac.tar.gz -C .release-stage
+          cd .release-stage
+          chmod +x make-dmg.sh
+          ./make-dmg.sh
+          ls -lh ./*.dmg
+
+      - name: Attach DMG to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: .release-stage/AgentRoom-*-mac.dmg
+          fail_on_unmatched_files: true
