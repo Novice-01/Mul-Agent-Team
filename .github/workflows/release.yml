@@ -104,13 +104,16 @@ jobs:
           python -m pip install -r chatroom/requirements.txt pyinstaller typer
 
       - name: 同步内核到 server-win/core
-        # 和 sync-core.bat 同一套排除规则；robocopy 退出码 <8 都算成功
+        # 和 sync-core.bat 同一套排除规则；robocopy 退出码 <8 都算成功。
+        # 结尾必须 exit 0：pwsh 会把 $LASTEXITCODE 带出去当步骤退出码，
+        # 而 robocopy「复制成功」本身就是 1，不显式收尾这一步会假失败。
         run: |
           robocopy chatroom server-win/core /E `
             /XD ".venv" "__pycache__" "backups" ".git" ".pytest_cache" `
             /XF "*.db" "*.db-wal" "*.db-shm" "config.json" "sessions_state.json" "*.log" "*.pyc" `
             /NFL /NDL /NJH /NJS /NP
           if ($LASTEXITCODE -ge 8) { throw "robocopy 失败：$LASTEXITCODE" }
+          exit 0
 
       - name: PyInstaller 打包
         run: |
@@ -155,15 +158,27 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: 装 Android SDK / NDK
+      - name: 准备 Android SDK / NDK
+        # 不引 android-actions/setup-android：它带的 cmdline-tools 16.0 在 runner
+        # 上直接 exit 1（申请预览版许可那一步就崩了）。ubuntu-latest 本来就预装了
+        # SDK，用自己的 sdkmanager 补包更省事。
         # compileSdk 33 + build-tools 33.0.2 是 app/build.gradle.kts 写死的；
         # NDK 是 gomobile bind 编译 tsnet 要用的。
         run: |
-          sdkmanager --install "platform-tools" "platforms;android-33" \
-                                "build-tools;33.0.2" "ndk;26.1.10909125"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          set -eo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ ! -d "$SDK" ]; then SDK=/usr/local/lib/android/sdk; fi
+          SDKM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | head -1)"
+          echo "sdk=$SDK sdkmanager=$SDKM"
+          yes | "$SDKM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDKM" --sdk_root="$SDK" --install \
+            "platform-tools" "platforms;android-33" "build-tools;33.0.2" \
+            "ndk;26.1.10909125"
+          {
+            echo "ANDROID_SDK_ROOT=$SDK"
+            echo "ANDROID_HOME=$SDK"
+            echo "ANDROID_NDK_HOME=$SDK/ndk/26.1.10909125"
+          } >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@v5
         with:
