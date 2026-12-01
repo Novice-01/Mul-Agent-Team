@@ -29,6 +29,9 @@ def list_targets(cdp_url: str) -> list:
 
 def pick_target(targets: list, match: str = "") -> dict | None:
     pages = [t for t in targets if t.get("type") == "page"]
+    # about:blank 是 Chrome 启动时自带的空白页，谁都不是。有真页面时不能选它，
+    # 否则会连上一个永远没有输入框的标签页。
+    pages.sort(key=lambda t: 1 if (t.get("url") or "").startswith("about:") else 0)
     if match:
         needle = match.lower()
         for t in pages:
@@ -53,36 +56,50 @@ class CDPDriver:
         （设置、欢迎页、正在跑的那个对话），打错页面就是「找不到输入框」。
         所以有 input 选择器时，挨个连上去问一句「你这儿有这个元素吗」，
         第一个答「有」的就是它；都没有才退回 pages[0]。
-        """
-        targets = [t for t in list_targets(self.cfg["cdp_url"]) if t.get("type") == "page"]
-        target = pick_target(targets, self.cfg.get("match", ""))
-        if not target:
-            raise RuntimeError(f"{self.cfg['cdp_url']} 上没有可用页面")
 
+        要留出重试时间：应用刚带 --remote-debugging-port 启动的那几秒，
+        页面还是空的（about:blank），一次性探完就会认错页面，之后每次
+        发送都报「找不到输入框」。所以探不到就等一会儿再探，最多等
+        connect_timeout 秒（默认 8）。
+        """
         sel = self.cfg.get("input") or ""
-        tried = []
-        for cand in targets:
-            try:
-                ws = await websockets.connect(cand["webSocketDebuggerUrl"],
-                                              max_size=32 * 1024 * 1024)
-            except Exception:
-                continue
-            self.ws = ws
-            if not sel:
-                target = cand
-                break
-            try:
-                if await self.eval(f"!!document.querySelector({json.dumps(sel)})"):
+        deadline = time.time() + float(self.cfg.get("connect_timeout") or 8)
+        tried: list[str] = []
+        target = None
+
+        while True:
+            targets = [t for t in list_targets(self.cfg["cdp_url"]) if t.get("type") == "page"]
+            if not targets:
+                raise RuntimeError(f"{self.cfg['cdp_url']} 上没有可用页面")
+            tried = []
+            for cand in targets:
+                try:
+                    ws = await websockets.connect(cand["webSocketDebuggerUrl"],
+                                                  max_size=32 * 1024 * 1024)
+                except Exception:
+                    continue
+                self.ws = ws
+                if not sel:
                     target = cand
                     break
-            except Exception:
-                pass
-            tried.append(cand.get("title") or cand.get("url", "")[:40])
-            await self.close()
+                try:
+                    if await self.eval(f"!!document.querySelector({json.dumps(sel)})"):
+                        target = cand
+                        break
+                except Exception:
+                    pass
+                tried.append(cand.get("title") or cand.get("url", "")[:40])
+                await self.close()
 
-        if not self.ws:
+            if target or time.time() >= deadline:
+                break
+            await asyncio.sleep(0.35)
+
+        if not target:
             # 一个都没有：连回默认页，让 ask() 报出具体是哪个选择器没命中
             target = pick_target(targets, self.cfg.get("match", ""))
+            if not target:
+                raise RuntimeError(f"{self.cfg['cdp_url']} 上没有可用页面")
             self.ws = await websockets.connect(target["webSocketDebuggerUrl"],
                                               max_size=32 * 1024 * 1024)
             if tried:

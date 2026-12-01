@@ -91,18 +91,29 @@ def test_resume_failure_modes() -> None:
     """
     tmp = tempfile.mkdtemp()
     counter = os.path.join(tmp, "n")
-    fake = os.path.join(tmp, "fakecodex.sh")
+    fake = os.path.join(tmp, "fakecodex.py")
 
-    def make(stderr_text: str) -> str:
+    def make(stderr_text: str) -> list[str]:
+        """造一个「一定失败」的假 codex，返回能直接拼进 codex_cmd 的命令头。
+
+        用 Python 脚本而不是 `#!/bin/sh` 脚本：Windows 上 create_subprocess_exec
+        跑不了 shell 脚本，会报 WinError 193，这个测试就变成只在 macOS 上能过。
+        """
         with open(fake, "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\n")
-            f.write(f'echo "$(( $(cat {counter} 2>/dev/null || echo 0) + 1 ))" > {counter}\n')
-            f.write(f'echo "{stderr_text}" >&2\n')
-            f.write("exit 1\n")
-        os.chmod(fake, 0o755)
+            f.write("import sys\n")
+            f.write(f"open({counter!r}, 'a', encoding='utf-8').write('x')\n")
+            f.write(f"sys.stderr.write({stderr_text!r} + '\\n')\n")
+            f.write("sys.exit(1)\n")
         if os.path.exists(counter):
             os.remove(counter)
-        return fake
+        return [sys.executable, fake]
+
+    def calls() -> int:
+        try:
+            with open(counter, encoding="utf-8") as f:
+                return len(f.read())
+        except OSError:
+            return 0
 
     base = {
         "sessions": {"codex": {"id": "th_keep"}},
@@ -111,24 +122,24 @@ def test_resume_failure_modes() -> None:
     }
 
     # 1) 403：不该重试，thread id 必须还在
-    cfg = dict(base, codex_cmd=[make("unexpected status 403 Forbidden: 预扣费额度失败"), "exec", "{prompt}"])
+    cfg = dict(base, codex_cmd=make("unexpected status 403 Forbidden: 预扣费额度失败") + ["exec", "{prompt}"])
     s = sessions.DuplexSession("codex", cfg)
     ok = asyncio.run(s.run("hi", None))[1]
-    calls = int(open(counter).read().strip())
+    n = calls()
     assert not ok
-    assert calls == 1, f"403 竟然重试了 {calls} 次"
+    assert n == 1, f"403 竟然重试了 {n} 次"
     assert s.thread_id == "th_keep", f"绑定被抹掉了：{s.thread_id!r}"
-    print(f"[5/8] 403 不重试、绑定保住（调了 {calls} 次）")
+    print(f"[5/8] 403 不重试、绑定保住（调了 {n} 次）")
 
     # 2) thread 失效：允许换新会话重试一次
-    cfg = dict(base, codex_cmd=[make("Error: no rollout found for thread th_keep"), "exec", "{prompt}"])
+    cfg = dict(base, codex_cmd=make("Error: no rollout found for thread th_keep") + ["exec", "{prompt}"])
     s = sessions.DuplexSession("codex", cfg)
     ok = asyncio.run(s.run("hi", None))[1]
-    calls = int(open(counter).read().strip())
+    n = calls()
     assert not ok
-    assert calls == 2, f"thread 失效应该重试一次，实际 {calls} 次"
+    assert n == 2, f"thread 失效应该重试一次，实际 {n} 次"
     assert s.thread_id == "", f"失效后应丢弃 id，实际 {s.thread_id!r}"
-    print(f"[6/8] thread 失效才重开会话（调了 {calls} 次）")
+    print(f"[6/8] thread 失效才重开会话（调了 {n} 次）")
 
     # 3) 关键词判据本身
     assert sessions._stale_thread("no rollout found")
@@ -146,10 +157,16 @@ async def test_cdp_guard() -> None:
     })
     await driver.connect()
     try:
+        # 先确认真的连到了 mock 页面。否则标题读成空字符串也会「不符就中止」，
+        # 测试照样绿，但校验其实一次都没生效过（Chrome 启动瞬间的 about:blank 就踩过这个坑）。
+        cur = (await driver.eval(driver._read_js("h3")) or "").strip()
+        assert "Mock Agent Panel" in cur, f"没连到 mock 页面，读到的是 {cur[:40]!r}"
+
         try:
             await driver.ask("这条不该发出去")
         except RuntimeError as exc:
             assert "不是约定的" in str(exc), exc
+            assert "(空)" not in str(exc), f"标题读成空，校验形同虚设：{exc}"
             print("[8/8] 会话不符时被拦下：", str(exc)[:46])
         else:
             raise AssertionError("标题不符却没有中止，说明校验没生效")
