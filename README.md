@@ -12,11 +12,21 @@
 
 | 平台 | 文件 | 怎么用 |
 |---|---|---|
-| Windows | `AgentRoom-2.0.1-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
+| Windows | `AgentRoom-2.2.0-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
 | macOS | `AgentRoom-2.2.0-mac.dmg` | 拖进「应用程序」，双击即用。自带 Python 运行时和依赖，不需要装 Python，不需要联网装依赖 |
-| 安卓 | `AgentRoom-2.0.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
+| 安卓 | `AgentRoom-2.2.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
 
-macOS 那个包没有开发者签名：右键 → 打开，或先执行 `xattr -cr "Agent Room.app"`。
+> **macOS 第一次打开会被系统拦一次**，提示「Apple 无法验证"Agent Room"是否包含可能危害 Mac 安全或泄漏隐私的恶意软件」。这不是病毒，是没交苹果的签名钱。任选一种放行：
+>
+> ```bash
+> xattr -cr "/Applications/Agent Room.app"    # 最省事
+> ```
+>
+> 或者「系统设置 → 隐私与安全性 → 仍要打开」（macOS 15 起右键「打开」已不再生效）。
+>
+> **为什么绕不过去**：下载的包会被打上 `com.apple.quarantine` 标记，Gatekeeper 对「有标记 + 没有 Developer ID 签名」的组合一律拦截；本项目的包是 PyInstaller 的 ad-hoc 签名，所以中招。**Homebrew 也不管用**——`brew install --cask` 装出来的包同样带隔离标记（本机的 Inkscape、Clash Verge 都有），它们能开只是因为签名并公证过。
+>
+> 要让所有人双击即开，唯一办法是 Apple Developer Program（$99/年）+ Developer ID 签名 + `notarytool` 公证。
 
 macOS 有两个包，别搞混：
 
