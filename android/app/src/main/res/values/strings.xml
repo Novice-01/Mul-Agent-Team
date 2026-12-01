@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Room</string>
+
+    <string name="setup_title">连接到你的电脑</string>
+    <string name="settings_title">服务器设置</string>
+    <string name="save">保存</string>
+    <string name="cancel">取消</string>
+
+    <string name="hint_url">服务器地址</string>
+    <string name="hint_url_note">例如 192.168.1.5:8090</string>
+    <string name="hint_token">访问口令</string>
+    <string name="hint_where">口令在服务端 config.json 的 token 字段里。\n面板（概览 → 访问口令）里可以直接复制。</string>
+
+    <string name="action_refresh">刷新</string>
+    <string name="action_copy">复制访问地址</string>
+    <string name="action_settings">服务器设置</string>
+
+    <string name="err_url_empty">先填服务器地址</string>
+    <string name="copied">地址已复制</string>
+
+    <string name="error_unknown">未知错误</string>
+    <string name="error_body">连不上服务端\n\n%1$s\n%2$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）\n\n改完点右上角「服务器设置」，或下拉重试。</string>
+</resources>

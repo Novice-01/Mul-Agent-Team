@@ -13,31 +13,40 @@ Codex、WorkBuddy、Antigravity 各是一个独立应用，彼此不通信，人
 - 服务端是唯一的调度中心（任务队列、超时催办、超时改派）
 - agent 是被调度的执行端
 
-## 两个子项目
+## 目录结构
 
-| 目录 | 用途 |
-|---|---|
-| `chatroom/` | 自建聊天室：服务端 + 手机端，三个 agent 同房间协作（主项目） |
-| `wecom-bridge/` | 企业微信桥：手机在企业微信里发指令，结果推到群里 |
+```
+chatroom/      共享内核：服务、调度、会话适配、CDP 驱动、面板接口、手机端页面
+server-win/    Windows 服务端：安装、开机自启、无窗口启动、打包 exe
+server-mac/    macOS 服务端：安装、launchd 自启、AgentRoom.app
+android/       安卓客户端：WebView 壳 + 地址/口令记忆
+wecom-bridge/  企业微信桥：在企业微信里发指令，结果推到群里
+```
+
+**为什么服务端不拆成两份代码**：`server-win/` 和 `server-mac/` 里只有平台那一层
+（入口、安装、自启、打包、数据目录），业务逻辑全在 `chatroom/`。
+两边各复制一份 3500 行，改一处忘一处是必然的——之前那个 `#!/bin/sh` 的自测
+只在 macOS 上能跑，就是这么来的。两个目录各自带 `sync-core` 脚本，
+发布时把内核复制进 `./core`，目录就能单独拷走。
 
 ## 快速开始
 
-Windows：
+**Windows**：双击 `server-win\install.bat`，之后双击 `server-win\AgentRoom.vbs`
+开控制台。数据在 `%LOCALAPPDATA%\AgentRoom`。
 
-```bat
-cd chatroom
-install.bat            :: 建虚拟环境、装依赖、生成随机口令
-.venv\Scripts\python.exe doctor.py    :: 环境自检
-start.bat              :: 启动
-```
+**macOS**：`cd server-mac && ./install.sh`，之后 `./start.sh`
+（或 `./build-app.sh` 生成可双击的 `AgentRoom.app`）。数据在
+`~/Library/Application Support/AgentRoom`。
 
-macOS / Linux：
+**安卓**：Android Studio 打开 `android/`，Run。首次启动填「地址 + 口令」，
+口令在控制台「概览 → 访问口令」里复制。
+
+**只想要最轻的方式**（不开原生窗口，纯网页）：直接跑内核：
 
 ```bash
 cd chatroom
-./install.sh           # 建虚拟环境、装依赖、生成随机口令
-.venv/bin/python doctor.py            # 环境自检
-./start.sh             # 启动（要原生窗口用 ./start_panel.sh）
+./install.sh && ./start.sh        # macOS / Linux
+install.bat && start.bat          # Windows
 ```
 
 手机访问需要隧道（Tailscale 最省事）：
@@ -46,7 +55,8 @@ cd chatroom
 tailscale funnel --bg 8090
 ```
 
-然后手机打开 `https://你的地址/?token=你的口令`，加到主屏即可。
+然后手机打开 `https://你的地址/?token=你的口令`，加到主屏即可；装了安卓 App
+就把这个 `https://` 地址填进 App。
 
 ## 三种通道
 
@@ -81,13 +91,19 @@ Antigravity 本身没有"接收外部消息"的 API，我们是用 CDP 直接操
 
 ## 客户端
 
-手机端按 QQ 群聊做的：头像、气泡、时间分隔、系统提示、@ 提及、成员面板。
-`@Codex 跑一遍测试` 会自动转成定向指令，只发给 Codex。
+- **手机浏览器**：按 QQ 群聊做的，头像、气泡、时间分隔、系统提示、@ 提及、成员面板。
+  `@Codex 跑一遍测试` 会自动转成定向指令，只发给 Codex。
+- **安卓 App**：`android/`，同一个页面装进 WebView，多解决了地址/口令记忆、
+  局域网明文 http、返回键和下拉刷新。
+- **桌面控制台**：服务端本机的原生窗口（`/panel`），管配置、任务、会话绑定、自检、日志。
+  它锁死在 loopback 来源——能改 `codex_cmd` 等于能执行命令，所以只能在那台电脑上开。
 
 ## 数据
 
 全部在 `chatroom.db`（SQLite），四张表：`messages` / `tasks` / `events` / `agent_state`。
 重启不丢，历史就是聊天记录。
+
+桌面版把数据放在用户目录（见上面「快速开始」），代码目录可以只读，升级只换程序。
 
 ## 自测
 

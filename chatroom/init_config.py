@@ -16,7 +16,9 @@ import socket
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 EXAMPLE = os.path.join(BASE, "config.example.json")
-TARGET = os.path.join(BASE, "config.json")
+# 打包成桌面软件时配置放在用户数据目录（见 server-mac / server-win），
+# 所以这里要认 CHATROOM_CONFIG，不能写死在代码目录里。
+TARGET = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json")
 
 
 def port_free(port: int) -> bool:
