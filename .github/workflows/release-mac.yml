@@ -19,10 +19,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Show version
+        id: version
         run: |
           VER="$(cat VERSION)"
           echo "VERSION=$VER"
           test -n "$VER"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Build .app bundle
         run: python3 packaging/build_mac.py
