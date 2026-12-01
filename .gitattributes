@@ -1,0 +1,20 @@
+# 跨平台行尾：Windows 的 core.autocrlf 会把 .sh 变成 CRLF，
+# 到了 macOS 上就是 `/usr/bin/env bash^M: bad interpreter`。
+# 脚本强制 LF，批处理强制 CRLF，其余交给 git 自己判断。
+* text=auto
+
+*.sh       text eol=lf
+*.command  text eol=lf
+*.py       text eol=lf
+*.kts      text eol=lf
+*.xml      text eol=lf
+*.json     text eol=lf
+*.md       text eol=lf
+
+*.bat      text eol=crlf
+*.vbs      text eol=crlf
+*.cmd      text eol=crlf
+
+*.png      binary
+*.icns     binary
+*.ico      binary
