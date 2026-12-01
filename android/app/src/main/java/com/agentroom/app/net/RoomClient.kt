@@ -201,7 +201,9 @@ class RoomClient(baseUrl: String, token: String,
                 val id = o.optLong("id")
                 val t = o.optString("text")
                 val fmt = o.optString("fmt", "plain").ifEmpty { "plain" }
-                val steps = Json.steps(o.optJSONArray("steps"))
+                // final 帧带的是数组，要走 stepList；steps() 收的是 meta（对象或字符串），
+                // 传数组进去只会得到空列表——之前「执行过程」在安卓端一直是空的就为这个。
+                val steps = Json.stepList(o.optJSONArray("steps"))
                 post { listener?.onFinal(id, t, fmt, steps) }
             }
             "agents" -> {

@@ -39,6 +39,15 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:visibility="gone" />
+
+        <!-- 自己发的东西不会「思考中」，这个视图留着同样只为结构一致 -->
+        <TextView
+            android:id="@+id/think"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#D8E3F8"
+            android:textSize="13sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView

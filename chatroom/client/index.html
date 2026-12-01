@@ -58,9 +58,22 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 .msg.me .bubble::after{content:"";position:absolute;right:-6px;top:11px;width:0;height:0;
   border:6px solid transparent;border-left-color:var(--qq);border-right:0}
 
-.cur{display:inline-block;width:2px;height:1em;background:currentColor;opacity:.45;
-  vertical-align:-2px;animation:blink 1s steps(2) infinite;margin-left:1px}
-@keyframes blink{50%{opacity:0}}
+/* 思考中：三个点上下呼吸 + 文字。
+   做成动画而不是静态的「…」，是因为这两件事在屏幕上必须分得开：
+   一点动静都没有是「卡住了」，有节奏地动才是「它还在想」。 */
+.think{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#9aa0a8;
+  line-height:1;vertical-align:1px}
+.think b{width:5px;height:5px;border-radius:50%;background:#b6bcc6;
+  animation:think 1.3s infinite ease-in-out}
+.think b:nth-child(2){animation-delay:.16s}
+.think b:nth-child(3){animation-delay:.32s}
+.think i{font-style:normal;margin-left:3px}
+@keyframes think{
+  0%,60%,100%{opacity:.3;transform:translateY(0)}
+  30%{opacity:1;transform:translateY(-3px)}
+}
+/* 已经有正文时的提示：挂在气泡外面，不去搅正文，也不改气泡高度里的文字流 */
+.thinkline{display:inline-flex;align-self:flex-start;margin:6px 2px 0}
 
 /* ---------------------------------------------------------------- 渲染后的正文
    只有 fmt=markdown 的气泡才会挂 .md 类；纯文本仍然走 pre-wrap，
@@ -308,11 +321,6 @@ function makeMsg(m){
   const bub = document.createElement('div');
   bub.className = 'bubble';
   paint(bub, m);
-  if (!m.content) {
-    const c = document.createElement('i');
-    c.className = 'cur';
-    bub.appendChild(c);
-  }
   col.appendChild(bub);
   addActs(col, m);
 
@@ -321,6 +329,15 @@ function makeMsg(m){
 
   list.appendChild(el);
   nodes.set(m.id, el);
+
+  // meta.stream 是服务端说的「这条还在跑」。刷新页面重连时也靠它，
+  // 否则一条还没说完的消息会被当成说完了的空消息，看着像 bug。
+  const meta = parseMeta(m);
+  if (meta && meta.stream) {
+    el.dataset.live = '1';
+    showThink(m.id);     // 刚派下去：先按思考态显示，不用等 1.5 秒
+    armThink(m.id);      // 万一是重连后才接上，沉默久了也要能重新亮起来
+  }
 
   if (atBottom) stick();
   else { unread++; jump.textContent = `${unread} 条新消息 ↓`; jump.classList.add('on'); }
@@ -456,16 +473,95 @@ function fallback(text, done){
   ta.remove();
 }
 
+/* ---------------------------------------------------------------- 思考中
+   什么时候该出现：消息已经建好、任务还在跑，但客户端手里没有新内容。
+   两种情形，其实是一件事——
+     a) 一个字都还没出（模型在推理）；
+     b) 上面已经有内容，但沉默超过 1.5 秒（在想下一步、或者命令正在跑）。
+   反过来，chunk 一进来就立刻收起：文字在流动的时候它只是噪音。
+
+   为什么不用服务端下发状态：服务端只知道「有没有内容」，而「有没有内容」客户端
+   自己也看得见。多一个协议字段就多一处会不同步的地方，这里不值得。
+*/
+const THINK_MS = 1500;
+const thinkTimers = new Map();
+
+function thinkNode(){
+  const s = document.createElement('span');
+  s.className = 'think';
+  s.innerHTML = '<b></b><b></b><b></b>';
+  const t = document.createElement('i');
+  t.textContent = '思考中';
+  s.appendChild(t);
+  return s;
+}
+
+/* 气泡里有没有「正文」。
+
+   不能直接看 bub.textContent：气泡里那张「思考中」的动画自己就带三个字，
+   拿它当正文的话，动画会永远删不掉（删之前一看「有字」就收手了）。
+*/
+function hasContent(bub){
+  for (const n of bub.childNodes) {
+    if (n.nodeType === 1 && n.classList.contains('think')) continue;
+    if ((n.textContent || '').trim()) return true;
+  }
+  return false;
+}
+
+function showThink(id){
+  const el = nodes.get(id);
+  if (!el || el.dataset.live !== '1') return;
+  const col = el.querySelector('.col');
+  const bub = col && col.querySelector('.bubble');
+  if (!bub || col.querySelector('.think')) return;   // 已经挂着了（气泡里或气泡下）
+
+  // 气泡还空着：把动画放进气泡本身，这样它连着左边的小尖角都是气泡的样子，
+  // 而不是「一个空气泡加一行灰字」。
+  if (!hasContent(bub)) {
+    bub.appendChild(thinkNode());
+    return;
+  }
+  // 有正文了：挂到气泡下面，别去插队正文
+  const line = thinkNode();
+  line.classList.add('thinkline');
+  col.appendChild(line);
+}
+
+function hideThink(id){
+  const el = nodes.get(id);
+  if (!el) return;
+  const sp = el.querySelector('.think');
+  if (!sp) return;
+  const bub = el.querySelector('.bubble');
+  // 只在「气泡里除了动画没别的东西」时删它；正文里的一概不碰
+  if (sp.parentElement === bub && hasContent(bub)) return;
+  sp.remove();
+}
+
+function armThink(id){
+  killThink(id);
+  thinkTimers.set(id, setTimeout(() => {
+    thinkTimers.delete(id);
+    showThink(id);
+  }, THINK_MS));
+}
+
+function killThink(id){
+  const t = thinkTimers.get(id);
+  if (t) { clearTimeout(t); thinkTimers.delete(id); }
+}
+
 function chunk(id, text){
   const el = nodes.get(id);
   if (!el) return;
   const bub = el.querySelector('.bubble');
   if (!bub) return;
-  const cur = bub.querySelector('.cur');
-  if (cur) cur.remove();
+  hideThink(id);                 // 有正文了，动画先撤，免得夹在文字里
   // 流式阶段一律纯文本：这时候 markdown 还是半截的（``` 没闭合、表格没对齐），
   // 边收边渲染会让整段样式反复横跳。等 final 到了再一次性渲染。
   bub.appendChild(document.createTextNode(text));
+  armThink(id);                  // 再沉默 1.5 秒又会出现：它可能在想下一句
   if (atBottom) stick();
 }
 
@@ -475,6 +571,9 @@ function final(id, text, fmt, steps){
   const col = el.querySelector('.col');
   const bub = el.querySelector('.bubble');
   if (!bub) return;
+  killThink(id);
+  hideThink(id);
+  delete el.dataset.live;        // 说完了，之后不再有思考态
   const m = { content: text, fmt: fmt || 'plain', meta: { steps: steps || [] } };
   bub.dataset.look = 'rich';
   paint(bub, m);
@@ -608,6 +707,9 @@ input.addEventListener('input', () => {
 function clearList(){
   list.querySelectorAll('.msg,.sys,.ts,.newdiv').forEach(n => n.remove());
   nodes.clear(); lastTs = 0;
+  // 列表都清了，还留着计时器就会去戳已经不在的节点
+  thinkTimers.forEach(t => clearTimeout(t));
+  thinkTimers.clear();
 }
 
 function connect(){

@@ -14,6 +14,12 @@ data class Msg(
     val fmt: String = "plain",
     /** 过程步骤（命令、文件改动、思考），已是一条条待折叠的条目 */
     val steps: List<Step> = emptyList(),
+    /**
+     * 还在流式输出（服务端 meta.stream）。
+     * 重连或冷启动时靠它把「这条还没说完」认出来——只看 content 是不是空的会误判
+     * 一条真的没有输出的旧消息。
+     */
+    val live: Boolean = false,
 ) {
     val mine: Boolean get() = sender == "me"
     val isSystem: Boolean get() = kind == "system"
@@ -46,18 +52,19 @@ object Json {
         kind = o.optString("kind", "agent"),
         content = o.optString("content", ""),
         fmt = o.optString("fmt", "plain").ifEmpty { "plain" },
-        steps = steps(o.opt("meta")),
+        steps = stepList(metaObj(o.opt("meta"))?.optJSONArray("steps")),
+        live = metaObj(o.opt("meta"))?.optBoolean("stream", false) ?: false,
     )
 
     /** meta 可能是对象，也可能是服务端原样存的 JSON 字符串，两种都要认。 */
-    fun steps(meta: Any?): List<Step> {
-        val obj = when (meta) {
-            is JSONObject -> meta
-            is String -> if (meta.isBlank()) null else runCatching { JSONObject(meta) }.getOrNull()
-            else -> null
-        } ?: return emptyList()
-        return stepList(obj.optJSONArray("steps"))
+    fun metaObj(meta: Any?): JSONObject? = when (meta) {
+        is JSONObject -> meta
+        is String -> if (meta.isBlank()) null else runCatching { JSONObject(meta) }.getOrNull()
+        else -> null
     }
+
+    fun steps(meta: Any?): List<Step> =
+        stepList(metaObj(meta)?.optJSONArray("steps"))
 
     /** final 帧直接带 steps 数组，和历史消息里 meta.steps 走同一套解析 */
     fun stepList(arr: JSONArray?): List<Step> {

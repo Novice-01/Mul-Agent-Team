@@ -1,0 +1,225 @@
+"""界面自测：在真浏览器里跑真正的页面脚本，验证「思考中」的显示时机。
+
+为什么不用 jsdom：这东西的意义就在于「真浏览器里的 CSS + 真事件循环」。
+用 DOM 桩去测，测的是我自己写的桩，不是页面。
+
+为什么不用真 agent：这里要验的是「消息在跑、但还没有新内容」这一个状态，
+它完全可以由页面自己的函数造出来（makeMsg / chunk / final 都是全局函数）。
+起一个会慢慢说话的假 agent 只会让这个测试变慢、变不稳。
+
+运行：
+    python ui_selftest.py
+需要本机有 Chrome/Chromium（或设 CHROME 环境变量）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+import websockets
+
+from drivers import find_chrome  # noqa: E402
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CLIENT = os.path.join(BASE_DIR, "client")
+HTTP_PORT = 18093
+CDP_PORT = 9246        # 别用 9222/9223：那是真的浏览器/CDP 端口
+CHROME = find_chrome()
+
+
+class Handler(SimpleHTTPRequestHandler):
+    """静态目录 + 一个假的 /api/state。
+
+    真有这个接口，页面 boot() 才会正常走完；不然它会在控制台上反复重连，
+    虽然不影响 DOM，但会把「是不是页面自己出错了」搞混。
+    """
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/state"):
+            body = json.dumps({"messages": [], "agents": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+    def log_message(self, *args) -> None:  # 别把访问日志刷到自测输出里
+        pass
+
+
+def serve() -> ThreadingHTTPServer:
+    handler = functools.partial(Handler, directory=CLIENT)
+    httpd = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def launch_chrome(user_dir: str) -> subprocess.Popen:
+    return subprocess.Popen([
+        CHROME,
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        f"--remote-debugging-port={CDP_PORT}",
+        f"--user-data-dir={user_dir}",
+        f"http://127.0.0.1:{HTTP_PORT}/index.html",
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wait_target(seconds: int = 20) -> str:
+    """等页面出现，返回它的 webSocketDebuggerUrl。
+
+    只判断「端口通了」不够：端口可能被别的浏览器占着，那样测的就不是本页。
+    """
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json", timeout=1) as r:
+                targets = json.loads(r.read().decode("utf-8"))
+            for t in targets:
+                if t.get("type") == "page" and "index.html" in (t.get("url") or ""):
+                    return t["webSocketDebuggerUrl"]
+        except Exception:
+            pass
+        time.sleep(0.3)
+    raise SystemExit("页面没起来：检查 Chrome 是否能启动、端口是否被占")
+
+
+class Page:
+    """够用就好的 CDP 客户端：只需要 evaluate。"""
+
+    def __init__(self, ws) -> None:
+        self.ws = ws
+        self._id = 0
+
+    async def call(self, method: str, params: dict | None = None) -> dict:
+        self._id += 1
+        mid = self._id
+        await self.ws.send(json.dumps({
+            "id": mid, "method": method, "params": params or {},
+        }))
+        while True:
+            msg = json.loads(await self.ws.recv())
+            if msg.get("id") != mid:
+                continue
+            if "error" in msg:
+                raise RuntimeError(f"CDP {method}: {msg['error']}")
+            return msg.get("result", {})
+
+    async def eval(self, js: str):
+        res = await self.call("Runtime.evaluate", {
+            "expression": js, "returnByValue": True, "awaitPromise": True,
+        })
+        if res.get("exceptionDetails"):
+            raise RuntimeError(res["exceptionDetails"].get("text") or "JS 抛异常")
+        return res.get("result", {}).get("value")
+
+    async def sleep(self, ms: int) -> None:
+        await self.eval(f"new Promise(r => setTimeout(r, {ms}))")
+
+    async def ready(self, seconds: float = 20) -> None:
+        """等页面真正加载完。
+
+        刚连上 CDP 时页面可能正在从 about:blank 导航到目标地址，
+        这时候求值会报「Execution context was destroyed」——必须重试，
+        而且重试的等待要放在 Python 侧（JS 侧的执行环境刚被销毁了）。
+        """
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                if await self.eval(
+                    "document.readyState === 'complete' && typeof makeMsg === 'function'"
+                ):
+                    return
+            except Exception:
+                pass        # 上下文重建中，等下一轮
+            await asyncio.sleep(0.2)
+        raise SystemExit("页面脚本没加载出来")
+
+
+# 造一条「正在跑、还没有正文」的消息，和服务端 add_message(meta={"stream": True}) 同形
+MAKE = """
+makeMsg({id: 99001, ts: Date.now()/1000, sender: 'codex', kind: 'agent',
+         content: '', fmt: 'plain', meta: {stream: true}});
+!!document.querySelector('.msg .bubble .think')
+"""
+
+COUNT_THINK = "document.querySelectorAll('.think').length"
+COUNT_LINE = "document.querySelectorAll('.thinkline').length"
+BUBBLE_TEXT = "(document.querySelector('.msg .bubble') || {}).textContent || ''"
+
+
+def check(name: str, got, want) -> None:
+    ok = got == want
+    print(f"  {'ok' if ok else 'FAIL'}  {name}")
+    if not ok:
+        raise AssertionError(f"{name}: 期望 {want!r}，实际 {got!r}")
+
+
+async def run() -> None:
+    ws_url = wait_target()
+    async with websockets.connect(ws_url, max_size=8 * 1024 * 1024) as ws:
+        page = Page(ws)
+        # 页面脚本是否就绪（makeMsg 是全局函数，直接调）
+        await page.ready()
+
+        # 1. 消息刚建：一个字都没有，应该立刻是思考态（不用等 1.5 秒）
+        check("新建的消息立刻显示思考中", await page.eval(MAKE), True)
+        check("气泡里只有动画，没有空盒子 + 灰字", await page.eval(COUNT_LINE), 0)
+
+        # 2. 来了一行：动画必须让位给正文
+        await page.eval("chunk(99001, '$ npm test\\n')")
+        check("收到内容后思考态立刻收起", await page.eval(COUNT_THINK), 0)
+        check("内容真的写进了气泡", (await page.eval(BUBBLE_TEXT)).strip(), "$ npm test")
+
+        # 3. 之后沉默：1.5 秒后应该重新亮起来（命令在跑、模型在想）
+        await page.sleep(1700)
+        check("沉默超过 1.5 秒后重新显示", await page.eval(COUNT_THINK), 1)
+        check("这时挂在气泡外面，不搅正文", await page.eval(COUNT_LINE), 1)
+
+        await page.eval("chunk(99001, '正在跑…\\n')")
+        check("又来内容，气泡下的提示收起", await page.eval(COUNT_LINE), 0)
+
+        # 4. 收尾：说完了就不该再有思考态，而且不该被 1.5 秒后重新点亮
+        await page.eval("final(99001, '## 结果\\n\\n好了', 'markdown', [])")
+        check("final 之后没有思考态", await page.eval(COUNT_THINK), 0)
+        await page.sleep(1700)
+        check("final 之后不会再冒出来", await page.eval(COUNT_THINK), 0)
+        check("markdown 真的渲染了", await page.eval(
+            "!!document.querySelector('.msg .bubble.md h2')"), True)
+
+
+def main() -> None:
+    if not CHROME:
+        raise SystemExit("没找到 Chrome/Chromium，装一个或设 CHROME 环境变量指向可执行文件")
+    httpd = serve()
+    user_dir = tempfile.mkdtemp()
+    chrome = launch_chrome(user_dir)
+    try:
+        asyncio.run(run())
+    finally:
+        chrome.terminate()
+        try:
+            chrome.wait(timeout=10)
+        except Exception:
+            chrome.kill()
+        httpd.shutdown()
+    print("界面自测全部通过")
+
+
+if __name__ == "__main__":
+    main()

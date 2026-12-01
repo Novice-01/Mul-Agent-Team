@@ -1,6 +1,8 @@
 package com.agentroom.app
 
 import android.content.res.ColorStateList
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -35,6 +37,17 @@ class ChatAdapter(
         private const val TIME_GAP = 5 * 60.0
 
         const val PAYLOAD_TEXT = 1
+        const val PAYLOAD_THINK = 2
+
+        /**
+         * 沉默多久才亮出「思考中」。
+         * 太短的话，正常逐行吐字之间会一闪一闪，反而像坏了；1.5 秒只会在
+         * 真的停住（模型在推理、命令在跑）时出现。
+         */
+        private const val THINK_AFTER = 1500L
+
+        /** 点点的呼吸间隔 */
+        private const val THINK_TICK = 450L
 
         /** 头像底色，按名字散列，同一个人永远是同一个颜色 */
         private val PALETTE = intArrayOf(
@@ -67,9 +80,28 @@ class ChatAdapter(
     private val rows = ArrayList<Row>()
     private val index = HashMap<Long, Int>()
 
+    // ------------------------------------------------------------ 思考态
+    //
+    // 判断依据只有「还有没有新内容」，服务端没有额外的状态字段可依赖，
+    // 也不需要：内容有没有动，客户端自己看得见。
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** 还在流式输出的消息 */
+    private val live = HashSet<Long>()
+
+    /** 此刻正显示「思考中」的消息 */
+    private val thinking = HashSet<Long>()
+
+    /** 每条消息的沉默计时器，chunk 一来就要能取消掉 */
+    private val thinkTimers = HashMap<Long, Runnable>()
+
+    private var dots = 0
+    private var ticker: Runnable? = null
+
     // ------------------------------------------------------------ 数据
 
     fun replaceAll(list: List<Msg>) {
+        resetStream()
         rows.clear()
         index.clear()
         var lastTs = -1.0
@@ -79,6 +111,7 @@ class ChatAdapter(
             appendRow(m)
         }
         notifyDataSetChanged()
+        if (thinking.isNotEmpty()) startTicker()
     }
 
     fun append(m: Msg) {
@@ -90,6 +123,7 @@ class ChatAdapter(
         }
         val at = appendRow(m)
         notifyItemInserted(at)
+        if (thinking.isNotEmpty()) startTicker()
     }
 
     private fun appendRow(m: Msg): Int {
@@ -101,6 +135,11 @@ class ChatAdapter(
         rows.add(Row(type, m, m.ts))
         val at = rows.size - 1
         index[m.id] = at
+        // 刚派下去的消息：先按思考态显示，不用等满 1.5 秒——这时候它一定是空的
+        if (m.live) {
+            live.add(m.id)
+            thinking.add(m.id)
+        }
         return at
     }
 
@@ -112,21 +151,83 @@ class ChatAdapter(
         val next = if (append) old.content + text else text
         if (next == old.content) return
         row.msg = old.copy(content = next)
+        live.add(id)
+        dropThink(id)                 // 有正文了，动画先撤
         notifyItemChanged(at, PAYLOAD_TEXT)
+        armThink(id)                  // 再沉默 1.5 秒又会亮：它可能在想下一句
     }
 
     /** 收到 final：换成服务端定的格式和过程步骤，普通重绑（要重建富文本视图） */
     fun finish(id: Long, text: String, fmt: String, steps: List<Step>) {
         val at = index[id] ?: return
         val old = rows[at].msg ?: return
-        rows[at].msg = old.copy(content = text, fmt = fmt, steps = steps)
+        live.remove(id)
+        thinkTimers.remove(id)?.let { handler.removeCallbacks(it) }
+        thinking.remove(id)
+        // live 一起改掉：这条已经说完了，下次重绑不该再挂思考态
+        rows[at].msg = old.copy(content = text, fmt = fmt, steps = steps, live = false)
         notifyItemChanged(at)
     }
 
     fun clear() {
+        resetStream()
         rows.clear()
         index.clear()
         notifyDataSetChanged()
+    }
+
+    // ------------------------------------------------------------ 思考态实现
+
+    /** 列表整个换掉时，旧消息的计时器和状态都要作废，否则会去戳已经不存在的行 */
+    private fun resetStream() {
+        thinkTimers.values.forEach { handler.removeCallbacks(it) }
+        thinkTimers.clear()
+        live.clear()
+        thinking.clear()
+        ticker?.let { handler.removeCallbacks(it) }
+        ticker = null
+    }
+
+    private fun thinkLabel(): String = "思考中" + "·".repeat(dots % 4)
+
+    /** 静默地收起（不触发重绑），调用方一般紧接着就会整行刷新 */
+    private fun dropThink(id: Long) {
+        thinkTimers.remove(id)?.let { handler.removeCallbacks(it) }
+        thinking.remove(id)
+    }
+
+    private fun armThink(id: Long) {
+        thinkTimers.remove(id)?.let { handler.removeCallbacks(it) }
+        val r = Runnable { markThink(id) }
+        thinkTimers[id] = r
+        handler.postDelayed(r, THINK_AFTER)
+    }
+
+    private fun markThink(id: Long) {
+        thinkTimers.remove(id)
+        if (id !in live) return
+        val at = index[id] ?: return
+        if (!thinking.add(id)) return
+        notifyItemChanged(at, PAYLOAD_THINK)
+        startTicker()
+    }
+
+    /** 点点在动。没有动画的「思考中」和卡死长得一样，这个循环就是用来区分两者的 */
+    private fun startTicker() {
+        if (ticker != null) return
+        val r = object : Runnable {
+            override fun run() {
+                if (thinking.isEmpty()) {
+                    ticker = null
+                    return
+                }
+                dots++
+                for (id in thinking) index[id]?.let { notifyItemChanged(it, PAYLOAD_THINK) }
+                handler.postDelayed(this, THINK_TICK)
+            }
+        }
+        ticker = r
+        handler.postDelayed(r, THINK_TICK)
     }
 
     // ------------------------------------------------------------ 绑定
@@ -154,16 +255,19 @@ class ChatAdapter(
         position: Int,
         payloads: MutableList<Any>,
     ) {
-        if (payloads.contains(PAYLOAD_TEXT)) {
+        val m = rows[position].msg
+        if (payloads.contains(PAYLOAD_TEXT) && m != null && holder is MsgVH) {
             // 只改字，不动头像和名字：流式输出时每条 chunk 都走这里。
             // 流式阶段一律纯文本——markdown 这时候还是半截的（``` 没闭合），
             // 边收边渲染会让整块样式反复横跳。
-            val m = rows[position].msg
-            if (m != null && holder is MsgVH) {
-                holder.rich.visibility = View.GONE
-                holder.bubble.visibility = View.VISIBLE
-                holder.bubble.text = display(m)
-            }
+            holder.rich.visibility = View.GONE
+            holder.bubble.visibility = View.VISIBLE
+            holder.bubble.text = display(m)
+            applyThink(holder, m)
+            return
+        }
+        if (payloads.contains(PAYLOAD_THINK) && m != null && holder is MsgVH) {
+            applyThink(holder, m)
             return
         }
         bind(holder, rows[position])
@@ -200,9 +304,11 @@ class ChatAdapter(
             h.rich.removeAllViews()
             h.bubble.visibility = View.VISIBLE
             h.bubble.text = display(m)
+            applyThink(h, m)
             return
         }
 
+        h.think.visibility = View.GONE
         h.bubble.visibility = View.GONE
         h.rich.visibility = View.VISIBLE
         h.rich.removeAllViews()
@@ -216,6 +322,21 @@ class ChatAdapter(
             }
         }
         if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps))
+    }
+
+    /**
+     * 思考态。
+     *
+     * 一个字都没有的时候把气泡藏起来，只留动画——否则会出现「一个空盒子」
+     * 加上下面一行灰字，看着像渲染坏了。有正文就只加动画，气泡不动。
+     */
+    private fun applyThink(h: MsgVH, m: Msg) {
+        val on = m.id in thinking && !m.isMarkdown
+        h.think.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) h.think.text = thinkLabel()
+        if (!m.isMarkdown) {
+            h.bubble.visibility = if (on && m.content.isEmpty()) View.GONE else View.VISIBLE
+        }
     }
 
     /** agent 正在跑、还一个字没出的时候给个占位，不然是个空气泡 */
@@ -235,6 +356,7 @@ class ChatAdapter(
         val wrap: View = v.findViewById(R.id.bubbleWrap)
         val bubble: TextView = v.findViewById(R.id.bubble)
         val rich: LinearLayout = v.findViewById(R.id.rich)
+        val think: TextView = v.findViewById(R.id.think)
         val avatar: TextView = v.findViewById(R.id.avatar)
         val name: TextView? = if (mine) null else v.findViewById(R.id.name)
     }
