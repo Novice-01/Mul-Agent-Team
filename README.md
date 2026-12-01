@@ -4,7 +4,7 @@
 
 不依赖任何 IM 平台，不占用公网端口，所有对话落本地数据库。
 
-当前版本：**2.0.3**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
+当前版本：**2.2.1**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
 
 ## 下载安装
 
@@ -12,9 +12,12 @@
 
 | 平台 | 文件 | 怎么用 |
 |---|---|---|
-| Windows | `AgentRoom-2.2.0-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
-| macOS | `AgentRoom-2.2.0-mac.dmg` | 拖进「应用程序」，双击即用。自带 Python 运行时和依赖，不需要装 Python，不需要联网装依赖 |
-| 安卓 | `AgentRoom-2.2.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
+| Windows | `AgentRoom-<版本>-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
+| macOS | `AgentRoom-<版本>-mac.dmg` | 拖进「应用程序」，双击即用。自带 Python 运行时和依赖，不需要装 Python，不需要联网装依赖 |
+| 安卓 | `AgentRoom-<版本>.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
+
+三端的包总是同一版本、同时产出（CI 一次打齐），所以文件名里的版本号永远是当前
+`VERSION`。装哪个平台都不用管别的平台跟没跟上。
 
 > **macOS 第一次打开会被系统拦一次**，提示「Apple 无法验证"Agent Room"是否包含可能危害 Mac 安全或泄漏隐私的恶意软件」。这不是病毒，是没交苹果的签名钱。任选一种放行：
 >
