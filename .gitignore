@@ -44,3 +44,6 @@ Thumbs.db
 
 # UI 自动化库产生的日志
 @AutomationLog.txt
+
+# 打包产物（apk 不入库）
+dist/
