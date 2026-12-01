@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 import db
 import panel_api
 import sessions
+import tailscale_auth
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CLIENT = os.path.join(BASE, "client")
@@ -43,6 +44,13 @@ DEFAULT_CFG = {
     "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
     "drivers": {},
     "require_approval": True,
+    # 鉴权模式：token（默认）/ tailscale（只认 tailnet 身份）/ both（任一种）
+    "auth": {
+        "mode": "token",
+        "tailscale_cmd": "tailscale",
+        "allowed_users": [],
+        "cache_seconds": 10,
+    },
     "scheduler": {
         "enabled": True,
         "tick": 10,
@@ -60,6 +68,26 @@ if os.path.exists(CFG_PATH):
 
 TOKEN = CFG.get("token") or ""
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+# tailnet 身份鉴权。默认关着，老配置升上来不用改任何东西。
+def _auth_cfg() -> dict:
+    return {**DEFAULT_CFG["auth"], **(CFG.get("auth") or {})}
+
+
+AUTH_MODE = str(_auth_cfg().get("mode") or "token").lower()
+if AUTH_MODE not in ("token", "tailscale", "both"):
+    AUTH_MODE = "token"
+TS_AUTH = tailscale_auth.TailscaleAuth(
+    cmd=str(_auth_cfg().get("tailscale_cmd") or "tailscale"),
+    allowed_users=_auth_cfg().get("allowed_users") or (),
+    cache_seconds=float(_auth_cfg().get("cache_seconds") or 10),
+)
+
+
+def _trusted_tailnet(host: str) -> bool:
+    if AUTH_MODE not in ("tailscale", "both"):
+        return False
+    return TS_AUTH.is_trusted(host)
 
 # 危险指令提示。这只是「提醒确认」，不是沙箱——agent 自己生成的命令不走这里。
 # 原正则只认 rm -rf 这一种写法，rm -fr / rm -r -f 都能绕过去。
@@ -147,6 +175,17 @@ def apply_config(new_cfg: dict) -> None:
     CFG.update(merged)
     TOKEN = CFG.get("token") or ""
 
+    global AUTH_MODE
+    acfg = _auth_cfg()
+    AUTH_MODE = str(acfg.get("mode") or "token").lower()
+    if AUTH_MODE not in ("token", "tailscale", "both"):
+        AUTH_MODE = "token"
+    TS_AUTH.configure(
+        str(acfg.get("tailscale_cmd") or "tailscale"),
+        acfg.get("allowed_users") or (),
+        float(acfg.get("cache_seconds") or 10),
+    )
+
     SESSIONS.clear()
     SESSIONS.update({aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")})
 
@@ -163,7 +202,7 @@ def apply_config(new_cfg: dict) -> None:
 
 
 log_note(f"服务启动：端口 {CFG.get('port')}，工作目录 {CFG.get('workdir')}，"
-     f"成员 {', '.join(SESSIONS)}，token {'已设置' if TOKEN else '为空'}")
+     f"成员 {', '.join(SESSIONS)}，鉴权 {AUTH_MODE}，token {'已设置' if TOKEN else '为空'}")
 
 
 async def broadcast(payload: dict) -> None:
@@ -183,22 +222,36 @@ def _client_host(request: Request) -> str:
 
 
 def auth(request: Request) -> None:
-    """校验来源。
+    """校验 HTTP 请求来源。三种模式：
 
-    token 为空时以前是直接放行——服务一旦被隧道捅到公网，等于任何人都能
-    在这台机器上执行指令。现在改成「没配 token 就只认本机」，既不影响
-    本机调试，也不会把门敞着。
+      token      —— 只看 x-token（默认，老行为）
+      tailscale  —— 本机或 tailnet 成员，token 忽略
+      both       —— token 或 tailnet 成员，任一种通过
+
+    注意：配了 token 之后，连本机请求也必须带 token —— 面板自己会把
+    URL 里的 token 写到请求头里，这不是多余要求。
     """
     supplied = request.query_params.get("token") or request.headers.get("x-token") or ""
+    host = _client_host(request)
+    local = host in LOOPBACK
+
+    if AUTH_MODE == "tailscale":
+        if local or _trusted_tailnet(host):
+            return
+        raise HTTPException(status_code=403, detail="tailnet 身份未通过")
+
     if TOKEN:
-        if not secrets.compare_digest(str(supplied), str(TOKEN)):
-            raise HTTPException(status_code=401, detail="bad token")
+        if secrets.compare_digest(str(supplied), str(TOKEN)):
+            return
+        if AUTH_MODE == "both" and _trusted_tailnet(host):
+            return
+        raise HTTPException(status_code=401, detail="bad token")
+
+    if local:
         return
-    if _client_host(request) not in LOOPBACK:
-        raise HTTPException(
-            status_code=403,
-            detail="config.json 里没有设置 token，只接受本机请求；设置 token 后手机端才能访问",
-        )
+    if AUTH_MODE == "both" and _trusted_tailnet(host):
+        return
+    raise HTTPException(status_code=403, detail="未授权：需要 token 或 tailnet 身份")
 
 
 # ---------------------------------------------------------------- 客户端
@@ -239,15 +292,24 @@ async def state(request: Request):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
-    if TOKEN:
-        if not secrets.compare_digest(str(token), str(TOKEN)):
-            await ws.close(code=4401)
-            return
+    # WebSocket 的鉴权规则必须跟 HTTP 一模一样，不然 App 会出现
+    # 「HTTP 通了但收不到推送」这种最难查的半通状态。
+    host = (ws.client.host if ws.client else "") or ""
+    local = host in LOOPBACK
+    ok = False
+
+    if AUTH_MODE == "tailscale":
+        ok = local or _trusted_tailnet(host)
+    elif TOKEN:
+        ok = secrets.compare_digest(str(token), str(TOKEN)) or (
+            AUTH_MODE == "both" and _trusted_tailnet(host)
+        )
     else:
-        host = (ws.client.host if ws.client else "") or ""
-        if host not in LOOPBACK:
-            await ws.close(code=4403)
-            return
+        ok = local or (AUTH_MODE == "both" and _trusted_tailnet(host))
+
+    if not ok:
+        await ws.close(code=4401 if TOKEN and AUTH_MODE != "tailscale" else 4403)
+        return
     await ws.accept()
     HUB.add(ws)
     try:

@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-01
+
+### Added
+
+- **Tailscale 身份鉴权**：服务端 `auth.mode` 支持 `token` / `tailscale` / `both`。
+  `tailscale` 模式下用 `tailscale status --json` 把对端 IP 映射到 tailnet 用户，
+  手机登录 Tailscale 后不必再填共享口令；可配 `allowed_users` 限定账号。
+- 安卓设置弹窗增加「用 Tailscale 登录（不填口令）」开关。
+- 新增 `tailscale_auth_selftest.py` 与 `auth_mode_selftest.py`，两份都不需要真的装 Tailscale。
+
+### Notes
+
+- 鉴权查不到身份一律拒绝（fail closed）；Tailscale 没装 / 没登录时不会退化成放行。
+- 本机面板仍只认 127.0.0.1，不受新模式影响。
+- 用 Tailscale 直连时不要叠 Serve/Funnel：反代到 127.0.0.1 会绕过基于来源 IP 的判断。
+
+
 ## [2.0.0] - 2026-12-01
 
 ### Added
@@ -36,5 +53,6 @@
 - 打包后首次运行用 `sys.executable` 去跑 `init_config.py`，等于把 exe 自己重启一遍——改成进程内调用。
 - 打包后 `__file__` 指向 `_internal` 而不是 exe 目录，配置会写错地方——改用 `sys.executable` 定位。
 
-[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.0

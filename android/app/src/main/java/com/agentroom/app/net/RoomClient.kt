@@ -81,6 +81,8 @@ class RoomClient(baseUrl: String, token: String) {
     private fun wsUrl(): String {
         val proto = if (base.startsWith("https")) "wss" else "ws"
         val host = base.removePrefix("https://").removePrefix("http://")
+        // Tailscale 模式下没有 token，别发一个空 ?token= 过去迷惑日志
+        if (token.isEmpty()) return "$proto://$host/ws"
         return "$proto://$host/ws?token=${java.net.URLEncoder.encode(token, "UTF-8")}"
     }
 
@@ -115,7 +117,7 @@ class RoomClient(baseUrl: String, token: String) {
                 // 这两种重连一万次也没用，说清楚原因就停手。
                 val why = when (code) {
                     4401 -> "口令不对，检查访问口令"
-                    4403 -> "服务端没配 token，只允许本机访问"
+                    4403 -> "服务端拒绝：token 不对，或 tailnet 身份未通过"
                     else -> null
                 }
                 if (why != null) {

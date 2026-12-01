@@ -21,16 +21,26 @@ class ServerConfig(context: Context) {
         get() = sp.getString(KEY_TOKEN, "").orEmpty()
         set(value) = sp.edit().putString(KEY_TOKEN, value.trim()).apply()
 
+    /** 用 tailnet 身份代替口令：服务端 auth.mode=tailscale/both 时勾上 */
+    var useTailscale: Boolean
+        get() = sp.getBoolean(KEY_TS, false)
+        set(value) = sp.edit().putBoolean(KEY_TS, value).apply()
+
+    /** 真正发给服务端的口令。Tailscale 模式下为空，不往 URL、不往 header 里塞 */
+    val effectiveToken: String get() = if (useTailscale) "" else token
+
     val configured: Boolean get() = baseUrl.isNotBlank()
 
-    fun save(url: String, token: String) {
+    fun save(url: String, token: String, useTailscale: Boolean = false) {
         this.baseUrl = url
         this.token = token
+        this.useTailscale = useTailscale
     }
 
     companion object {
         private const val KEY_URL = "base_url"
         private const val KEY_TOKEN = "token"
+        private const val KEY_TS = "use_tailscale"
 
         /** 补协议、去尾部斜杠，让「192.168.1.5:8090」这种也能直接用 */
         fun normalize(raw: String): String {

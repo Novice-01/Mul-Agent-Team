@@ -4,7 +4,7 @@
 
 不依赖任何 IM 平台，不占用公网端口，所有对话落本地数据库。
 
-当前版本：**2.0.0**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
+当前版本：**2.0.1**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
 
 ## 下载安装
 
@@ -12,14 +12,39 @@
 
 | 平台 | 文件 | 怎么用 |
 |---|---|---|
-| Windows | `AgentRoom-2.0.0-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
-| macOS | `AgentRoom-2.0.0-mac.dmg` | 拖进「应用程序」。或用 `AgentRoom-2.0.0-mac.tar.gz`，解压后双击 `Agent Room.app` |
+| Windows | `AgentRoom-2.0.1-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
+| macOS | `AgentRoom-2.0.1-mac.dmg` | 拖进「应用程序」。或用 `AgentRoom-2.0.1-mac.tar.gz`，解压后双击 `Agent Room.app` |
 | 安卓 | `AgentRoom-2.0.0.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
 
 macOS 那个包没有开发者签名：右键 → 打开，或先执行 `xattr -cr "Agent Room.app"`。
 它第一次启动会自己装 Python 依赖（需要联网），之后秒开。
 
 只要源码就 clone 仓库；只要安装包就去 Releases，**二进制不进版本库**。
+
+## 用 Tailscale 登录（免口令）
+
+服务端 `config.json` 里把鉴权切到 tailnet 身份：
+
+```json
+"auth": {
+  "mode": "tailscale",
+  "allowed_users": ["你的邮箱@example.com"],
+  "cache_seconds": 10
+}
+```
+
+`mode` 三种取值：`token`（默认，向后兼容）、`tailscale`（只认 tailnet）、
+`both`（任一种通过）。`allowed_users` 留空表示同 tailnet 任何成员都行。
+
+手机装官方 Tailscale App 登录同一账号，App 设置里勾「用 Tailscale 登录（不填口令）」，
+服务器地址填 `100.x.x.x:8090` 或 MagicDNS 主机名。链路是 WireGuard 加密的，
+不用开公网端口，也不用再复制 32 位口令。
+
+服务端靠 `tailscale status --json` 认人，查不到就拒绝（fail closed）——
+Tailscale 没装或没登录时不会悄悄放行。本机控制台仍然只认 127.0.0.1。
+
+注意：**用 tailnet 直连时不要再叠 `tailscale serve` / `funnel`**，
+反代到 127.0.0.1 会让「按来源 IP 判身份」失效。
 
 ## 它解决什么
 

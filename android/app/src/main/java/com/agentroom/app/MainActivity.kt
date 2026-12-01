@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         setContentView(R.layout.activity_main)
 
         prefs = ServerConfig(this)
-        client = RoomClient(prefs.baseUrl, prefs.token)
+        client = RoomClient(prefs.baseUrl, prefs.effectiveToken)
         client.listener = this
 
         bindViews()
@@ -156,7 +156,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         adapter.clear()
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
-        client.reconfigure(prefs.baseUrl, prefs.token)
+        client.reconfigure(prefs.baseUrl, prefs.effectiveToken)
         client.start()
         // 兜底：WS 通不了（比如被中间的代理掐了）时，至少还能把历史拉下来
         ui.postDelayed({
@@ -366,8 +366,24 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val view = layoutInflater.inflate(R.layout.dialog_server, null)
         val url = view.findViewById<EditText>(R.id.inputUrl)
         val token = view.findViewById<EditText>(R.id.inputToken)
+        val cbTs = view.findViewById<android.widget.CheckBox>(R.id.cbTailscale)
+        val tokenBox = view.findViewById<View>(R.id.tokenBox)
+        val help = view.findViewById<TextView>(R.id.helpText)
+
         url.setText(prefs.baseUrl)
         token.setText(prefs.token)
+        cbTs.isChecked = prefs.useTailscale
+
+        fun syncTsUi() {
+            tokenBox.visibility = if (cbTs.isChecked) View.GONE else View.VISIBLE
+            help.text = if (cbTs.isChecked) {
+                getString(R.string.tailscale_hint)
+            } else {
+                getString(R.string.hint_where)
+            }
+        }
+        cbTs.setOnCheckedChangeListener { _, _ -> syncTsUi() }
+        syncTsUi()
 
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
@@ -385,8 +401,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     url.error = getString(R.string.err_url_empty)
                     return@setOnClickListener
                 }
-                val changed = u != prefs.baseUrl
-                prefs.save(u, token.text.toString())
+                val changed = u != prefs.baseUrl || cbTs.isChecked != prefs.useTailscale
+                prefs.save(u, token.text.toString(), cbTs.isChecked)
                 dlg.dismiss()
                 if (changed || !bootstrapped) connect() else client.start()
             }

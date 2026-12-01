@@ -54,6 +54,11 @@ Gradle，为省事停在 7.4.2——自用工具不需要追版本。
 
 换地址 / 换口令：右上角齿轮。
 
+**用 Tailscale 登录**：手机装官方 Tailscale App 登录同一账号，在齿轮里勾
+「用 Tailscale 登录（不填口令）」，服务器地址填 `100.x.x.x:8090` 或 MagicDNS 主机名。
+服务端要先把 `config.json` 的 `auth.mode` 改成 `tailscale` 或 `both`，
+见仓库根目录 README。Tailscale 模式下 App 不发 `x-token`，WS 也不带 `token=` 参数。
+
 ## 界面
 
 | 位置 | 功能 |

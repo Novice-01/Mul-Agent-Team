@@ -15,6 +15,8 @@
     <string name="hint_url_note">例如 192.168.1.5:8090</string>
     <string name="hint_token">访问口令</string>
     <string name="hint_where">口令在服务端 config.json 的 token 字段里。\n面板（概览 → 访问口令）里可以直接复制。</string>
+    <string name="tailscale_login">用 Tailscale 登录（不填口令）</string>
+    <string name="tailscale_hint">手机装 Tailscale App 并登录同一个账号，地址填 100.x.x.x:8090 或 MagicDNS 主机名。</string>
 
     <string name="action_settings">服务器设置</string>
     <string name="action_members">群成员</string>

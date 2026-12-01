@@ -22,6 +22,12 @@
     "antigravity": "cdp"
   },
   "require_approval": true,
+  "auth": {
+    "mode": "token",
+    "tailscale_cmd": "tailscale",
+    "allowed_users": [],
+    "cache_seconds": 10
+  },
   "scheduler": {
     "enabled": true,
     "tick": 10,
