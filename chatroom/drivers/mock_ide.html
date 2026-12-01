@@ -25,6 +25,11 @@
 <textarea id="m-prompt" rows="2" cols="50"></textarea>
 <button id="m-send">Send</button>
 
+<h3>空占位气泡（先挂空壳，几秒后才出字）</h3>
+<div id="ph-log"><div data-ph="true">旧回复</div></div>
+<textarea id="ph-prompt" rows="2" cols="50"></textarea>
+<button id="ph-send">Send</button>
+
 <h3>富文本回复（代码块 / 表格 / 链接 / 列表）</h3>
 <div class="rich" data-rich="true">旧的富文本回复</div>
 <textarea id="r-prompt" rows="2" cols="50"></textarea>
@@ -127,6 +132,24 @@ document.getElementById('send').onclick = () => {
       '<p>Echo: ' + t.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p>';
     document.body.appendChild(box);
     p.value = '';
+  };
+})();
+</script>
+<script>
+/* 空占位气泡：真实聊天窗在「收到任务」和「开始出字」之间会先挂一个空节点
+   （思考中 / 准备中的壳），几秒后才把字填进去。老代码把空节点也算进拼接
+   结果——它只贡献一个换行符，diff 就有了 1 个字符的「增长」，settle 一到
+   就提前收工，交出去的是空白，最后落库成「(无输出)」。 */
+(function () {
+  var p = document.getElementById('ph-prompt');
+  document.getElementById('ph-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    p.value = '';
+    var d = document.createElement('div');
+    d.setAttribute('data-ph', 'true');
+    document.getElementById('ph-log').appendChild(d);   // 先挂空壳：innerText 仍是 ''
+    setTimeout(function () { d.textContent = 'Echo: ' + t + ' (done)'; }, 3500);
   };
 })();
 </script>

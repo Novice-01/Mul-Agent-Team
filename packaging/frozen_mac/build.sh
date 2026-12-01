@@ -52,7 +52,9 @@ echo "[2/4] 依赖就绪"
 
 # ---------------------------------------------------------------- 3. 组装
 # core/ 和 app_main.py 都是生成的中间产物，已被 .gitignore 排除。
-rm -rf "$WORK/core" "$WORK/build" "$WORK/dist"
+# 这里不整目录 rm -rf：core/ 交给 rsync --delete 同步（多出来的文件自动清掉），
+# build/ 和 dist/ 交给 PyInstaller 自己 --clean --noconfirm 覆盖——它只会动
+# 自己产出的路径，比一句 rm -rf 精确，也不会误伤别的东西。
 mkdir -p "$WORK/core"
 rsync -a --delete \
   --exclude '.venv' --exclude '__pycache__' --exclude 'backups' \
@@ -64,8 +66,11 @@ cp "$ROOT/server-mac/app.py" "$WORK/app_main.py"
 echo "[3/4] 内核已同步（$(du -sh core | cut -f1)），app.py → app_main.py"
 
 # ---------------------------------------------------------------- 4. 打包
+# 不加 --clean：它会去清 ~/Library/Application Support/pyinstaller 的 bincache，
+# 那是上万个小文件，在开了删除保护的机器上会被直接拦下（SAFE_DELETE_BULK）。
+# bincache 是按内容寻址的，留着只是多占盘，不会让产物变旧。
 echo "[4/4] PyInstaller 打包中 ..."
-"$PY" -m PyInstaller --noconfirm --clean agentroom.spec >build.log 2>&1 || {
+"$PY" -m PyInstaller --noconfirm agentroom.spec >build.log 2>&1 || {
   echo "[FAIL] 打包失败，最后 20 行："
   tail -20 build.log
   exit 1

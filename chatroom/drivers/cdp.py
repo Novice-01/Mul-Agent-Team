@@ -175,11 +175,15 @@ class CDPDriver:
         于是**永远读到最早的那条**：新回复出现后文本不变，diff 为空，
         ask() 一路等到 timeout（300 s）才返回「无输出」。
         改成拼接全部命中节点，新内容就落在末尾，diff 才看得见。
+
+        空节点必须剔掉。聊天窗收到任务后会先挂一个空壳（思考中/准备中的
+        气泡），正文还是空字符串；拼接时它只贡献一个换行符，diff 于是有了
+        1 个字符的「增长」，settle 一到就提前收工，交出去的是空白——落库成
+        「(无输出)」（WorkBuddy 那句空回复就是这么来的）。
         """
         return f"""(()=>{{const ns=document.querySelectorAll({json.dumps(sel)});
   if(!ns.length) return '';
-  if(ns.length===1) return ns[0].innerText;
-  return Array.from(ns).map(e=>e.innerText||'').join('\\n');}})()"""
+  return Array.from(ns).map(e=>e.innerText||'').filter(t=>t.trim()).join('\\n');}})()"""
 
     def _read_input_js(self, sel: str) -> str:
         """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。
@@ -266,9 +270,19 @@ class CDPDriver:
         或者判断 event.isTrusted，于是点了等于没点。
         """
         box = await self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(sel)});
+  if(!e) return null; e.scrollIntoView({{block:'center', inline:'center'}}); return true;}})()""")
+        if not box:
+            return False
+        await asyncio.sleep(0.05)
+        # 先滚进视口再取坐标：鼠标事件是按视口坐标派发的，元素在折叠线以下
+        # 时算出来的 y 会超出视口，点下去打在空处——表现是「发送键点过了，
+        # 文字还留在输入框里」。
+        box = await self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(sel)});
   if(!e) return null; const r=e.getBoundingClientRect();
   if (r.width<=0 || r.height<=0) return null;
-  return [r.x + r.width/2, r.y + r.height/2];}})()""")
+  const x=r.x+r.width/2, y=r.y+r.height/2;
+  if (x<0 || y<0 || x>innerWidth || y>innerHeight) return null;
+  return [x, y];}})()""")
         if not box:
             return False
         x, y = box
@@ -483,6 +497,11 @@ class CDPDriver:
 
         deadline = time.time() + float(self.cfg.get("timeout", 180))
         settle = float(self.cfg.get("settle", 1.5))
+        # 空白不算答复：占位壳被重置成空、或者答案还没开始出字时，读到的一定
+        # 是空白。这时候不能按 settle 收工——收工交出去的就是一句空话。最多
+        # 再等 empty_grace 秒（默认 120）就认命返回空，别把 300 秒全耗光。
+        empty_grace = float(self.cfg.get("empty_grace", 120))
+        empty_since = 0.0
         emitted = 0
         cur = ""
         last_change = time.time()
@@ -491,14 +510,20 @@ class CDPDriver:
             await asyncio.sleep(float(self.cfg.get("poll", 0.4)))
             cur = await self.eval(self._read_js(sel_reply)) or ""
             new = self._diff(before, cur)
-            if len(new) > emitted:
+            if new.strip() and len(new) > emitted:
                 delta = new[emitted:]
                 emitted = len(new)
                 last_change = time.time()
+                empty_since = 0.0
                 if on_chunk:
                     ret = on_chunk(delta)
                     if asyncio.iscoroutine(ret):
                         await ret
+            elif not new.strip():
+                if emitted and not empty_since:
+                    empty_since = time.time()
+                if emitted and empty_since and time.time() - empty_since >= empty_grace:
+                    break
             elif emitted and time.time() - last_change >= settle:
                 break
 

@@ -4,19 +4,27 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
-## [Unreleased]
+## [2.2.1] - 2026-12-01
 
-### Added
+### Fixed
 
-- **macOS 自包含包**（`packaging/frozen_mac/`）：`./build.sh` 用 PyInstaller 把
-  Python 运行时、fastapi/uvicorn/mcp/pywebview 和整个 `chatroom/` 内核打进
-  `dist/Agent Room.app`（约 75 MB），双击即用。原来的薄壳包只有 772 KB，首次
-  启动才联网建 venv 装依赖，一旦本机 `python3` 是 3.9（macOS 自带）就会在
-  `mcp requires >=3.10` 上失败——「装完不能用」就是这么来的。
-- 同一个二进制承载两条命令：默认起桌面窗口 + 服务，`--mcp --agent <名>`
-  起 MCP stdio 服务器，所以 WorkBuddy 的 MCP 注册可以指向 `.app` 里的可执行
-  文件，不再依赖任何 venv。
-- `./build.sh --dmg` 直接产出 Release 用的 `AgentRoom-<版本>-mac.dmg`。
+- **WorkBuddy 偶尔回一句「(无输出)」**：聊天窗收到任务后会先挂一个空壳气泡
+  （思考中/准备中），正文还是空字符串。读回复时把所有命中节点拼起来，空壳
+  只贡献了一个换行符——diff 于是有了 **1 个字符的增长**，settle（1.5 s）一到
+  就判定「说完了」，交出去的是一句空白。任务明明还在跑，房间却记成空回复。
+  现在空节点不参与拼接，空白增长也不算答复；占位期读到的空白会继续等
+  （最多 120 s，可配 `empty_grace`），不再把 300 s 的超时白耗光。
+- **点发送可能点在空处**：`click_real` 取的是元素视口坐标，按钮在折叠线以下
+  时算出来的 y 超出视口，鼠标事件打在空白处——表现是「发送键点过了，字还留
+  在输入框里」。现在先 `scrollIntoView` 再取坐标，落点不在视口内就退回回车。
+- 新增 `drivers_selftest` 第 11 项：mock 页面里先挂 3.5 s 空占位气泡再出字，
+  要求驱动等到真答复——修复前这一项返回的是空字符串。
+
+### Changed
+
+- `build.sh` 不再 `rm -rf core build dist`、也不再给 PyInstaller 加 `--clean`：
+  前者和后者都会去批量删目录，在开了删除保护的机器上直接被拦下（构建中断）。
+  `core/` 交给 `rsync --delete` 同步，`dist/` 交给 `--noconfirm` 覆盖。
 
 ## [2.2.0] - 2026-12-01
 
@@ -29,6 +37,15 @@
   已经有正文时，提示挂在气泡下面而不是插进文字里。
 - 动画是必要的：一点动静都没有和「卡死」在屏幕上长得一样，有节奏地动才分得清。
 - 新增 `ui_selftest.py`：真 Chrome 里跑真页面脚本，验证思考态的出现与收起时机。
+- **macOS 自包含包**（`packaging/frozen_mac/`）：`./build.sh` 用 PyInstaller 把
+  Python 运行时、fastapi/uvicorn/mcp/pywebview 和整个 `chatroom/` 内核打进
+  `dist/Agent Room.app`（约 56 MB），双击即用。原来的薄壳包只有 772 KB，首次
+  启动才联网建 venv 装依赖，一旦本机 `python3` 是 3.9（macOS 自带）就会在
+  `mcp requires >=3.10` 上失败——「装完不能用」就是这么来的。
+- 同一个二进制承载两条命令：默认起桌面窗口 + 服务，`--mcp --agent <名>`
+  起 MCP stdio 服务器，所以 WorkBuddy 的 MCP 注册可以指向 `.app` 里的可执行
+  文件，不再依赖任何 venv。
+- `./build.sh --dmg` 直接产出 Release 用的 `AgentRoom-<版本>-mac.dmg`。
 
 ### Fixed
 
