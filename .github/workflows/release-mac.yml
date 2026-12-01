@@ -41,5 +41,8 @@ jobs:
       - name: Attach DMG to the release
         uses: softprops/action-gh-release@v2
         with:
+          # workflow_dispatch 时 ref 是 main，没有 github.ref_name 可用；
+          # 从 VERSION 读，让 tag 触发和手动重跑走同一条路
+          tag_name: v${{ steps.version.outputs.ver }}
           files: .release-stage/AgentRoom-*-mac.dmg
           fail_on_unmatched_files: true
