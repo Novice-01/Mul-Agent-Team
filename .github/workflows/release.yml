@@ -194,7 +194,9 @@ jobs:
           go install golang.org/x/mobile/cmd/gomobile
           export PATH="$(go env GOPATH)/bin:$PATH"
           gomobile init
-          ./build-aar.sh
+          # 显式用 bash 调：仓库里这个脚本的可执行位在某些 checkout 配置下会丢，
+          # 直接 ./build-aar.sh 会 Permission denied（exit 126）
+          bash ./build-aar.sh
           ls -lh ../app/libs/tsnetbridge.aar
 
       - uses: gradle/actions/setup-gradle@v4
