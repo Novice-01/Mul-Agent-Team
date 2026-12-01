@@ -56,6 +56,11 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private var bootstrapped = false
     private var panelOpen = false
 
+    private var embeddedTs: EmbeddedTailscale? = null
+    private var lastTsStatus: EmbeddedTailscale.Status? = null
+    private var onTsStatus: ((EmbeddedTailscale.Status) -> Unit)? = null
+    private var appliedProxyPort = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -75,6 +80,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         })
 
+        if (prefs.useEmbeddedTs) ensureEmbeddedTs()
         if (prefs.configured) connect() else showServerDialog(force = true)
     }
 
@@ -86,6 +92,41 @@ class MainActivity : AppCompatActivity(), RoomListener {
     override fun onStop() {
         super.onStop()
         client.stop()
+    }
+
+    override fun onDestroy() {
+        embeddedTs?.stop()
+        embeddedTs = null
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ 应用内 Tailscale
+
+    private fun ensureEmbeddedTs(): EmbeddedTailscale {
+        embeddedTs?.let { return it }
+        val ts = EmbeddedTailscale(this)
+        embeddedTs = ts
+        ts.start { s ->
+            lastTsStatus = s
+            onTsStatus?.invoke(s)
+            if (s.ready && s.proxyPort > 0 && s.proxyPort != appliedProxyPort) {
+                appliedProxyPort = s.proxyPort
+                // OkHttp 客户端换了，旧 socket 也一起断掉重连
+                client.stop()
+                client.reconfigure(prefs.baseUrl, prefs.effectiveToken, "127.0.0.1", s.proxyPort)
+                client.start()
+            }
+        }
+        return ts
+    }
+
+    private fun tsLabel(s: EmbeddedTailscale.Status?): String = when {
+        s == null -> getString(R.string.ts_waiting)
+        s.state == "NeedsLogin" -> getString(R.string.ts_waiting)
+        s.authUrl.isNotBlank() -> getString(R.string.ts_open_browser)
+        s.ready -> getString(R.string.ts_ready, s.ips.firstOrNull() ?: s.dnsName)
+        s.error.isNotBlank() -> s.error
+        else -> getString(R.string.ts_status, s.state)
     }
 
     // ------------------------------------------------------------ 骨架
@@ -156,7 +197,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
         adapter.clear()
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
-        client.reconfigure(prefs.baseUrl, prefs.effectiveToken)
+        val proxyHost = if (prefs.useEmbeddedTs && appliedProxyPort > 0) "127.0.0.1" else null
+        client.reconfigure(prefs.baseUrl, prefs.effectiveToken, proxyHost, appliedProxyPort)
         client.start()
         // 兜底：WS 通不了（比如被中间的代理掐了）时，至少还能把历史拉下来
         ui.postDelayed({
@@ -367,22 +409,36 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val url = view.findViewById<EditText>(R.id.inputUrl)
         val token = view.findViewById<EditText>(R.id.inputToken)
         val cbTs = view.findViewById<android.widget.CheckBox>(R.id.cbTailscale)
+        val cbEmbedded = view.findViewById<android.widget.CheckBox>(R.id.cbEmbeddedTs)
         val tokenBox = view.findViewById<View>(R.id.tokenBox)
         val help = view.findViewById<TextView>(R.id.helpText)
+        val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
+        val btnTsLogin = view.findViewById<android.widget.Button>(R.id.btnTsLogin)
 
         url.setText(prefs.baseUrl)
         token.setText(prefs.token)
         cbTs.isChecked = prefs.useTailscale
+        cbEmbedded.isChecked = prefs.useEmbeddedTs
 
         fun syncTsUi() {
-            tokenBox.visibility = if (cbTs.isChecked) View.GONE else View.VISIBLE
-            help.text = if (cbTs.isChecked) {
-                getString(R.string.tailscale_hint)
-            } else {
-                getString(R.string.hint_where)
+            val embedded = cbEmbedded.isChecked
+            val official = cbTs.isChecked && !embedded
+            tokenBox.visibility = if (official || embedded) View.GONE else View.VISIBLE
+            cbTs.visibility = if (embedded) View.GONE else View.VISIBLE
+            tsStatusView.visibility = if (embedded) View.VISIBLE else View.GONE
+            btnTsLogin.visibility = if (embedded) View.VISIBLE else View.GONE
+            help.text = when {
+                embedded -> getString(R.string.embedded_ts_hint)
+                official -> getString(R.string.tailscale_hint)
+                else -> getString(R.string.hint_where)
             }
+            tsStatusView.text = tsLabel(if (embedded) lastTsStatus else null)
         }
-        cbTs.setOnCheckedChangeListener { _, _ -> syncTsUi() }
+        cbTs.setOnCheckedChangeListener { _, checked -> if (checked) cbEmbedded.isChecked = false; syncTsUi() }
+        cbEmbedded.setOnCheckedChangeListener { _, checked -> if (checked) cbTs.isChecked = false; syncTsUi() }
+        btnTsLogin.setOnClickListener { ensureEmbeddedTs().login() }
+
+        onTsStatus = { s -> tsStatusView.text = tsLabel(s) }
         syncTsUi()
 
         val builder = AlertDialog.Builder(this)
@@ -393,6 +449,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
         val dlg = builder.create()
         dlg.setCancelable(!force)
+        dlg.setOnDismissListener { onTsStatus = null }
         // 自己接管「保存」：地址不合法时不能让对话框关掉
         dlg.setOnShowListener {
             dlg.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
@@ -401,8 +458,15 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     url.error = getString(R.string.err_url_empty)
                     return@setOnClickListener
                 }
-                val changed = u != prefs.baseUrl || cbTs.isChecked != prefs.useTailscale
-                prefs.save(u, token.text.toString(), cbTs.isChecked)
+                val changed = u != prefs.baseUrl ||
+                    cbTs.isChecked != prefs.useTailscale ||
+                    cbEmbedded.isChecked != prefs.useEmbeddedTs
+                prefs.save(u, token.text.toString(), cbTs.isChecked, cbEmbedded.isChecked)
+                if (cbEmbedded.isChecked) ensureEmbeddedTs() else {
+                    appliedProxyPort = 0
+                    embeddedTs?.stop()
+                    embeddedTs = null
+                }
                 dlg.dismiss()
                 if (changed || !bootstrapped) connect() else client.start()
             }

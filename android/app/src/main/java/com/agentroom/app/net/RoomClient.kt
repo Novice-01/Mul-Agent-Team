@@ -14,6 +14,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 interface RoomListener {
@@ -38,13 +40,23 @@ interface RoomListener {
  *
  * WebSocket 只在服务端往客户端推，客户端不往上写——发消息走 HTTP。
  */
-class RoomClient(baseUrl: String, token: String) {
+class RoomClient(baseUrl: String, token: String,
+                 proxyHost: String? = null, proxyPort: Int = 0) {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)      // WS 是长连接，不能超时
-        .pingInterval(20, TimeUnit.SECONDS)        // 协议级心跳，和 uvicorn 的默认值对齐
-        .build()
+    private fun buildClient(host: String?, port: Int): OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)  // WS 是长连接，不能超时
+            .pingInterval(20, TimeUnit.SECONDS)    // 协议级心跳，和 uvicorn 的默认值对齐
+            .apply {
+                // 应用内 tsnet 模式：HTTP 和 WebSocket 都走这个本地代理
+                if (!host.isNullOrBlank() && port > 0) {
+                    proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
+                }
+            }
+            .build()
+
+    private var http = buildClient(proxyHost, proxyPort)
 
     private val main = Handler(Looper.getMainLooper())
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -59,10 +71,19 @@ class RoomClient(baseUrl: String, token: String) {
 
     val connected: Boolean get() = ws != null
 
-    fun reconfigure(baseUrl: String, token: String) {
+    fun reconfigure(baseUrl: String, token: String, proxyHost: String? = null, proxyPort: Int = 0) {
+        val proxyChanged = proxyHost != lastProxyHost || proxyPort != lastProxyPort
         this.base = baseUrl.trimEnd('/')
         this.token = token
+        if (proxyChanged) {
+            lastProxyHost = proxyHost
+            lastProxyPort = proxyPort
+            http = buildClient(proxyHost, proxyPort)
+        }
     }
+
+    private var lastProxyHost: String? = proxyHost
+    private var lastProxyPort: Int = proxyPort
 
     // ------------------------------------------------------------ 连接
     fun start() {

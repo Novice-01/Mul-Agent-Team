@@ -17,6 +17,14 @@
     <string name="hint_where">口令在服务端 config.json 的 token 字段里。\n面板（概览 → 访问口令）里可以直接复制。</string>
     <string name="tailscale_login">用 Tailscale 登录（不填口令）</string>
     <string name="tailscale_hint">手机装 Tailscale App 并登录同一个账号，地址填 100.x.x.x:8090 或 MagicDNS 主机名。</string>
+    <string name="embedded_ts_login">应用内 Tailscale（不装官方 App）</string>
+    <string name="embedded_ts_hint">App 自己带一个 Tailscale 客户端。点「登录」会打开浏览器认证，认证完这里会显示节点地址。</string>
+    <string name="ts_login_button">登录 / 重新登录</string>
+    <string name="ts_logout">退出登录</string>
+    <string name="ts_status">状态：%1$s</string>
+    <string name="ts_waiting">等待浏览器认证…认证完回到这里即可。</string>
+    <string name="ts_ready">已连接：%1$s</string>
+    <string name="ts_open_browser">在浏览器里完成认证</string>
 
     <string name="action_settings">服务器设置</string>
     <string name="action_members">群成员</string>

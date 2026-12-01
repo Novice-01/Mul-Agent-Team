@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-01
+
+### Added
+
+- **安卓端内嵌 Tailscale 客户端**：用 Go 的 `tsnet` + gomobile 编成 AAR，
+  App 内点「登录」会弹浏览器认证，不用装官方 Tailscale App，也不占系统 VPN 槽位。
+- 本地 HTTP 代理把 OkHttp 的 HTTP / WebSocket 流量送进 tailnet，节点状态和登录状态
+  存在 App 私有目录里，重启不用重新认证。
+
+### Notes
+
+- APK 因为内嵌 Go 运行时和四个 ABI 的 `.so`，体积约 21 MB，只保留 arm64-v8a ABI。
+- `tsnetbridge.aar` 是构建产物，不进版本库；重新生成见
+  `android/tsnetbridge/build-aar.sh`（需要 Go、gomobile、Android NDK）。
+
+
 ## [2.0.1] - 2026-12-01
 
 ### Added
@@ -53,6 +69,7 @@
 - 打包后首次运行用 `sys.executable` 去跑 `init_config.py`，等于把 exe 自己重启一遍——改成进程内调用。
 - 打包后 `__file__` 指向 `_internal` 而不是 exe 目录，配置会写错地方——改用 `sys.executable` 定位。
 
-[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.2
 [2.0.1]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.0

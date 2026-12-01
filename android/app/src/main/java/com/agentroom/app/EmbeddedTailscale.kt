@@ -1,0 +1,116 @@
+package com.agentroom.app
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import com.agentroom.app.ts.tsnetbridge.Bridge
+import com.agentroom.app.ts.tsnetbridge.Tsnetbridge
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 应用内 Tailscale：不用装官方 App，也不用系统 VPN。
+ *
+ * Go 侧的 tsnet 节点跑在 App 进程里，并开一个只监听 127.0.0.1 的 HTTP 代理。
+ * Kotlin 这边负责三件事：发起登录（拿到 URL 交给浏览器）、轮询状态、
+ * 把本地代理端口交给 RoomClient。
+ */
+class EmbeddedTailscale(private val ctx: Context) {
+
+    data class Status(
+        val state: String,
+        val authUrl: String,
+        val ready: Boolean,
+        val proxyPort: Int,
+        val ips: List<String>,
+        val dnsName: String,
+        val loginName: String,
+        val error: String,
+    )
+
+    private val bridge: Bridge = Tsnetbridge.new_(
+        File(ctx.filesDir, "tsnet").absolutePath,
+        "",              // 空 = 官方控制服务器
+        "agentroom-phone",
+    )
+    private val ui = Handler(Looper.getMainLooper())
+    private var running = false
+    private var authOpened = false
+    private var onUpdate: ((Status) -> Unit)? = null
+
+    val proxyPort: Int get() = bridge.proxyPort().toInt()
+
+    fun status(): Status = try {
+        val o = JSONObject(bridge.statusJSON())
+        val arr = o.optJSONArray("ips")
+        val ips = ArrayList<String>()
+        if (arr != null) for (i in 0 until arr.length()) ips.add(arr.optString(i))
+        Status(
+            state = o.optString("state", ""),
+            authUrl = o.optString("auth_url", ""),
+            ready = o.optBoolean("ready", false),
+            proxyPort = o.optInt("proxy_port", 0),
+            ips = ips,
+            dnsName = o.optString("dns_name", ""),
+            loginName = o.optString("login_name", ""),
+            error = o.optString("error", ""),
+        )
+    } catch (e: Exception) {
+        Status("error", "", false, 0, emptyList(), "", "", e.message.orEmpty())
+    }
+
+    /** 启动节点并开始轮询。登录状态在 filesDir/tsnet 里，重启不用重新认证。 */
+    fun start(onUpdate: (Status) -> Unit) {
+        this.onUpdate = onUpdate
+        if (running) return
+        running = true
+        try {
+            bridge.start()
+        } catch (e: Exception) {
+            onUpdate(status().copy(error = e.message.orEmpty(), state = "error"))
+            return
+        }
+        ui.post(poll)
+    }
+
+    private val poll = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val s = status()
+            // 认证 URL 只在 NeedsLogin 阶段出现。只弹一次，别反复打断用户。
+            if (s.authUrl.isNotBlank() && !authOpened &&
+                (s.state == "NeedsLogin" || s.state == "Starting")
+            ) {
+                authOpened = true
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(s.authUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+            onUpdate?.invoke(s)
+            ui.postDelayed(this, 1000)
+        }
+    }
+
+    /** 设置页的「登录 / 重新登录」按钮 */
+    fun login() {
+        authOpened = false
+        runCatching { bridge.startLogin() }
+        if (!running) start { }
+    }
+
+    fun logout() {
+        authOpened = false
+        runCatching { bridge.logout() }
+    }
+
+    fun stop() {
+        running = false
+        ui.removeCallbacksAndMessages(null)
+        runCatching { bridge.close() }
+    }
+}

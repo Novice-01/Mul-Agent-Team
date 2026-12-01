@@ -1,0 +1,336 @@
+// Package tsnetbridge  App  Tailscale 
+//
+// gomobile bind  JSON 
+//  127.0.0.1  HTTP OkHttp 
+//  tsnet  netstack  tailnet 
+//  VPN  Android  VPN 
+package tsnetbridge
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/ipn"
+	"tailscale.com/tsnet"
+	"tailscale.com/types/logger"
+)
+
+// Snapshot  Kotlin 
+type Snapshot struct {
+	State       string   `json:"state"`
+	AuthURL     string   `json:"auth_url"`
+	IPs         []string `json:"ips"`
+	DNSName     string   `json:"dns_name"`
+	LoginName   string   `json:"login_name"`
+	Tailnet     string   `json:"tailnet"`
+	HaveNodeKey bool     `json:"have_node_key"`
+	Expired     bool     `json:"expired"`
+	ProxyPort   int      `json:"proxy_port"`
+	Ready       bool     `json:"ready"`
+	Error       string   `json:"error,omitempty"`
+}
+
+// Bridge  tsnet  HTTP 
+type Bridge struct {
+	mu       sync.Mutex
+	dir      string
+	hostname string
+	control  string
+	server   *tsnet.Server
+	listener net.Listener
+	port     int
+	err      string
+}
+
+// New dir  App Android  filesDir/tsnet
+func New(dir, controlURL, hostname string) *Bridge {
+	return &Bridge{dir: dir, control: controlURL, hostname: hostname}
+}
+
+// Start 
+//  StatusJSON  state / auth_url
+func (b *Bridge) Start() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.server != nil {
+		return nil
+	}
+
+	s := &tsnet.Server{
+		Dir:        b.dir,
+		Hostname:   b.hostname,
+		ControlURL: b.control,
+		Logf:       logger.Discard,
+		UserLogf:   logger.Discard,
+	}
+	if err := s.Start(); err != nil {
+		b.err = err.Error()
+		return err
+	}
+	b.server = s
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.err = err.Error()
+		return err
+	}
+	b.listener = ln
+	b.port = ln.Addr().(*net.TCPAddr).Port
+	go b.serve(ln)
+	return nil
+}
+
+// ProxyPort 0 
+func (b *Bridge) ProxyPort() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.port
+}
+
+// StartLogin  URL
+func (b *Bridge) StartLogin() error {
+	b.mu.Lock()
+	s := b.server
+	b.mu.Unlock()
+	if s == nil {
+		return errors.New("bridge not started")
+	}
+	client, err := s.LocalClient()
+	if err != nil {
+		return err
+	}
+	return client.StartLoginInteractive(context.Background())
+}
+
+// Logout 
+func (b *Bridge) Logout() error {
+	b.mu.Lock()
+	s := b.server
+	b.mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	client, err := s.LocalClient()
+	if err != nil {
+		return err
+	}
+	return client.Logout(context.Background())
+}
+
+// StatusJSON Kotlin  1  auth_url 
+func (b *Bridge) StatusJSON() string {
+	b.mu.Lock()
+	s, port, lastErr := b.server, b.port, b.err
+	b.mu.Unlock()
+
+	snap := Snapshot{ProxyPort: port, Error: lastErr}
+	if s == nil {
+		snap.State = "not-started"
+		return encode(snap)
+	}
+
+	client, err := s.LocalClient()
+	if err != nil {
+		snap.Error = err.Error()
+		snap.State = "error"
+		return encode(snap)
+	}
+	st, err := client.StatusWithoutPeers(context.Background())
+	if err != nil {
+		snap.Error = err.Error()
+		snap.State = "error"
+		return encode(snap)
+	}
+
+	snap.State = st.BackendState
+	snap.AuthURL = st.AuthURL
+	snap.HaveNodeKey = st.HaveNodeKey
+	snap.IPs = make([]string, 0, len(st.TailscaleIPs))
+	for _, ip := range st.TailscaleIPs {
+		snap.IPs = append(snap.IPs, ip.String())
+	}
+	if st.CurrentTailnet != nil {
+		snap.Tailnet = st.CurrentTailnet.Name
+	}
+	if self := st.Self; self != nil {
+		snap.DNSName = self.DNSName
+		snap.Expired = self.Expired
+		if self.KeyExpiry != nil && !self.KeyExpiry.IsZero() && self.KeyExpiry.Before(time.Now()) {
+			snap.Expired = true
+		}
+		if u, ok := st.User[self.UserID]; ok {
+			snap.LoginName = u.LoginName
+		}
+	}
+	snap.Ready = st.BackendState == ipn.Running.String() && !snap.Expired && port != 0
+	return encode(snap)
+}
+
+func encode(s Snapshot) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// Close App  Start 
+func (b *Bridge) Close() error {
+	b.mu.Lock()
+	server, ln := b.server, b.listener
+	b.server, b.listener, b.port = nil, nil, 0
+	b.mu.Unlock()
+
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if server != nil {
+		return server.Close()
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- 
+
+func (b *Bridge) serve(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go b.handle(c)
+	}
+}
+
+func (b *Bridge) handle(client net.Conn) {
+	defer client.Close()
+
+	r := bufio.NewReader(client)
+	first, err := r.ReadString('\n')
+	if err != nil {
+		return
+	}
+	header, err := readRest(r)
+	if err != nil {
+		return
+	}
+
+	fields := strings.Fields(first)
+	if len(fields) < 3 {
+		return
+	}
+
+	var target, rewritten string
+	if fields[0] == "CONNECT" {
+		// HTTPS CONNECT 
+		target = fields[1]
+		b.mu.Lock()
+		s := b.server
+		b.mu.Unlock()
+		if s == nil {
+			fmt.Fprint(client, "HTTP/1.1 503 Tailscale bridge not started\r\n\r\n")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		remote, err := s.Dial(ctx, "tcp", target)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(client, "HTTP/1.1 502 %s\r\n\r\n", strings.ReplaceAll(err.Error(), "\r", " "))
+			return
+		}
+		defer remote.Close()
+		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		pipe(client, remote)
+		return
+	}
+
+	if fields[1] == "/ws" || !strings.Contains(fields[1], "://") {
+		_, target, err = parseHost(header)
+		if err != nil {
+			fmt.Fprint(client, "HTTP/1.1 400 Bad Request\r\n\r\n")
+			return
+		}
+		rewritten = first
+	} else {
+		//  HTTP METHOD http://host:port/path HTTP/1.1
+		u, e := url.Parse(fields[1])
+		if e != nil || u.Host == "" {
+			fmt.Fprint(client, "HTTP/1.1 400 Bad Request\r\n\r\n")
+			return
+		}
+		target = u.Host
+		origin := &url.URL{Path: u.Path, RawQuery: u.RawQuery}
+		rewritten = fields[0] + " " + origin.RequestURI() + " " + fields[2] + "\r\n"
+	}
+
+	b.mu.Lock()
+	s := b.server
+	b.mu.Unlock()
+	if s == nil {
+		fmt.Fprint(client, "HTTP/1.1 503 Tailscale bridge not started\r\n\r\n")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	remote, err := s.Dial(ctx, "tcp", target)
+	cancel()
+	if err != nil {
+		fmt.Fprintf(client, "HTTP/1.1 502 %s\r\n\r\n", strings.ReplaceAll(err.Error(), "\r", " "))
+		return
+	}
+	defer remote.Close()
+
+	if _, err := io.WriteString(remote, rewritten+header); err != nil {
+		return
+	}
+	pipe(client, remote)
+}
+
+func readRest(r *bufio.Reader) (string, error) {
+	var sb strings.Builder
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		sb.WriteString(line)
+		if line == "\r\n" || line == "\n" {
+			return sb.String(), nil
+		}
+	}
+}
+
+func parseHost(header string) (string, string, error) {
+	for _, line := range strings.Split(header, "\n") {
+		if len(line) >= 5 && strings.EqualFold(line[:5], "Host:") {
+			host := strings.TrimSpace(line[5:])
+			return host, host, nil
+		}
+	}
+	return "", "", errors.New("no Host header")
+}
+
+func pipe(a, b net.Conn) {
+	done := make(chan struct{}, 1)
+	go func() {
+		_, _ = io.Copy(b, a)
+		if c, ok := a.(*net.TCPConn); ok {
+			_ = c.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	_, _ = io.Copy(a, b)
+	<-done
+}
+
+// net/http  Go gomobile 
+var _ = http.MethodGet

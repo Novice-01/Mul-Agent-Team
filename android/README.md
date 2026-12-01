@@ -59,6 +59,14 @@ Gradle，为省事停在 7.4.2——自用工具不需要追版本。
 服务端要先把 `config.json` 的 `auth.mode` 改成 `tailscale` 或 `both`，
 见仓库根目录 README。Tailscale 模式下 App 不发 `x-token`，WS 也不带 `token=` 参数。
 
+**不装官方 App**：v2.0.2 起勾「应用内 Tailscale（不装官方 App）」，点「登录 / 重新登录」，
+App 会弹浏览器做 Tailscale 认证，自己持有节点身份。节点跑在 App 进程里，
+本地 127.0.0.1 代理接住 OkHttp 的 HTTP / WebSocket 流量。不占系统 VPN 槽位，
+登录状态存在 `filesDir/tsnet`，重启不用重认证。APK 涨到约 21 MB（只打 arm64-v8a）。
+
+Go 桥接代码在 `tsnetbridge/`，`build-aar.sh` / `build-aar.bat` 重新生成
+`app/libs/tsnetbridge.aar`（构建产物，不进版本库）。
+
 ## 界面
 
 | 位置 | 功能 |

@@ -26,21 +26,29 @@ class ServerConfig(context: Context) {
         get() = sp.getBoolean(KEY_TS, false)
         set(value) = sp.edit().putBoolean(KEY_TS, value).apply()
 
+    /** 把 Tailscale 客户端嵌进 App：不装官方 App，App 内弹浏览器认证 */
+    var useEmbeddedTs: Boolean
+        get() = sp.getBoolean(KEY_EMBEDDED_TS, false)
+        set(value) = sp.edit().putBoolean(KEY_EMBEDDED_TS, value).apply()
+
     /** 真正发给服务端的口令。Tailscale 模式下为空，不往 URL、不往 header 里塞 */
-    val effectiveToken: String get() = if (useTailscale) "" else token
+    val effectiveToken: String get() = if (useTailscale || useEmbeddedTs) "" else token
 
     val configured: Boolean get() = baseUrl.isNotBlank()
 
-    fun save(url: String, token: String, useTailscale: Boolean = false) {
+    fun save(url: String, token: String, useTailscale: Boolean = false,
+             useEmbeddedTs: Boolean = false) {
         this.baseUrl = url
         this.token = token
         this.useTailscale = useTailscale
+        this.useEmbeddedTs = useEmbeddedTs
     }
 
     companion object {
         private const val KEY_URL = "base_url"
         private const val KEY_TOKEN = "token"
         private const val KEY_TS = "use_tailscale"
+        private const val KEY_EMBEDDED_TS = "use_embedded_ts"
 
         /** 补协议、去尾部斜杠，让「192.168.1.5:8090」这种也能直接用 */
         fun normalize(raw: String): String {

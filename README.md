@@ -4,7 +4,7 @@
 
 不依赖任何 IM 平台，不占用公网端口，所有对话落本地数据库。
 
-当前版本：**2.0.1**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
+当前版本：**2.0.2**（版本号见 `VERSION`，变更记录见 `CHANGELOG.md`）。
 
 ## 下载安装
 
@@ -45,6 +45,25 @@ Tailscale 没装或没登录时不会悄悄放行。本机控制台仍然只认 
 
 注意：**用 tailnet 直连时不要再叠 `tailscale serve` / `funnel`**，
 反代到 127.0.0.1 会让「按来源 IP 判身份」失效。
+
+### 手机不想装官方 Tailscale App
+
+v2.0.2 起可以把客户端内嵌进 APK，体验跟 Moke 一样：App 设置里勾
+「应用内 Tailscale（不装官方 App）」→ 点「登录 / 重新登录」→ 浏览器弹认证 →
+认证完回到 App，状态栏显示节点 IP。服务端地址仍然是 `100.x...:8090` 或 MagicDNS。
+
+实现上：Go 的 `tsnet` 节点跑在 App 进程里，开一个只监听 127.0.0.1 的 HTTP 代理，
+OkHttp（含 WebSocket）走这个代理进 tailnet。不占系统 VPN 槽位，
+登录状态存在 App 私有目录，重启不用重新认证。代价是 APK 约 21 MB（只保留 arm64-v8a 一种 ABI）。
+
+`android/app/libs/tsnetbridge.aar` 是构建产物，不进版本库。要重新生成：
+
+```bash
+cd android/tsnetbridge
+./build-aar.sh          # 需要 Go + gomobile + Android NDK，先跑过 gomobile init
+```
+
+Go 侧版本固定在 `go.mod`（tailscale.com v1.106.1）。
 
 ## 它解决什么
 

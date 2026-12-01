@@ -14,3 +14,7 @@ local.properties
 *.iml
 .DS_Store
 captures/
+
+# Go/gomobile 生成的 AAR（61MB），用 tsnetbridge/build-aar.* 重建
+app/libs/*.aar
+app/libs/*.jar
