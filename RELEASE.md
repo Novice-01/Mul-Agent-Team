@@ -58,6 +58,39 @@ git tag v2.2.1 && git push origin v2.2.1
 想先验证构建、不想动 Release：Actions 页面手动 `Run workflow`。
 这种情况只出 artifact，不上传（工作流里按 `refs/tags/v*` 判断）。
 
+### 卡住了怎么办
+
+GitHub 的 macOS 运行器是共享池，**排队排多久不受控制**（v2.2.1 那次排了 60 分钟
+还没 `started`，同时 win / android 早就绿了）。判断方法：
+
+```bash
+gh api "/repos/<owner>/<repo>/actions/runs/<run-id>/jobs" \
+  -q '.jobs[] | "\(.name) \(.status) started=\(.started_at)"'
+```
+
+`queued` 且 `started=null` 超过 10 分钟，就别等了——**本机就是 Mac，dmg 自己打**：
+
+```bash
+cd packaging/frozen_mac && ./build.sh --dmg          # ≈ 3 分钟，出 dist/*.dmg
+cd dist && COPYFILE_DISABLE=1 tar -czf AgentRoom-<ver>-mac.tar.gz "Agent Room.app"
+```
+
+上传**必须直连**（`--noproxy '*'`）。`uploads.github.com` 走代理时 TLS 握手就要 5 秒，
+32 MB 传 10 分钟都传不完；直连 632 KB/s，52 秒结束：
+
+```bash
+TOKEN=$(gh auth token)
+curl -sS --noproxy '*' -X POST -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/octet-stream" --data-binary @AgentRoom-<ver>-mac.dmg \
+  -w "\nHTTP=%{http_code} speed=%{speed_upload}B/s\n" \
+  "https://uploads.github.com/repos/<owner>/<repo>/releases/<release-id>/assets?name=AgentRoom-<ver>-mac.dmg"
+```
+
+两个坑：① `gh release upload --clobber` 是**先删后传**，中途被中断会在 Release 上
+留下 `state=starter` 的半成品——同名再传会 422，必须先用
+`gh api -X DELETE /repos/<o>/<r>/releases/assets/<id>` 删掉；② 传完先取消那个卡住的
+run，免得它哪天突然启动又去抢同名资产。
+
 ## 四、发完核对
 
 ```bash
