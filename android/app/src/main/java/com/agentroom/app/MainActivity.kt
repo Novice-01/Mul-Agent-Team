@@ -113,11 +113,32 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 appliedProxyPort = s.proxyPort
                 // OkHttp 客户端换了，旧 socket 也一起断掉重连
                 client.stop()
-                client.reconfigure(prefs.baseUrl, prefs.effectiveToken, "127.0.0.1", s.proxyPort)
+                client.reconfigure(prefs.baseUrl, prefs.effectiveToken, "127.0.0.1", s.proxyPort, prefs.deviceToken)
                 client.start()
             }
         }
         return ts
+    }
+
+    /**
+     * 连之前先问内嵌 tsnet：目标 IP / MagicDNS 对应的 tailnet 登录邮箱是不是我配置的那个。
+     * 不匹配就根本不发请求，配对码和令牌都不会交出去。
+     */
+    private fun verifyServerIdentity(): Boolean {
+        if (!prefs.useEmbeddedTs || prefs.expectedServerEmail.isBlank()) return true
+        val host = runCatching { android.net.Uri.parse(prefs.baseUrl).host }.getOrNull()
+        if (host.isNullOrBlank()) {
+            toast("服务器地址里没有主机名")
+            return false
+        }
+        val peer = embeddedTs?.peerIdentity(host)
+        if (peer?.ok != true ||
+            !peer.loginName.equals(prefs.expectedServerEmail, ignoreCase = true)
+        ) {
+            toast(getString(R.string.pair_identity_mismatch, peer?.loginName ?: "未知"))
+            return false
+        }
+        return true
     }
 
     private fun tsLabel(s: EmbeddedTailscale.Status?): String = when {
@@ -197,8 +218,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
         adapter.clear()
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
+        if (!verifyServerIdentity()) return
         val proxyHost = if (prefs.useEmbeddedTs && appliedProxyPort > 0) "127.0.0.1" else null
-        client.reconfigure(prefs.baseUrl, prefs.effectiveToken, proxyHost, appliedProxyPort)
+        client.reconfigure(prefs.baseUrl, prefs.effectiveToken, proxyHost, appliedProxyPort,
+            prefs.deviceToken)
         client.start()
         // 兜底：WS 通不了（比如被中间的代理掐了）时，至少还能把历史拉下来
         ui.postDelayed({
@@ -414,11 +437,18 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val help = view.findViewById<TextView>(R.id.helpText)
         val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
         val btnTsLogin = view.findViewById<android.widget.Button>(R.id.btnTsLogin)
+        val serverEmailBox = view.findViewById<View>(R.id.serverEmailBox)
+        val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
+        val pairCodeBox = view.findViewById<View>(R.id.pairCodeBox)
+        val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
+        val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
+        val pairHint = view.findViewById<View>(R.id.pairHint)
 
         url.setText(prefs.baseUrl)
         token.setText(prefs.token)
         cbTs.isChecked = prefs.useTailscale
         cbEmbedded.isChecked = prefs.useEmbeddedTs
+        emailInput.setText(prefs.expectedServerEmail)
 
         fun syncTsUi() {
             val embedded = cbEmbedded.isChecked
@@ -427,6 +457,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
             cbTs.visibility = if (embedded) View.GONE else View.VISIBLE
             tsStatusView.visibility = if (embedded) View.VISIBLE else View.GONE
             btnTsLogin.visibility = if (embedded) View.VISIBLE else View.GONE
+            serverEmailBox.visibility = if (embedded) View.VISIBLE else View.GONE
+            pairCodeBox.visibility = if (embedded) View.VISIBLE else View.GONE
+            btnPair.visibility = if (embedded) View.VISIBLE else View.GONE
+            pairHint.visibility = if (embedded) View.VISIBLE else View.GONE
             help.text = when {
                 embedded -> getString(R.string.embedded_ts_hint)
                 official -> getString(R.string.tailscale_hint)
@@ -437,6 +471,32 @@ class MainActivity : AppCompatActivity(), RoomListener {
         cbTs.setOnCheckedChangeListener { _, checked -> if (checked) cbEmbedded.isChecked = false; syncTsUi() }
         cbEmbedded.setOnCheckedChangeListener { _, checked -> if (checked) cbTs.isChecked = false; syncTsUi() }
         btnTsLogin.setOnClickListener { ensureEmbeddedTs().login() }
+        btnPair.setOnClickListener {
+            val u = ServerConfig.normalize(url.text.toString())
+            val email = emailInput.text.toString().trim().lowercase()
+            val code = pairCodeInput.text.toString().trim().uppercase()
+            if (email.isBlank()) { toast(getString(R.string.pair_need_email)); return@setOnClickListener }
+            if (code.length != 8) { toast(getString(R.string.pair_need_code)); return@setOnClickListener }
+            prefs.expectedServerEmail = email
+
+            val ts = ensureEmbeddedTs()
+            val host = runCatching { android.net.Uri.parse(u).host }.getOrNull()
+            val peer = if (host.isNullOrBlank()) null else ts.peerIdentity(host)
+            if (peer?.ok != true || !peer.loginName.equals(email, ignoreCase = true)) {
+                toast(getString(R.string.pair_identity_mismatch, peer?.loginName ?: "未知"))
+                return@setOnClickListener
+            }
+            PairingClient(u, "127.0.0.1", ts.proxyPort).pair(code) { token, err ->
+                if (token == null) {
+                    toast(err ?: "配对失败")
+                } else {
+                    prefs.deviceToken = token
+                    toast(getString(R.string.pair_ok))
+                    client.reconfigure(u, prefs.effectiveToken, "127.0.0.1", ts.proxyPort, token)
+                    client.start()
+                }
+            }
+        }
 
         onTsStatus = { s -> tsStatusView.text = tsLabel(s) }
         syncTsUi()

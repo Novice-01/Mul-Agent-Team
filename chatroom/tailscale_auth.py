@@ -35,6 +35,7 @@ class TailscaleAuth:
         self._runner = runner or self._real_runner
         self._lock = threading.Lock()
         self._peers: dict[str, str] = {}
+        self._self = ""
         self._fetched = 0.0
         self._last_error = ""
 
@@ -85,6 +86,10 @@ class TailscaleAuth:
                     if key:
                         peers[key] = user
             self._peers = peers
+            myself = data.get("Self") or {}
+            users = data.get("User") or {}
+            uid = myself.get("UserID")
+            self._self = str(users.get(str(uid), {}).get("LoginName") or "") if uid else ""
             self._last_error = ""
         self._fetched = now
 
@@ -113,3 +118,9 @@ class TailscaleAuth:
 
     def is_trusted(self, host: str) -> bool:
         return self.identify(host) is not None
+
+    def self_login(self) -> str:
+        """本机自己的 tailnet 登录邮箱，给面板显示用。"""
+        with self._lock:
+            self._refresh()
+            return self._self

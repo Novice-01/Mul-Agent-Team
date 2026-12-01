@@ -41,7 +41,8 @@ interface RoomListener {
  * WebSocket 只在服务端往客户端推，客户端不往上写——发消息走 HTTP。
  */
 class RoomClient(baseUrl: String, token: String,
-                 proxyHost: String? = null, proxyPort: Int = 0) {
+                 proxyHost: String? = null, proxyPort: Int = 0,
+                 deviceToken: String = "") {
 
     private fun buildClient(host: String?, port: Int): OkHttpClient =
         OkHttpClient.Builder()
@@ -53,6 +54,14 @@ class RoomClient(baseUrl: String, token: String,
                 if (!host.isNullOrBlank() && port > 0) {
                     proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
                 }
+                // 配对成功后每台设备有自己的令牌，服务端可逐个撤销
+                addInterceptor { chain ->
+                    val req = if (this@RoomClient.deviceToken.isBlank()) chain.request() else
+                        chain.request().newBuilder()
+                            .header("x-device-token", this@RoomClient.deviceToken)
+                            .build()
+                    chain.proceed(req)
+                }
             }
             .build()
 
@@ -63,6 +72,7 @@ class RoomClient(baseUrl: String, token: String,
 
     private var base = baseUrl.trimEnd('/')
     private var token = token
+    private var deviceToken = deviceToken
     private var ws: WebSocket? = null
     private var retry = 0
     private var stopped = false
@@ -71,10 +81,13 @@ class RoomClient(baseUrl: String, token: String,
 
     val connected: Boolean get() = ws != null
 
-    fun reconfigure(baseUrl: String, token: String, proxyHost: String? = null, proxyPort: Int = 0) {
-        val proxyChanged = proxyHost != lastProxyHost || proxyPort != lastProxyPort
+    fun reconfigure(baseUrl: String, token: String, proxyHost: String? = null,
+                    proxyPort: Int = 0, deviceToken: String = "") {
+        val proxyChanged = proxyHost != lastProxyHost || proxyPort != lastProxyPort ||
+            deviceToken != this.deviceToken
         this.base = baseUrl.trimEnd('/')
         this.token = token
+        this.deviceToken = deviceToken
         if (proxyChanged) {
             lastProxyHost = proxyHost
             lastProxyPort = proxyPort
@@ -109,7 +122,9 @@ class RoomClient(baseUrl: String, token: String,
 
     private fun openWs() {
         if (stopped) return
-        val req = Request.Builder().url(wsUrl()).build()
+        val req = Request.Builder().url(wsUrl()).apply {
+            if (deviceToken.isNotBlank()) header("x-device-token", deviceToken)
+        }.build()
         ws = http.newWebSocket(req, object : WebSocketListener() {
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -138,7 +153,7 @@ class RoomClient(baseUrl: String, token: String,
                 // 这两种重连一万次也没用，说清楚原因就停手。
                 val why = when (code) {
                     4401 -> "口令不对，检查访问口令"
-                    4403 -> "服务端拒绝：token 不对，或 tailnet 身份未通过"
+                    4403 -> "服务端拒绝：身份/设备配对未通过（可能被撤销）"
                     else -> null
                 }
                 if (why != null) {

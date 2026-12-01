@@ -12,6 +12,7 @@ import android.content.Context
 class ServerConfig(context: Context) {
 
     private val sp = context.getSharedPreferences("agentroom", Context.MODE_PRIVATE)
+    private val secure = SecureStore(context)
 
     var baseUrl: String
         get() = sp.getString(KEY_URL, "").orEmpty()
@@ -31,6 +32,18 @@ class ServerConfig(context: Context) {
         get() = sp.getBoolean(KEY_EMBEDDED_TS, false)
         set(value) = sp.edit().putBoolean(KEY_EMBEDDED_TS, value).apply()
 
+    /** 允许连接的服务端 tailnet 邮箱。连之前先核对对端身份，不匹配就拒绝连接 */
+    var expectedServerEmail: String
+        get() = sp.getString(KEY_SERVER_EMAIL, "").orEmpty()
+        set(value) = sp.edit().putString(KEY_SERVER_EMAIL, value.trim().lowercase()).apply()
+
+    /** 配对拿到的设备令牌，存 Keystore 加密后的偏好里 */
+    var deviceToken: String
+        get() = secure.get(KEY_DEVICE_TOKEN).orEmpty()
+        set(value) {
+            if (value.isBlank()) secure.remove(KEY_DEVICE_TOKEN) else secure.put(KEY_DEVICE_TOKEN, value.trim())
+        }
+
     /** 真正发给服务端的口令。Tailscale 模式下为空，不往 URL、不往 header 里塞 */
     val effectiveToken: String get() = if (useTailscale || useEmbeddedTs) "" else token
 
@@ -49,6 +62,8 @@ class ServerConfig(context: Context) {
         private const val KEY_TOKEN = "token"
         private const val KEY_TS = "use_tailscale"
         private const val KEY_EMBEDDED_TS = "use_embedded_ts"
+        private const val KEY_SERVER_EMAIL = "server_tailnet_email"
+        private const val KEY_DEVICE_TOKEN = "device_token"
 
         /** 补协议、去尾部斜杠，让「192.168.1.5:8090」这种也能直接用 */
         fun normalize(raw: String): String {

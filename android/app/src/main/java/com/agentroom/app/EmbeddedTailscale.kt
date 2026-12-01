@@ -30,6 +30,14 @@ class EmbeddedTailscale(private val ctx: Context) {
         val error: String,
     )
 
+    data class Peer(
+        val ok: Boolean,
+        val host: String,
+        val loginName: String,
+        val dnsName: String,
+        val error: String,
+    )
+
     private val bridge: Bridge = Tsnetbridge.new_(
         File(ctx.filesDir, "tsnet").absolutePath,
         "",              // 空 = 官方控制服务器
@@ -59,6 +67,20 @@ class EmbeddedTailscale(private val ctx: Context) {
         )
     } catch (e: Exception) {
         Status("error", "", false, 0, emptyList(), "", "", e.message.orEmpty())
+    }
+
+    /** 查目标主机在 tailnet 里的登录邮箱 —— 连之前用它确认是不是自己的服务端 */
+    fun peerIdentity(host: String): Peer = try {
+        val o = JSONObject(bridge.peerIdentity(host))
+        Peer(
+            ok = o.optBoolean("ok", false),
+            host = o.optString("host", host),
+            loginName = o.optString("login_name", ""),
+            dnsName = o.optString("dns_name", ""),
+            error = o.optString("error", ""),
+        )
+    } catch (e: Exception) {
+        Peer(false, host, "", "", e.message.orEmpty())
     }
 
     /** 启动节点并开始轮询。登录状态在 filesDir/tsnet 里，重启不用重新认证。 */

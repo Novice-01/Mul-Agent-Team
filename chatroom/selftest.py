@@ -81,7 +81,7 @@ def main() -> None:
         wait_ready(proc)
         print("[1/6] 服务起来了")
 
-        h = get("/api/health")
+        h = get("/api/state")
         assert len(h["agents"]) == 3, h
         print("[2/6] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
@@ -111,7 +111,7 @@ def main() -> None:
         assert approved.get("approved"), approved
         print("[6/6] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
 
-        s = get("/api/health")["stats"]
+        s = get("/api/state")["stats"]
         print("\n落库统计：", s)
         assert s["messages"] >= 6 and s["tasks"] >= 4, s
         print("全部通过。")

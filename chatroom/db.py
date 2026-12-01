@@ -57,6 +57,25 @@ CREATE TABLE IF NOT EXISTS agent_state (
     cursor    INTEGER DEFAULT 0,
     session_label TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS devices (
+    id         TEXT PRIMARY KEY,
+    email      TEXT NOT NULL,
+    label      TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created    REAL NOT NULL,
+    last_seen  REAL,
+    revoked    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pair_codes (
+    code    TEXT PRIMARY KEY,
+    created REAL NOT NULL,
+    expires REAL NOT NULL,
+    used    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS kv (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_msg_id ON messages(id);
 CREATE INDEX IF NOT EXISTS idx_ev_id ON events(id);
 """
@@ -263,3 +282,130 @@ def stats() -> dict:
         t = c.execute("SELECT COUNT(*) n FROM tasks").fetchone()["n"]
         e = c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
     return {"messages": m, "tasks": t, "events": e}
+
+
+# ---------------------------------------------------------------- 设备配对
+_PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+_PAIR_ENFORCED = "pairing_enforced"
+
+
+def kv_get(key: str, default: str = "") -> str:
+    with conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+    return str(row["v"]) if row else default
+
+
+def kv_set(key: str, value: str) -> None:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            (key, value),
+        )
+
+
+def create_pair_code(ttl: int = 300) -> tuple[str, float]:
+    """生成一次性配对码。只在服务端本机面板能调。"""
+    import secrets
+
+    code = "".join(secrets.choice(_PAIR_ALPHABET) for _ in range(8))
+    now = time.time()
+    with conn() as c:
+        c.execute(
+            "INSERT INTO pair_codes(code, created, expires, used) VALUES(?,?,?,0)",
+            (code, now, now + ttl),
+        )
+    return code, now + ttl
+
+
+def consume_pair_code(code: str) -> bool:
+    """原子地核销一个码：过期 / 已用 / 不存在都返回 False。"""
+    if not code:
+        return False
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE pair_codes SET used=1 WHERE code=? AND used=0 AND expires>?",
+            (code.strip().upper(), time.time()),
+        )
+        return cur.rowcount == 1
+
+
+def _hash_token(token: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
+def add_device(email: str, label: str, token: str) -> str:
+    """落库的是哈希，数据库泄露也还原不出设备令牌。"""
+    import secrets
+
+    did = secrets.token_hex(8)
+    with conn() as c:
+        c.execute(
+            "INSERT INTO devices(id,email,label,token_hash,created,revoked) "
+            "VALUES(?,?,?,?,?,0)",
+            (did, email, label or "手机", _hash_token(token), time.time()),
+        )
+        # 第一次配对成功就永久立规矩：以后谁来都必须带设备令牌，
+        # 哪怕管理员把设备全撤销了也不回到「随便进」的状态。
+        c.execute(
+            "INSERT INTO kv(k,v) VALUES(?,'1') ON CONFLICT(k) DO UPDATE SET v='1'",
+            (_PAIR_ENFORCED,),
+        )
+    return did
+
+
+def verify_device_token(token: str) -> str | None:
+    """返回设备所属邮箱；令牌无效或已撤销返回 None。"""
+    if not token:
+        return None
+    with conn() as c:
+        row = c.execute(
+            "SELECT email FROM devices WHERE token_hash=? AND revoked=0",
+            (_hash_token(token),),
+        ).fetchone()
+        if not row:
+            return None
+        c.execute("UPDATE devices SET last_seen=? WHERE token_hash=?",
+                  (time.time(), _hash_token(token)))
+        return str(row["email"])
+
+
+def pairing_required() -> bool:
+    """是否必须带设备令牌。
+
+    注意这里**不能**用「有没有未撤销的设备」来判断：管理员把最后一台设备
+    撤销之后，那个条件会变回假，于是所有人又能直接进来——撤销动作反而
+    把门打开了。所以用 kv 里的永久标记，只有显式的 reset_pairing() 才清。
+    """
+    if kv_get(_PAIR_ENFORCED) == "1":
+        return True
+    with conn() as c:
+        row = c.execute("SELECT 1 FROM devices WHERE revoked=0 LIMIT 1").fetchone()
+    return row is not None
+
+
+def list_devices() -> list[dict]:
+    with conn() as c:
+        rows = c.execute(
+            "SELECT id,email,label,created,last_seen,revoked FROM devices "
+            "ORDER BY created DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def revoke_device(did: str) -> None:
+    with conn() as c:
+        c.execute("UPDATE devices SET revoked=1 WHERE id=?", (did,))
+
+
+def reset_pairing() -> None:
+    """彻底回到「还没配过对」的状态。
+
+    这是唯一能解除强制配对的入口，必须由本机面板显式点。清空设备记录和
+    未用的配对码，同时把 kv 标记删掉——否则重新开启后老令牌还能用。
+    """
+    with conn() as c:
+        c.execute("DELETE FROM devices")
+        c.execute("DELETE FROM pair_codes")
+        c.execute("DELETE FROM kv WHERE k=?", (_PAIR_ENFORCED,))

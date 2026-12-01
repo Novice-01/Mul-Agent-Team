@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-01
+
+### Added
+
+- **设备配对**：服务端本机面板生成 8 位一次性码（5 分钟、单次），手机用它换取设备令牌，
+  令牌只存哈希、可按设备撤销。令牌存在 Android Keystore 加密存储里。
+- **客户端校验服务端身份**：连接前用内嵌 tsnet 查目标 IP / MagicDNS 的 Tailscale
+  登录邮箱，与配置的期望邮箱不一致就拒绝连接，不发送配对码或令牌。
+- 面板新增「设备配对」卡片：显示本机 tailnet 邮箱、生成配对码、列出并撤销设备。
+- `auth.mode=tailscale/both` 且 `allowed_users` 留空时启动告警。
+- `/api/health` 不再返回成员和统计信息（本机探活接口无法带 token）。
+
+### Fixed
+
+- **撤销全部设备不得解除强制配对**：原先用「有没有未撤销设备」判断是否强制配对，
+  把最后一台设备撤销后会退回「白名单内成员直接进」的状态，等于撤销动作反而把门打开。
+  现在第一次配对成功即写入持久标记，只有面板上显式的「清空所有设备并重置配对」才解除。
+- WebSocket 与 HTTP 改为共用同一个取源地址的入口，避免两条鉴权路径分叉
+  （分叉的后果是「HTTP 通了但收不到推送」这种半通状态）。
+
+
 ## [2.0.2] - 2026-12-01
 
 ### Added
@@ -69,7 +90,8 @@
 - 打包后首次运行用 `sys.executable` 去跑 `init_config.py`，等于把 exe 自己重启一遍——改成进程内调用。
 - 打包后 `__file__` 指向 `_internal` 而不是 exe 目录，配置会写错地方——改用 `sys.executable` 定位。
 
-[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/Novice-01/Mul-Agent-Team/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.3
 [2.0.2]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.2
 [2.0.1]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Novice-01/Mul-Agent-Team/releases/tag/v2.0.0

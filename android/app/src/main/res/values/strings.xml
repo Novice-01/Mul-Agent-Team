@@ -64,4 +64,13 @@
 
     <string name="error_body">连不上服务端\n\n%1$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）</string>
     <string name="error_unknown">未知错误</string>
+
+    <string name="hint_server_email">服务端 tailnet 邮箱</string>
+    <string name="hint_pair_code">面板给的 8 位配对码</string>
+    <string name="pair_button">配对这台设备</string>
+    <string name="pair_hint">先在服务端本机面板点「生成配对码」，再把码填到这里。邮箱必须与服务端面板显示的完全一致。</string>
+    <string name="pair_ok">配对成功，已保存设备令牌</string>
+    <string name="pair_identity_mismatch">服务端身份不匹配：对端是 %1$s，已拒绝连接</string>
+    <string name="pair_need_email">先填服务端 tailnet 邮箱</string>
+    <string name="pair_need_code">填入 8 位配对码</string>
 </resources>

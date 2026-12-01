@@ -1,9 +1,10 @@
-// Package tsnetbridge  App  Tailscale 
+// Package tsnetbridge  App  Tailscale
 //
-// gomobile bind  JSON 
-//  127.0.0.1  HTTP OkHttp 
-//  tsnet  netstack  tailnet 
-//  VPN  Android  VPN 
+// gomobile bind  JSON
+//
+//	127.0.0.1  HTTP OkHttp
+//	tsnet  netstack  tailnet
+//	VPN  Android  VPN
 package tsnetbridge
 
 import (
@@ -15,17 +16,19 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
 
-// Snapshot  Kotlin 
+// Snapshot  Kotlin
 type Snapshot struct {
 	State       string   `json:"state"`
 	AuthURL     string   `json:"auth_url"`
@@ -40,7 +43,7 @@ type Snapshot struct {
 	Error       string   `json:"error,omitempty"`
 }
 
-// Bridge  tsnet  HTTP 
+// Bridge  tsnet  HTTP
 type Bridge struct {
 	mu       sync.Mutex
 	dir      string
@@ -57,8 +60,9 @@ func New(dir, controlURL, hostname string) *Bridge {
 	return &Bridge{dir: dir, control: controlURL, hostname: hostname}
 }
 
-// Start 
-//  StatusJSON  state / auth_url
+// Start
+//
+//	StatusJSON  state / auth_url
 func (b *Bridge) Start() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -90,7 +94,7 @@ func (b *Bridge) Start() error {
 	return nil
 }
 
-// ProxyPort 0 
+// ProxyPort 0
 func (b *Bridge) ProxyPort() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -112,7 +116,7 @@ func (b *Bridge) StartLogin() error {
 	return client.StartLoginInteractive(context.Background())
 }
 
-// Logout 
+// Logout
 func (b *Bridge) Logout() error {
 	b.mu.Lock()
 	s := b.server
@@ -127,7 +131,7 @@ func (b *Bridge) Logout() error {
 	return client.Logout(context.Background())
 }
 
-// StatusJSON Kotlin  1  auth_url 
+// StatusJSON Kotlin  1  auth_url
 func (b *Bridge) StatusJSON() string {
 	b.mu.Lock()
 	s, port, lastErr := b.server, b.port, b.err
@@ -181,7 +185,85 @@ func encode(s Snapshot) string {
 	return string(b)
 }
 
-// Close App  Start 
+// PeerInfo is the Tailscale identity of a target host, as seen by our node.
+type PeerInfo struct {
+	Ok        bool   `json:"ok"`
+	Host      string `json:"host"`
+	LoginName string `json:"login_name"`
+	DNSName   string `json:"dns_name"`
+	Error     string `json:"error,omitempty"`
+}
+
+// PeerIdentity resolves a tailnet IP or MagicDNS name to the Tailscale login
+// name of that peer. Kotlin uses this to verify that the server it is about to
+// contact belongs to the expected account before sending any request.
+func (b *Bridge) PeerIdentity(host string) string {
+	info := PeerInfo{Host: host}
+	b.mu.Lock()
+	s := b.server
+	b.mu.Unlock()
+	if s == nil {
+		info.Error = "bridge not started"
+		return peerJSON(info)
+	}
+	client, err := s.LocalClient()
+	if err != nil {
+		info.Error = err.Error()
+		return peerJSON(info)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	st, err := client.Status(ctx)
+	cancel()
+	if err != nil {
+		info.Error = err.Error()
+		return peerJSON(info)
+	}
+
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if addr, e := netip.ParseAddr(h); e == nil {
+		for _, peer := range st.Peer {
+			if peer == nil {
+				continue
+			}
+			for _, a := range peer.TailscaleIPs {
+				if a == addr {
+					return peerJSON(peerInfoOf(st, peer, host))
+				}
+			}
+		}
+	} else {
+		for _, peer := range st.Peer {
+			if peer == nil {
+				continue
+			}
+			dns := strings.ToLower(strings.TrimSuffix(peer.DNSName, "."))
+			if dns == h || strings.Split(dns, ".")[0] == h {
+				return peerJSON(peerInfoOf(st, peer, host))
+			}
+		}
+	}
+	info.Error = "peer not found in tailnet"
+	return peerJSON(info)
+}
+
+func peerInfoOf(st *ipnstate.Status, peer *ipnstate.PeerStatus, host string) PeerInfo {
+	info := PeerInfo{Ok: true, Host: host, DNSName: peer.DNSName}
+	if u, ok := st.User[peer.UserID]; ok {
+		info.LoginName = u.LoginName
+	}
+	if info.LoginName == "" {
+		info.Ok = false
+		info.Error = "peer has no login identity"
+	}
+	return info
+}
+
+func peerJSON(p PeerInfo) string {
+	b, _ := json.Marshal(p)
+	return string(b)
+}
+
+// Close App  Start
 func (b *Bridge) Close() error {
 	b.mu.Lock()
 	server, ln := b.server, b.listener
@@ -197,7 +279,7 @@ func (b *Bridge) Close() error {
 	return nil
 }
 
-// ---------------------------------------------------------------- 
+// ----------------------------------------------------------------
 
 func (b *Bridge) serve(ln net.Listener) {
 	for {
@@ -229,7 +311,7 @@ func (b *Bridge) handle(client net.Conn) {
 
 	var target, rewritten string
 	if fields[0] == "CONNECT" {
-		// HTTPS CONNECT 
+		// HTTPS CONNECT
 		target = fields[1]
 		b.mu.Lock()
 		s := b.server
@@ -332,5 +414,5 @@ func pipe(a, b net.Conn) {
 	<-done
 }
 
-// net/http  Go gomobile 
+// net/http  Go gomobile
 var _ = http.MethodGet
