@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="Theme.AgentRoom" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <!-- 固定用 Light 版本：这套配色是照 QQ 亮色主题做的，气泡、白底顶栏都是写死的颜色。
+         DayNight 会在深色模式下把控件底色换掉，跟硬编码的白色气泡打架。 -->
+    <style name="Theme.AgentRoom" parent="Theme.MaterialComponents.Light.NoActionBar">
         <item name="colorPrimary">@color/brand</item>
         <item name="colorPrimaryVariant">@color/brand_dark</item>
         <item name="colorOnPrimary">@android:color/white</item>
         <item name="colorSecondary">@color/brand</item>
-        <item name="android:statusBarColor">@color/brand_dark</item>
-        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:windowBackground">@color/chat_bg</item>
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorSecondary">@color/sub</item>
-        <item name="android:navigationBarColor" tools:targetApi="21">@color/surface</item>
+        <!-- 顶栏是白底黑字，状态栏跟着白，图标要反过来变深色 -->
+        <item name="android:statusBarColor" tools:targetApi="21">@color/titlebar</item>
+        <item name="android:windowLightStatusBar" tools:targetApi="23">true</item>
+        <item name="android:navigationBarColor" tools:targetApi="21">@color/titlebar</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>
 </resources>

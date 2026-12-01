@@ -1,83 +1,120 @@
 # Agent Room · 安卓客户端
 
-一个 WebView 壳：把服务端下发的手机端页面装进 App，替它解决三件浏览器做不好的事——
-**记住地址和口令、局域网明文 http、返回键/下拉刷新**。
+原生 Kotlin 客户端，界面照 QQ 群聊做的：白顶栏、灰底、自己的话在右边蓝气泡、
+agent 的话在左边白气泡带名字、右上角成员面板、消息流式输出。
 
-界面不重写。手机端那套 QQ 群聊（气泡、@ 定向派活、成员面板、流式输出）已经在
-浏览器里跑通了，重写一遍等于同一份交互维护两处，细节必然对不上。
+上一版是个 WebView 壳，把网页版塞进 App 里。改成原生有两个原因：
+一是键盘弹出时 WebView 的 `adjustResize` 在国产 ROM 上经常失灵，输入框被挡一半；
+二是流式输出走 WebView 要过一层 JS，字数一多就卡。现在直接改 `TextView`。
+
+**服务端一行没改**——网页版和这个 App 说的是同一套协议。
+
+## 和谁说话
+
+| 用途 | 协议 |
+|---|---|
+| 拉历史 + 成员 | `GET /api/state`，`x-token` 头 |
+| 发一句话 | `POST /api/send`，`x-token` 头 |
+| 收推送 | `WS /ws?token=…`：`bootstrap` / `message` / `chunk` / `final` / `agents` |
+
+WebSocket 只往下推，客户端不往上写。发消息走 HTTP——这样发失败能拿到明确的
+状态码，而不是一个静默断开的 socket。
+
+口令不进 URL（浏览器版是 `/index.html?token=`，原生没必要），只走请求头。
 
 ## 构建
 
-用 Android Studio 打开**这个目录**（`android/`，不是仓库根目录），等 Gradle 同步完，
-点 Run 即可。首次打开会提示补 Gradle wrapper，点同意（仓库里只带了
-`gradle-wrapper.properties`，没有 `gradle-wrapper.jar`）。
+需要的工具链（这台机器上装在 `C:\TSL\work_space\Tools`）：
 
-命令行：
+- JDK 17 —— `jdk17\jdk-17.0.21.1+2`
+- Android SDK —— `android-sdk`（platforms;android-33、build-tools;33.0.2、platform-tools）
+- Gradle 7.6.4 —— `gradle-7.6.4`
 
-```bash
-cd android
-gradle wrapper            # 只跑一次，生成 gradlew
-./gradlew assembleDebug   # 产物 app/build/outputs/apk/debug/app-debug.apk
+```cmd
+C:\TSL\work_space\Tools\build-apk.cmd assembleDebug
 ```
 
-要求：JDK 17、Android SDK Platform 34。
+产物：`app\build\outputs\apk\debug\app-debug.apk`。
+
+AGP 7.4.2 / Kotlin 1.8.22 / compileSdk 33 / minSdk 24。
+AGP 8.x 强制 JDK 17 起（这没问题），但它还要求 `compileSdk 34` 与更高版本的
+Gradle，为省事停在 7.4.2——自用工具不需要追版本。
+
+想用 Android Studio：打开**这个目录**（`android/`，不是仓库根目录）。
+`local.properties` 里的 `sdk.dir` 指向上面的 SDK，换机器要改这一行。
 
 ## 首次使用
 
-1. 在电脑上打开控制台（`server-win\AgentRoom.vbs` 或 `server-mac\start.sh`）
+1. 电脑上打开控制台（`server-win\AgentRoom.vbs` 或 `server-mac\start.sh`）
 2. 概览 → 访问口令 → 复制
-3. 手机 App 首次启动会让你填：
-   - **服务器地址**：`192.168.1.5:8090`（协议可以省略，会自动补 `http://`）
-   - **访问口令**：粘贴上一步复制的
+3. App 首次启动会让你填：
+   - **服务器地址**：`192.168.1.5:8090`（协议可省，会自动补 `http://`）
+   - **访问口令**：粘贴上一步的
 4. 保存后直接进群
 
-换地址 / 换口令：右上角菜单 → 服务器设置。
+换地址 / 换口令：右上角齿轮。
 
-## 能做什么
+## 界面
 
-| 操作 | 说明 |
+| 位置 | 功能 |
 |---|---|
-| 发消息 | 和手机浏览器完全一致，Enter 发送、Shift+Enter 换行 |
-| @ 定向派活 | 点「@ 提及」选成员，自动转成 `/c` `/w` `/a` |
-| 看谁在干活 | 右上角 ☰ 打开成员面板，含绑定的会话名 |
-| 下拉刷新 | 重新拉一遍房间状态 |
-| 返回键 | 先在页面内后退，退到头再退出 App |
-| 外链 | 非服务端域名的链接交给系统浏览器 |
+| 顶栏左 | 群名 + 「N 人 · M 在线」 |
+| 顶栏右 | 成员面板 / 服务器设置 |
+| 左边「+」 | 展开快捷指令：交给 codex / workbuddy / antigravity / 全部、同意上一条 |
+| 气泡 | 长按复制整条内容 |
+| 掉线横幅 | 断线时出现在顶部，点一下改地址 |
 
-## 为什么不给「打开控制台」入口
+快捷指令只是往输入框塞前缀（`/c ` `/w ` `/a `），不替你点发送——发之前还能改。
 
-控制台（`/panel`）能改 `config.json`，而里面的 `codex_cmd` 就是一条待执行的命令。
-所以服务端把 `/api/panel/*` 锁死在 loopback 来源，手机走 `100.x` / 局域网 IP 一律 403。
-这是设计，不是 bug——**控制台只能在服务端那台电脑上开**。
+## 三个刻意的取舍
+
+1. **发失败要把话放回输入框**。`send()` 的失败回调里会检查输入框是否为空，
+   空就把刚发的内容填回去。上一版 WebView 版是静默丢弃的，人以为发出去了。
+2. **不本地回显消息**。服务端收到会立刻广播回来，本地再插一条就是两条。
+   局域网里这个往返通常 10ms 内，肉眼看不到延迟。
+3. **`chunk` 只改字**。用 payload 刷新，不动头像和名字的布局，流式输出不闪。
 
 ## 限制
 
-1. **没有推送**。App 不在前台就收不到「任务完成」，回到前台会补拉消息。
+1. **没有推送**。App 不在前台就收不到「任务完成」，回到前台重新连上会补拉。
    要真推送得接 FCM 或国内厂商通道，成本不小，暂时不做。
 2. **明文 http**。服务端在局域网里是 `http://`，App 允许 cleartext（见
-   `network_security_config.xml`）。所以口令必须够长——同一 Wi-Fi 下能被抓包。
+   `network_security_config.xml`）。口令要够长——同一 Wi-Fi 下能被抓包。
    要在外网用，走 `tailscale funnel` 拿到 `https://` 地址再填进来。
-3. **不做离线缓存**。断网时显示错误页，不显示旧消息。
+3. **不做离线缓存**。断网时显示横幅和错误说明，不显示旧消息。
+
+## 为什么不给「打开控制台」入口
+
+控制台（`/panel`）能改 `config.json`，里面的 `codex_cmd` 就是一条待执行的命令。
+服务端把 `/api/panel/*` 锁死在 loopback 来源，手机走局域网 IP 一律 403。
+这是设计，不是 bug——**控制台只能在服务端那台电脑上开**。
 
 ## 文件
 
 ```
 android/
-  settings.gradle.kts / build.gradle.kts   工程配置（AGP 8.5.2 / Kotlin 1.9.24）
-  gradle/wrapper/gradle-wrapper.properties  Gradle 8.7
-  app/build.gradle.kts                     compileSdk 34 / minSdk 24
-  app/src/main/AndroidManifest.xml         INTERNET + cleartext + 单 Activity
+  settings.gradle.kts / build.gradle.kts   工程配置（AGP 7.4.2 / Kotlin 1.8.22）
+  gradle/wrapper/gradle-wrapper.properties  Gradle 7.6.4
+  local.properties                          sdk.dir（不进版本库）
+  app/build.gradle.kts                      compileSdk 33 / minSdk 24
+  app/src/main/AndroidManifest.xml          INTERNET + cleartext + 单 Activity
   app/src/main/java/com/agentroom/app/
-    MainActivity.kt                        WebView、菜单、设置弹窗、返回键
-    ServerConfig.kt                        地址/口令的存取与规范化
+    MainActivity.kt                         群聊页：收发、成员面板、设置、返回键
+    ChatAdapter.kt                          四类行（时间/系统/我/别人）+ 流式刷新
+    ServerConfig.kt                         地址/口令的存取与规范化
+    net/Models.kt                           Msg / Agent / JSON 解析
+    net/RoomClient.kt                       OkHttp：WS 收帧、HTTP 发消息、退避重连
   app/src/main/res/
-    layout/activity_main.xml               Toolbar + 下拉刷新 + WebView + 错误页
-    layout/dialog_server.xml               地址/口令输入
-    menu/main_menu.xml                     刷新 / 复制地址 / 服务器设置
-    values/strings.xml  colors.xml  themes.xml
-    xml/network_security_config.xml        允许局域网明文 http
-    drawable/ic_launcher_foreground.xml    图标（矢量）
-    mipmap-anydpi*/ic_launcher.xml         自适应图标 + 8.0 以下的兜底
+    layout/activity_main.xml                顶栏 + 消息列表 + 快捷指令 + 输入栏 + 成员抽屉
+    layout/item_msg_me.xml                  右对齐蓝气泡
+    layout/item_msg_other.xml               左头像 + 名字 + 白气泡
+    layout/item_msg_system.xml  item_time.xml  item_member.xml
+    layout/dialog_server.xml                地址/口令输入
+    values/strings.xml  colors.xml  themes.xml  styles.xml
+    drawable/bg_bubble_*.xml  bg_input.xml  bg_send.xml  bg_chip.xml  bg_panel.xml
+    xml/network_security_config.xml         允许局域网明文 http
+    drawable/ic_launcher_foreground.xml     图标（矢量）
+    mipmap-anydpi*/ic_launcher.xml          自适应图标 + 8.0 以下的兜底
 ```
 
 ## 换图标

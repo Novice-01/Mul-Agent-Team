@@ -1,13 +1,13 @@
 package com.agentroom.app
 
 import android.content.Context
-import android.net.Uri
 
 /**
  * 服务器地址和口令，存在 SharedPreferences 里。
  *
- * 只存这两样东西——聊天记录、任务这些都在服务端的 SQLite 里，
- * App 本身不落任何业务数据，卸载重装只要重新填地址和口令。
+ * 只存这两样东西——聊天记录、任务都在服务端的 SQLite 里，
+ * App 自己不落任何业务数据，卸载重装只要重新填地址和口令。
+ * 口令也不拼到 URL 上：原生客户端直接走 x-token 头，不进网址栏、不进日志。
  */
 class ServerConfig(context: Context) {
 
@@ -22,17 +22,6 @@ class ServerConfig(context: Context) {
         set(value) = sp.edit().putString(KEY_TOKEN, value.trim()).apply()
 
     val configured: Boolean get() = baseUrl.isNotBlank()
-
-    /** 当前配置的 host，用来判断哪些链接留在 App 里、哪些交给浏览器 */
-    val host: String
-        get() = runCatching { Uri.parse(baseUrl).host.orEmpty() }.getOrDefault("")
-
-    /** 聊天页地址。口令走查询参数，页面自己会存进 localStorage。 */
-    fun pageUrl(): String {
-        if (token.isBlank()) return baseUrl
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        return baseUrl + sep + "token=" + Uri.encode(token)
-    }
 
     fun save(url: String, token: String) {
         this.baseUrl = url

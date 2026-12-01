@@ -1,24 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Agent Room</string>
+    <string name="room_title">Agent Room</string>
+    <string name="room_sub">%1$d 人 · %2$d 在线</string>
+    <string name="room_sub_offline">未连接</string>
 
     <string name="setup_title">连接到你的电脑</string>
     <string name="settings_title">服务器设置</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
+    <string name="done">好</string>
 
     <string name="hint_url">服务器地址</string>
     <string name="hint_url_note">例如 192.168.1.5:8090</string>
     <string name="hint_token">访问口令</string>
     <string name="hint_where">口令在服务端 config.json 的 token 字段里。\n面板（概览 → 访问口令）里可以直接复制。</string>
 
-    <string name="action_refresh">刷新</string>
-    <string name="action_copy">复制访问地址</string>
     <string name="action_settings">服务器设置</string>
+    <string name="action_members">群成员</string>
+    <string name="action_more">更多</string>
+    <string name="action_reconnect">重新连接</string>
+    <string name="action_copy_url">复制访问地址</string>
+    <string name="action_copy">复制</string>
 
     <string name="err_url_empty">先填服务器地址</string>
-    <string name="copied">地址已复制</string>
+    <string name="copied">已复制</string>
+    <string name="copy_msg">已复制这条消息</string>
 
+    <string name="input_hint">说点什么…</string>
+    <string name="send">发送</string>
+    <string name="send_failed">没发出去：%1$s</string>
+    <string name="sending_empty">先输入内容</string>
+
+    <string name="status_connecting">正在连接…</string>
+    <string name="status_connected">已连接</string>
+    <string name="status_lost">连接断开，正在重连…</string>
+    <string name="status_tap">点这里改地址</string>
+
+    <string name="members_title">群成员</string>
+    <string name="members_me">我</string>
+    <string name="members_offline">离线</string>
+    <string name="members_no_session">未绑定会话</string>
+
+    <string name="quick_title">快捷指令</string>
+    <string name="quick_codex">交给 codex</string>
+    <string name="quick_workbuddy">交给 workbuddy</string>
+    <string name="quick_antigravity">交给 antigravity</string>
+    <string name="quick_all">交给全部</string>
+    <string name="quick_yes">同意上一条</string>
+
+    <string name="empty_title">还没有消息</string>
+    <string name="empty_body">在下面说一句，家里那台电脑上的 agent 会收到。\n想指定谁来做，点左边的「+」用快捷指令。</string>
+
+    <string name="error_body">连不上服务端\n\n%1$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）</string>
     <string name="error_unknown">未知错误</string>
-    <string name="error_body">连不上服务端\n\n%1$s\n%2$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）\n\n改完点右上角「服务器设置」，或下拉重试。</string>
 </resources>

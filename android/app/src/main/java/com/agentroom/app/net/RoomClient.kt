@@ -1,0 +1,231 @@
+package com.agentroom.app.net
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+interface RoomListener {
+    fun onBootstrap(messages: List<Msg>, agents: List<Agent>)
+    fun onMessage(m: Msg)
+    fun onChunk(id: Long, text: String)
+    fun onFinal(id: Long, text: String)
+    fun onAgents(agents: List<Agent>)
+    /** 连接状态文案：已连接 / 连接断开，正在重连… */
+    fun onStatus(text: String, connected: Boolean)
+    /** 拉初始状态失败（WS 也没通的时候才提示） */
+    fun onError(text: String)
+}
+
+/**
+ * 和服务端说话的全部逻辑：一个 HTTP 客户端 + 一条 WebSocket。
+ *
+ * 协议跟网页版完全一致，服务端不用改：
+ *   GET  /api/state       拉历史 + 成员（x-token 头）
+ *   POST /api/send        发一句话（x-token 头）
+ *   WS   /ws?token=…      收推送：bootstrap / message / chunk / final / agents
+ *
+ * WebSocket 只在服务端往客户端推，客户端不往上写——发消息走 HTTP。
+ */
+class RoomClient(baseUrl: String, token: String) {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)      // WS 是长连接，不能超时
+        .pingInterval(20, TimeUnit.SECONDS)        // 协议级心跳，和 uvicorn 的默认值对齐
+        .build()
+
+    private val main = Handler(Looper.getMainLooper())
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private var base = baseUrl.trimEnd('/')
+    private var token = token
+    private var ws: WebSocket? = null
+    private var retry = 0
+    private var stopped = false
+
+    var listener: RoomListener? = null
+
+    val connected: Boolean get() = ws != null
+
+    fun reconfigure(baseUrl: String, token: String) {
+        this.base = baseUrl.trimEnd('/')
+        this.token = token
+    }
+
+    // ------------------------------------------------------------ 连接
+    fun start() {
+        stopped = false
+        if (ws != null) return          // onStart 可能被叫好几次，别叠加 socket
+        openWs()
+    }
+
+    fun stop() {
+        stopped = true
+        ws?.close(1000, "bye")
+        ws = null
+        main.removeCallbacksAndMessages(null)
+    }
+
+    private fun wsUrl(): String {
+        val proto = if (base.startsWith("https")) "wss" else "ws"
+        val host = base.removePrefix("https://").removePrefix("http://")
+        return "$proto://$host/ws?token=${java.net.URLEncoder.encode(token, "UTF-8")}"
+    }
+
+    private fun openWs() {
+        if (stopped) return
+        val req = Request.Builder().url(wsUrl()).build()
+        ws = http.newWebSocket(req, object : WebSocketListener() {
+
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                retry = 0
+                post { listener?.onStatus("已连接", true) }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handle(text)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w("RoomClient", "ws failure: ${t.message}")
+                ws = null
+                if (response?.code == 401) {
+                    stopped = true
+                    post { listener?.onError("口令不对，检查访问口令") }
+                    return
+                }
+                scheduleReconnect()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                ws = null
+                // 服务端在握手阶段直接 close：4401 口令不对，4403 来源不是本机。
+                // 这两种重连一万次也没用，说清楚原因就停手。
+                val why = when (code) {
+                    4401 -> "口令不对，检查访问口令"
+                    4403 -> "服务端没配 token，只允许本机访问"
+                    else -> null
+                }
+                if (why != null) {
+                    stopped = true
+                    post { listener?.onError(why) }
+                    return
+                }
+                if (!stopped) scheduleReconnect()
+            }
+        })
+    }
+
+    private fun scheduleReconnect() {
+        if (stopped) return
+        retry = (retry + 1).coerceAtMost(8)
+        val delay = (400L * retry).coerceAtMost(5000L)
+        post { listener?.onStatus("连接断开，正在重连…", false) }
+        main.postDelayed({ openWs() }, delay)
+    }
+
+    // ------------------------------------------------------------ 收帧
+    private fun handle(text: String) {
+        val o = try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            return
+        }
+        when (o.optString("type")) {
+            "bootstrap" -> {
+                val msgs = Json.msgs(o.optJSONArray("messages"))
+                val agents = Json.agents(o.optJSONArray("agents"))
+                post { listener?.onBootstrap(msgs, agents) }
+            }
+            "message" -> {
+                val m = o.optJSONObject("data") ?: return
+                val msg = Json.msg(m)
+                post { listener?.onMessage(msg) }
+            }
+            "chunk" -> {
+                val id = o.optLong("id")
+                val t = o.optString("text")
+                post { listener?.onChunk(id, t) }
+            }
+            "final" -> {
+                val id = o.optLong("id")
+                val t = o.optString("text")
+                post { listener?.onFinal(id, t) }
+            }
+            "agents" -> {
+                val agents = Json.agents(o.optJSONArray("data"))
+                post { listener?.onAgents(agents) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 发
+    fun fetchState() {
+        val req = Request.Builder()
+            .url("$base/api/state")
+            .header("x-token", token)
+            .build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { listener?.onError("连不上服务端：${e.message}") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    if (!it.isSuccessful) {
+                        post { listener?.onError("服务端返回 ${it.code}") }
+                        return
+                    }
+                    try {
+                        val o = JSONObject(body)
+                        val msgs = Json.msgs(o.optJSONArray("messages"))
+                        val agents = Json.agents(o.optJSONArray("agents"))
+                        post { listener?.onBootstrap(msgs, agents) }
+                    } catch (e: Exception) {
+                        post { listener?.onError("返回内容解析失败") }
+                    }
+                }
+            }
+        })
+    }
+
+    fun send(content: String, onFail: (String) -> Unit) {
+        val body = JSONObject().put("content", content).toString()
+        val req = Request.Builder()
+            .url("$base/api/send")
+            .header("x-token", token)
+            .post(body.toRequestBody(jsonType))
+            .build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onFail(e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (!it.isSuccessful) {
+                        val code = it.code
+                        post { onFail(if (code == 401) "口令不对" else "服务端返回 $code") }
+                    }
+                }
+            }
+        })
+    }
+
+    private fun post(block: () -> Unit) {
+        main.post(block)
+    }
+}

@@ -1,246 +1,410 @@
 package com.agentroom.app
 
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
-import android.net.Uri
+import android.content.Context
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import android.os.Handler
+import android.os.Looper
 import android.view.View
-import android.webkit.CookieManager
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.Toolbar
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-import com.google.android.material.textfield.TextInputEditText
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.agentroom.app.net.Agent
+import com.agentroom.app.net.Msg
+import com.agentroom.app.net.RoomClient
+import com.agentroom.app.net.RoomListener
 
 /**
- * 主界面：一个 WebView 装着服务端下发的手机端页面。
+ * 群聊页。UI 照 QQ 群聊做的：白顶栏、灰底、右边蓝气泡、左边白气泡带名字。
  *
- * 为什么用 WebView 而不是重写一套原生界面：服务端本来就是「页面 + WebSocket」，
- * 手机端那套 QQ 群聊样式（气泡、@、成员面板、流式输出）已经在浏览器里验证过。
- * 原生壳要解决的问题只有三个：记住地址和口令、局域网 http、返回键和下拉刷新。
- * 重写界面等于把同一份交互维护两遍，而且两边一定会有细节对不上。
+ * 服务端一行代码不用改——网页版和这个 App 说的是同一套协议：
+ *   GET /api/state、POST /api/send、WS /ws 收推送。
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), RoomListener {
 
-    private lateinit var web: WebView
-    private lateinit var refresh: SwipeRefreshLayout
-    private lateinit var errorView: TextView
-    private lateinit var cfg: ServerConfig
+    private lateinit var prefs: ServerConfig
+    private lateinit var client: RoomClient
+    private lateinit var adapter: ChatAdapter
+    private lateinit var layoutManager: LinearLayoutManager
+    private val ui = Handler(Looper.getMainLooper())
 
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private lateinit var list: RecyclerView
+    private lateinit var empty: View
+    private lateinit var banner: TextView
+    private lateinit var subtitle: TextView
+    private lateinit var input: EditText
+    private lateinit var btnSend: TextView
+    private lateinit var btnMore: ImageButton
+    private lateinit var quickRow: View
+    private lateinit var panel: View
+    private lateinit var scrim: View
+    private lateinit var memberList: LinearLayout
+    private lateinit var panelTitle: TextView
 
-    private val pickFiles = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        fileCallback?.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
-        fileCallback = null
-    }
+    private var agents: List<Agent> = emptyList()
+    private var connected = false
+    private var bootstrapped = false
+    private var panelOpen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
-        cfg = ServerConfig(this)
+        prefs = ServerConfig(this)
+        client = RoomClient(prefs.baseUrl, prefs.token)
+        client.listener = this
 
-        web = findViewById(R.id.web)
-        refresh = findViewById(R.id.refresh)
-        errorView = findViewById(R.id.error)
+        bindViews()
+        setupList()
+        setupInput()
+        setupPanel()
 
-        setupWebView()
-        refresh.setOnRefreshListener { web.reload() }
-        setupBackHandling()
-
-        when {
-            savedInstanceState != null -> web.restoreState(savedInstanceState)
-            cfg.configured -> load()
-            else -> askServer(firstRun = true)
-        }
-    }
-
-    // ------------------------------------------------------------ WebView
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        CookieManager.getInstance().setAcceptCookie(true)
-
-        web.settings.apply {
-            javaScriptEnabled = true
-            // 页面用 localStorage 记住口令，关掉这个每次都要重输
-            domStorageEnabled = true
-            databaseEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            mediaPlaybackRequiresUserGesture = false
-            // 服务端是 http://192.168.x.x:8090，页面里也可能混着 http 资源
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            userAgentString = userAgentString + " AgentRoomApp/1.1"
-        }
-        web.setBackgroundColor(0xFFF2F3F5.toInt())
-
-        web.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val url = request.url
-                val scheme = url.scheme.orEmpty()
-                val sameSite = (scheme == "http" || scheme == "https") && url.host == cfg.host
-                if (sameSite) return false
-                // 外链、mailto、tel 交给系统，别在聊天窗口里出不来
-                return runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, url))
-                    true
-                }.getOrDefault(false)
-            }
-
-            override fun onPageFinished(view: WebView, url: String) {
-                refresh.isRefreshing = false
-                errorView.visibility = View.GONE
-            }
-
-            override fun onReceivedError(
-                view: WebView,
-                request: WebResourceRequest,
-                error: WebResourceError
-            ) {
-                if (!request.isForMainFrame) return
-                refresh.isRefreshing = false
-                showError(error.description?.toString().orEmpty())
-            }
-        }
-
-        web.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                view: WebView,
-                callback: ValueCallback<Array<Uri>>,
-                params: FileChooserParams
-            ): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                return runCatching {
-                    pickFiles.launch("*/*")
-                    true
-                }.getOrDefault(false)
-            }
-        }
-    }
-
-    private fun load() {
-        errorView.visibility = View.GONE
-        refresh.isRefreshing = true
-        web.loadUrl(cfg.pageUrl())
-    }
-
-    private fun showError(detail: String) {
-        val body = getString(
-            R.string.error_body,
-            cfg.baseUrl,
-            detail.ifBlank { getString(R.string.error_unknown) }
-        )
-        errorView.text = body
-        errorView.visibility = View.VISIBLE
-    }
-
-    // ------------------------------------------------------------ 返回键
-    private fun setupBackHandling() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (web.canGoBack()) {
-                    web.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                }
+                if (panelOpen) closePanel() else finish()
             }
         })
+
+        if (prefs.configured) connect() else showServerDialog(force = true)
     }
 
-    // ------------------------------------------------------------ 菜单
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.main_menu, menu)
-        return true
+    override fun onStart() {
+        super.onStart()
+        if (prefs.configured) client.start()
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
-        R.id.action_refresh -> {
-            web.reload(); true
-        }
-        R.id.action_settings -> {
-            askServer(); true
-        }
-        R.id.action_copy -> {
-            copyAddress(); true
-        }
-        else -> super.onOptionsItemSelected(item)
+    override fun onStop() {
+        super.onStop()
+        client.stop()
     }
 
-    private fun copyAddress() {
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Agent Room", cfg.pageUrl()))
-        Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
+    // ------------------------------------------------------------ 骨架
+
+    private fun bindViews() {
+        list = findViewById(R.id.list)
+        empty = findViewById(R.id.empty)
+        banner = findViewById(R.id.banner)
+        subtitle = findViewById(R.id.subtitle)
+        input = findViewById(R.id.input)
+        btnSend = findViewById(R.id.btnSend)
+        btnMore = findViewById(R.id.btnMore)
+        quickRow = findViewById(R.id.quickRow)
+        panel = findViewById(R.id.panel)
+        scrim = findViewById(R.id.scrim)
+        memberList = findViewById(R.id.memberList)
+        panelTitle = findViewById(R.id.panelTitle)
+
+        findViewById<ImageButton>(R.id.btnMembers).setOnClickListener { openPanel() }
+        findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
+            showServerDialog(force = false)
+        }
+        findViewById<ImageButton>(R.id.btnPanelClose).setOnClickListener { closePanel() }
+        scrim.setOnClickListener { closePanel() }
+        banner.setOnClickListener { showServerDialog(force = false) }
+    }
+
+    private fun setupList() {
+        adapter = ChatAdapter { m -> copyMessage(m) }
+        layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        list.layoutManager = layoutManager
+        list.adapter = adapter
+        list.itemAnimator = null   // 流式输出时默认动画会让气泡来回跳
+    }
+
+    private fun setupInput() {
+        btnSend.setOnClickListener { send(input.text.toString()) }
+
+        btnMore.setOnClickListener {
+            val show = quickRow.visibility != View.VISIBLE
+            quickRow.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) hideKeyboard()
+        }
+
+        // 快捷指令只往输入框里塞前缀，不替你发出去——发之前还能改
+        findViewById<TextView>(R.id.qCodex).setOnClickListener { prefix("/c ") }
+        findViewById<TextView>(R.id.qWorkbuddy).setOnClickListener { prefix("/w ") }
+        findViewById<TextView>(R.id.qAntigravity).setOnClickListener { prefix("/a ") }
+        findViewById<TextView>(R.id.qAll).setOnClickListener { prefix("") }
+        findViewById<TextView>(R.id.qYes).setOnClickListener {
+            quickRow.visibility = View.GONE
+            send("yes")
+        }
+    }
+
+    private fun prefix(p: String) {
+        quickRow.visibility = View.GONE
+        input.setText(p)
+        input.setSelection(input.text.length)
+        input.requestFocus()
+        showKeyboard()
+    }
+
+    // ------------------------------------------------------------ 连接
+
+    private fun connect() {
+        bootstrapped = false
+        adapter.clear()
+        syncEmpty()
+        setSubtitle(getString(R.string.status_connecting))
+        client.reconfigure(prefs.baseUrl, prefs.token)
+        client.start()
+        // 兜底：WS 通不了（比如被中间的代理掐了）时，至少还能把历史拉下来
+        ui.postDelayed({
+            if (!bootstrapped && prefs.configured) client.fetchState()
+        }, 2500)
+    }
+
+    // ------------------------------------------------------------ 收
+
+    override fun onBootstrap(messages: List<Msg>, agents: List<Agent>) {
+        bootstrapped = true
+        this.agents = agents
+        adapter.replaceAll(messages)
+        syncEmpty()
+        renderMembers()
+        renderSubtitle()
+        scrollToBottom()
+    }
+
+    override fun onMessage(m: Msg) {
+        val stick = atBottom()
+        adapter.append(m)
+        syncEmpty()
+        if (stick) scrollToBottom()
+    }
+
+    override fun onChunk(id: Long, text: String) {
+        val stick = atBottom()
+        adapter.updateText(id, text, append = true)
+        if (stick) scrollToBottom()
+    }
+
+    override fun onFinal(id: Long, text: String) {
+        val stick = atBottom()
+        adapter.updateText(id, text, append = false)
+        if (stick) scrollToBottom()
+    }
+
+    override fun onAgents(agents: List<Agent>) {
+        this.agents = agents
+        renderMembers()
+        renderSubtitle()
+    }
+
+    override fun onStatus(text: String, connected: Boolean) {
+        this.connected = connected
+        banner.visibility = if (connected) View.GONE else View.VISIBLE
+        banner.text = getString(R.string.status_lost) + "\n" + getString(R.string.status_tap)
+        renderSubtitle()
+    }
+
+    override fun onError(text: String) {
+        banner.visibility = View.VISIBLE
+        banner.text = getString(R.string.error_body, text)
+        banner.setOnClickListener { showServerDialog(force = !prefs.configured) }
+    }
+
+    // ------------------------------------------------------------ 顶栏 / 空态
+
+    private fun renderSubtitle() {
+        if (!connected) {
+            setSubtitle(if (prefs.configured) getString(R.string.status_lost) else getString(R.string.room_sub_offline))
+            return
+        }
+        val total = agents.size + 1
+        val online = agents.count { it.status != "offline" } + 1
+        setSubtitle(getString(R.string.room_sub, total, online))
+    }
+
+    private fun setSubtitle(s: String) = subtitle.setText(s)
+
+    private fun syncEmpty() {
+        empty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+    }
+
+    private fun atBottom(): Boolean {
+        if (adapter.itemCount == 0) return true
+        return layoutManager.findLastVisibleItemPosition() >= adapter.itemCount - 2
+    }
+
+    private fun scrollToBottom() {
+        if (adapter.itemCount == 0) return
+        list.post { list.scrollToPosition(adapter.itemCount - 1) }
+    }
+
+    // ------------------------------------------------------------ 成员面板
+
+    private fun setupPanel() {
+        panelTitle.text = getString(R.string.members_title)
+    }
+
+    private fun openPanel() {
+        if (panelOpen) return
+        panelOpen = true
+        renderMembers()
+        val width = (284 * resources.displayMetrics.density)
+        panel.translationX = width
+        panel.visibility = View.VISIBLE
+        scrim.alpha = 0f
+        scrim.visibility = View.VISIBLE
+        panel.animate().translationX(0f).setDuration(180).start()
+        scrim.animate().alpha(1f).setDuration(180).start()
+    }
+
+    private fun closePanel() {
+        if (!panelOpen) return
+        panelOpen = false
+        panel.animate().translationX(panel.width.toFloat()).setDuration(160)
+            .withEndAction { panel.visibility = View.GONE }
+            .start()
+        scrim.animate().alpha(0f).setDuration(160)
+            .withEndAction { scrim.visibility = View.GONE }
+            .start()
+    }
+
+    private fun renderMembers() {
+        memberList.removeAllViews()
+        panelTitle.text = if (agents.isEmpty()) {
+            getString(R.string.members_title)
+        } else {
+            getString(R.string.room_sub, agents.size + 1, agents.count { it.status != "offline" } + 1)
+        }
+
+        addMemberRow(
+            name = getString(R.string.members_me),
+            detail = prefs.baseUrl,
+            state = getString(R.string.status_connected),
+            stateColor = R.color.ok,
+            avatarColor = ContextCompat.getColor(this, R.color.brand),
+        )
+
+        for (a in agents) {
+            val (state, color) = when (a.status) {
+                "working" -> "执行中" to R.color.brand
+                "idle" -> "空闲" to R.color.sub
+                "offline" -> getString(R.string.members_offline) to R.color.hint
+                else -> "在线" to R.color.ok
+            }
+            val detail = when {
+                a.activity.isNotBlank() -> a.activity
+                a.sessionLabel.isNotBlank() -> a.sessionLabel
+                else -> getString(R.string.members_no_session)
+            }
+            addMemberRow(
+                name = a.name,
+                detail = detail,
+                state = state,
+                stateColor = color,
+                avatarColor = ChatAdapter.colorFor(a.id.ifBlank { a.name }),
+            )
+        }
+    }
+
+    private fun addMemberRow(
+        name: String,
+        detail: String,
+        state: String,
+        stateColor: Int,
+        avatarColor: Int,
+    ) {
+        val row = layoutInflater.inflate(R.layout.item_member, memberList, false)
+        row.findViewById<TextView>(R.id.avatar).apply {
+            text = ChatAdapter.initial(name)
+            backgroundTintList = android.content.res.ColorStateList.valueOf(avatarColor)
+        }
+        row.findViewById<TextView>(R.id.name).text = name
+        row.findViewById<TextView>(R.id.detail).text = detail
+        row.findViewById<TextView>(R.id.state).apply {
+            text = state
+            setTextColor(ContextCompat.getColor(this@MainActivity, stateColor))
+        }
+        memberList.addView(row)
+    }
+
+    // ------------------------------------------------------------ 发
+
+    private fun send(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        if (!prefs.configured) {
+            showServerDialog(force = true)
+            return
+        }
+
+        input.setText("")
+        quickRow.visibility = View.GONE
+
+        client.send(text) { err ->
+            // 发失败要把话放回输入框。上一版是静默丢掉的，用户以为发出去了
+            if (input.text.isNullOrBlank()) {
+                input.setText(text)
+                input.setSelection(input.text.length)
+            }
+            toast(getString(R.string.send_failed, err))
+        }
+    }
+
+    private fun copyMessage(m: Msg) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("agentroom", m.content))
+        toast(getString(R.string.copy_msg))
     }
 
     // ------------------------------------------------------------ 设置
-    private fun askServer(firstRun: Boolean = false) {
-        val view = layoutInflater.inflate(R.layout.dialog_server, null)
-        val inputUrl = view.findViewById<TextInputEditText>(R.id.inputUrl)
-        val inputToken = view.findViewById<TextInputEditText>(R.id.inputToken)
-        inputUrl.setText(cfg.baseUrl)
-        inputToken.setText(cfg.token)
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (firstRun) R.string.setup_title else R.string.settings_title)
+    private fun showServerDialog(force: Boolean) {
+        val view = layoutInflater.inflate(R.layout.dialog_server, null)
+        val url = view.findViewById<EditText>(R.id.inputUrl)
+        val token = view.findViewById<EditText>(R.id.inputToken)
+        url.setText(prefs.baseUrl)
+        token.setText(prefs.token)
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle(R.string.settings_title)
             .setView(view)
             .setPositiveButton(R.string.save, null)
-            .setNegativeButton(R.string.cancel, null)
-            .create()
+        if (!force) builder.setNegativeButton(R.string.cancel, null)
 
-        dialog.setCancelable(!firstRun)
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val url = ServerConfig.normalize(inputUrl.text?.toString().orEmpty())
-                if (url.isEmpty()) {
-                    Toast.makeText(this, R.string.err_url_empty, Toast.LENGTH_SHORT).show()
+        val dlg = builder.create()
+        dlg.setCancelable(!force)
+        // 自己接管「保存」：地址不合法时不能让对话框关掉
+        dlg.setOnShowListener {
+            dlg.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val u = ServerConfig.normalize(url.text.toString())
+                if (u.isEmpty()) {
+                    url.error = getString(R.string.err_url_empty)
                     return@setOnClickListener
                 }
-                cfg.save(url, inputToken.text?.toString().orEmpty())
-                dialog.dismiss()
-                load()
+                val changed = u != prefs.baseUrl
+                prefs.save(u, token.text.toString())
+                dlg.dismiss()
+                if (changed || !bootstrapped) connect() else client.start()
             }
         }
-        dialog.show()
+        dlg.show()
     }
 
-    // ------------------------------------------------------------ 生命周期
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        web.saveState(outState)
+    // ------------------------------------------------------------ 杂项
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun showKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    override fun onResume() {
-        super.onResume()
-        web.onResume()
-        WebView.resumeTimers()   // 静态方法，别写成 web.resumeTimers()
-    }
-
-    override fun onPause() {
-        web.onPause()
-        WebView.pauseTimers()
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        web.destroy()
-        super.onDestroy()
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(input.windowToken, 0)
     }
 }

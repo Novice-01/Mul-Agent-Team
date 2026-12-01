@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 头像占位：圆形纯色块，字用首字母。省掉一堆图片，agent 名字变了自己就跟着变 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/brand" />
+</shape>
