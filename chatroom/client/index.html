@@ -15,6 +15,7 @@
   --bg:#f2f3f5; --panel:#fff; --line:#e5e6eb; --ink:#1a1a1a; --sub:#8a8f99;
   --qq:#12b7f5; --qq-d:#0aa3dd;
   --codex:#2f6fed; --wb:#12a37a; --ag:#c2761f;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
@@ -60,6 +61,61 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 .cur{display:inline-block;width:2px;height:1em;background:currentColor;opacity:.45;
   vertical-align:-2px;animation:blink 1s steps(2) infinite;margin-left:1px}
 @keyframes blink{50%{opacity:0}}
+
+/* ---------------------------------------------------------------- 渲染后的正文
+   只有 fmt=markdown 的气泡才会挂 .md 类；纯文本仍然走 pre-wrap，
+   不会因为渲染器把空格吃掉而变形。 */
+.bubble.md{white-space:normal}
+.md p{margin:0 0 8px}
+.md p:last-child{margin-bottom:0}
+.md h1,.md h2,.md h3,.md h4,.md h5,.md h6{margin:10px 0 6px;line-height:1.35;font-weight:600}
+.md h1{font-size:19px}.md h2{font-size:17px}.md h3{font-size:16px}
+.md h4,.md h5,.md h6{font-size:15px}
+.md ul,.md ol{margin:0 0 8px;padding-left:20px}
+.md li{margin:2px 0}
+.md li>ul,.md li>ol{margin:2px 0 0}
+.md blockquote{margin:0 0 8px;padding:2px 0 2px 10px;border-left:3px solid #e3e6ea;color:#5c626a}
+.md hr{border:0;border-top:1px solid #e6e8ec;margin:10px 0}
+.md a{color:#1a7fd4;text-decoration:none;word-break:break-all}
+.md code:not(pre code){background:#f1f3f6;border-radius:4px;padding:1px 5px;
+  font-family:var(--mono);font-size:13px;word-break:break-word}
+.md .code{margin:8px 0;border:1px solid #e6e8ec;border-radius:8px;overflow:hidden;background:#fbfcfd}
+.md .code-h{display:flex;align-items:center;justify-content:space-between;
+  padding:4px 8px 4px 10px;background:#f4f6f8;border-bottom:1px solid #e9ebee}
+.md .code-lang{font-size:11px;color:#8a8f99;font-family:var(--mono)}
+.md .code-copy{border:1px solid #dfe3e8;background:#fff;border-radius:6px;
+  font-size:11px;color:#5a6068;padding:2px 8px;cursor:pointer}
+.md .code-copy:active{background:#eef0f3}
+.md .code pre{margin:0;padding:10px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.md .code code{font-family:var(--mono);font-size:12.5px;line-height:1.55;white-space:pre}
+.md .tbl{overflow-x:auto;margin:8px 0;-webkit-overflow-scrolling:touch}
+.md table{border-collapse:collapse;font-size:13.5px;min-width:100%}
+.md th,.md td{border:1px solid #e6e8ec;padding:5px 9px;text-align:left;white-space:nowrap}
+.md th{background:#f6f8fa;font-weight:600}
+
+/* 原文 / 过程折叠 */
+.msg .acts{display:flex;gap:8px;margin-top:4px;padding-left:2px}
+.msg .acts button{border:0;background:transparent;color:#9aa0a8;font-size:11.5px;
+  padding:2px 0;cursor:pointer}
+.msg .acts button:active{color:#5a6068}
+.raw{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:12.5px;
+  line-height:1.55;background:#f7f8fa;border-radius:8px;padding:9px 10px;margin-top:6px;
+  max-height:320px;overflow:auto}
+.steps{margin-top:6px;border:1px solid #e6e8ec;border-radius:8px;background:#fbfcfd;overflow:hidden}
+.steps>summary{list-style:none;cursor:pointer;padding:6px 10px;font-size:12px;color:#5a6068;
+  background:#f4f6f8}
+.steps>summary::-webkit-details-marker{display:none}
+.steps>summary::before{content:"▸ ";color:#9aa0a8}
+.steps[open]>summary::before{content:"▾ "}
+.steps .step{padding:7px 10px;border-top:1px solid #eef0f3}
+.steps .step .st{font-size:12px;color:#5a6068;font-family:var(--mono);word-break:break-all}
+.steps .step .sd{margin:4px 0 0;font-family:var(--mono);font-size:12px;line-height:1.5;
+  white-space:pre-wrap;word-break:break-word;color:#3f454c;max-height:200px;overflow:auto}
+.steps .tag{display:inline-block;font-size:10.5px;padding:0 5px;border-radius:4px;
+  margin-right:5px;vertical-align:1px}
+.steps .tag.ok{background:#e7f5ec;color:#2c7a4b}
+.steps .tag.bad{background:#fdecec;color:#b33a3a}
+.steps .tag.info{background:#eef2f7;color:#5a6068}
 
 .newdiv{display:flex;align-items:center;gap:10px;margin:6px 0 14px;color:#9aa0a8;font-size:12px}
 .newdiv::before,.newdiv::after{content:"";flex:1;height:1px;background:#e0e2e6}
@@ -164,6 +220,7 @@ textarea:focus{border-color:#bfe6f8;background:#fff}
   <div id="atlist"></div>
 </div>
 
+<script src="/md.js"></script>
 <script>
 const Q = new URLSearchParams(location.search);
 let TOKEN = Q.get('token') || localStorage.getItem('room_token') || '';
@@ -250,13 +307,14 @@ function makeMsg(m){
 
   const bub = document.createElement('div');
   bub.className = 'bubble';
-  bub.textContent = m.content || '';
+  paint(bub, m);
   if (!m.content) {
     const c = document.createElement('i');
     c.className = 'cur';
     bub.appendChild(c);
   }
   col.appendChild(bub);
+  addActs(col, m);
 
   if (mine) { el.appendChild(col); el.appendChild(av); }
   else { el.appendChild(av); el.appendChild(col); }
@@ -269,6 +327,135 @@ function makeMsg(m){
   return el;
 }
 
+/* ---------------------------------------------------------------- 正文渲染
+   两条规矩：
+   1. 只有 fmt === 'markdown' 才走渲染。老消息（fmt=plain）一个字都不动，
+      渲染器再稳，也不该去改用户已经看过的东西。
+   2. 渲染结果塞 innerHTML 是安全的，因为 MD.render 先把全文转义了，
+      里面每个尖括号都是它自己写进去的（md.js 顶部的注释解释了这个前提）。
+*/
+function paint(bub, m){
+  const text = m.content || '';
+  const fmt = m.fmt || 'plain';
+
+  // 纯文本：一个字都不动。渲染器再稳，也不该去改它。
+  if (fmt !== 'markdown') {
+    bub.className = 'bubble';
+    bub.textContent = text;
+    return;
+  }
+  // 「查看原文」：给一个不经过任何转换的版本，方便核对到底是哪边丢了东西
+  if (bub.dataset.look === 'raw') {
+    bub.className = 'bubble raw';
+    bub.textContent = text;
+    return;
+  }
+  bub.className = 'bubble md';
+  if (window.MD) bub.innerHTML = window.MD.render(text);
+  else bub.textContent = text;
+}
+
+/* 「查看原文」和「执行过程」。原文是为了「它到底说了什么」有据可查：
+   渲染器再小心，也不该成为唯一的口径。 */
+function addActs(col, m){
+  const fmt = m.fmt || 'plain';
+  const meta = parseMeta(m);
+  const steps = (meta && meta.steps) || [];
+
+  if (fmt === 'markdown' || steps.length) {
+    const box = document.createElement('div');
+    box.className = 'acts';
+    if (fmt === 'markdown') {
+      const b = document.createElement('button');
+      b.textContent = '查看原文';
+      b.onclick = () => {
+        const bub = col.querySelector('.bubble');
+        if (!bub) return;
+        const toRaw = bub.dataset.look !== 'raw';
+        bub.dataset.look = toRaw ? 'raw' : 'rich';
+        b.textContent = toRaw ? '看渲染' : '查看原文';
+        paint(bub, m);
+      };
+      box.appendChild(b);
+    }
+    col.appendChild(box);
+  }
+
+  if (steps.length) col.appendChild(renderSteps(steps));
+}
+
+function parseMeta(m){
+  let meta = m.meta;
+  if (typeof meta === 'string') {
+    try { meta = JSON.parse(meta); } catch (e) { meta = null; }
+  }
+  return meta && typeof meta === 'object' ? meta : null;
+}
+
+function renderSteps(steps){
+  const det = document.createElement('details');
+  det.className = 'steps';
+  const sum = document.createElement('summary');
+  sum.textContent = `执行过程（${steps.length} 步）`;
+  det.appendChild(sum);
+
+  for (const s of steps) {
+    const line = document.createElement('div');
+    line.className = 'step';
+
+    const tag = document.createElement('span');
+    tag.className = 'tag ' + (s.type === 'command'
+      ? (s.exit_code === 0 ? 'ok' : (typeof s.exit_code === 'number' ? 'bad' : 'info'))
+      : 'info');
+    tag.textContent = s.type === 'command' ? '命令'
+      : s.type === 'file' ? '文件'
+      : s.type === 'reasoning' ? '思考'
+      : s.type === 'tool' ? '工具' : '步骤';
+    line.appendChild(tag);
+
+    const t = document.createElement('span');
+    t.className = 'st';
+    t.textContent = s.title || '';
+    line.appendChild(t);
+
+    if (s.detail) {
+      const d = document.createElement('pre');
+      d.className = 'sd';
+      d.textContent = s.detail;
+      line.appendChild(d);
+    }
+    det.appendChild(line);
+  }
+  return det;
+}
+
+/* 代码块的复制按钮：用事件委托，避免为每个块各绑一个监听
+   （一屏几十个代码块时，那是几十个闭包）。 */
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest && e.target.closest('.code-copy');
+  if (!btn) return;
+  const pre = btn.closest('.code').querySelector('pre');
+  if (!pre) return;
+  const text = pre.textContent || '';
+  const done = () => { btn.textContent = '已复制'; setTimeout(() => { btn.textContent = '复制'; }, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallback(text, done));
+  } else {
+    fallback(text, done);
+  }
+});
+
+function fallback(text, done){
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { /* 复制不了就算了 */ }
+  ta.remove();
+}
+
 function chunk(id, text){
   const el = nodes.get(id);
   if (!el) return;
@@ -276,16 +463,28 @@ function chunk(id, text){
   if (!bub) return;
   const cur = bub.querySelector('.cur');
   if (cur) cur.remove();
+  // 流式阶段一律纯文本：这时候 markdown 还是半截的（``` 没闭合、表格没对齐），
+  // 边收边渲染会让整段样式反复横跳。等 final 到了再一次性渲染。
   bub.appendChild(document.createTextNode(text));
   if (atBottom) stick();
 }
 
-function final(id, text){
+function final(id, text, fmt, steps){
   const el = nodes.get(id);
   if (!el) return;
+  const col = el.querySelector('.col');
   const bub = el.querySelector('.bubble');
   if (!bub) return;
-  bub.textContent = text;
+  const m = { content: text, fmt: fmt || 'plain', meta: { steps: steps || [] } };
+  bub.dataset.look = 'rich';
+  paint(bub, m);
+  if (col) {
+    const old = col.querySelector('.acts');
+    if (old) old.remove();
+    const oldSteps = col.querySelector('.steps');
+    if (oldSteps) oldSteps.remove();
+    addActs(col, m);
+  }
   if (atBottom) stick();
 }
 
@@ -435,7 +634,7 @@ function connect(){
     } else if (d.type === 'chunk') {
       chunk(d.id, d.text);
     } else if (d.type === 'final') {
-      final(d.id, d.text);
+      final(d.id, d.text, d.fmt, d.steps);
     } else if (d.type === 'agents') {
       renderAgents(d.data);
     }

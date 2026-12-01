@@ -25,6 +25,11 @@
 <textarea id="m-prompt" rows="2" cols="50"></textarea>
 <button id="m-send">Send</button>
 
+<h3>富文本回复（代码块 / 表格 / 链接 / 列表）</h3>
+<div class="rich" data-rich="true">旧的富文本回复</div>
+<textarea id="r-prompt" rows="2" cols="50"></textarea>
+<button id="r-send">Send</button>
+
 <script>
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('prompt').value.trim();
@@ -94,6 +99,34 @@ document.getElementById('send').onclick = () => {
     d.textContent = 'Echo: ' + t;
     log.appendChild(d);
     setTimeout(function () { d.textContent += ' (done)'; }, 300);
+  };
+})();
+</script>
+<script>
+/* 富文本回复：模拟真实 IDE 渲染出来的 markdown——注意这里已经是 DOM，
+   不是 markdown 源文本。加点 <script>/onerror 进去，验证抽取和渲染
+   两边都不会把 agent 的输出当代码执行。 */
+(function () {
+  var p = document.getElementById('r-prompt');
+  document.getElementById('r-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    var box = document.createElement('div');
+    box.className = 'rich';
+    box.setAttribute('data-rich', 'true');
+    box.innerHTML =
+      '<h2>结论</h2>' +
+      '<p>先跑 <code>npm test</code>，再看 <strong>日志</strong>。' +
+      '参考 <a href="https://example.com/doc">文档</a>。</p>' +
+      '<pre><code class="language-js">function f(a) {\n  if (a &amp;&amp; b) return 1;\n\treturn 0;\n}</code></pre>' +
+      '<ul><li>第一步</li><li>第二步<ul><li>子步骤</li></ul></li></ul>' +
+      '<table><thead><tr><th>名称</th><th>值</th></tr></thead>' +
+      '<tbody><tr><td>a</td><td>1</td></tr></tbody></table>' +
+      '<blockquote>注意事项</blockquote>' +
+      '<p>危险输入：&lt;script&gt;alert(1)&lt;/script&gt;</p>' +
+      '<p>Echo: ' + t.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p>';
+    document.body.appendChild(box);
+    p.value = '';
   };
 })();
 </script>

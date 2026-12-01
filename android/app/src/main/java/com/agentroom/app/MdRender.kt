@@ -1,0 +1,305 @@
+package com.agentroom.app
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.util.TypedValue
+import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * 把 markdown 拆成「文字块 + 代码块」，给安卓端用。
+ *
+ * 为什么不用 Markwon：
+ *   这里只要代码块等宽可横滚、标题加粗、列表符号对齐，手写不到 150 行；
+ *   引一个几 MB 的库，换来的是又一套我不能在这台机器上验证的渲染行为。
+ *
+ * 为什么代码块要单独成块、还套横向滚动：
+ *   塞进同一个 TextView 里就只能换行，`if (a && b) {` 断成两截之后没法读，
+ *   更重要的是没法整段复制。回收列表里一层 HorizontalScrollView 不会
+ *   破坏复用（它不回收自己的子视图）。
+ */
+object MdRender {
+
+    class Block(val code: Boolean, val lang: String, val text: String)
+
+    private val FENCE_OPEN = Regex("^\\s*(`{3,}|~{3,})\\s*([\\w+#.-]*)\\s*$")
+    private val FENCE_ANY = Regex("^\\s*(`{3,}|~{3,})\\s*$")
+    private val HEADING = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)\\s*#*\\s*$")
+    private val BULLET = Regex("^\\s*([-*+])\\s+(.*)$")
+    private val ORDERED = Regex("^\\s*(\\d+[.)])\\s+(.*)$")
+
+    /** 按围栏切成块。没有围栏就只有一个文字块。 */
+    fun split(src: String): List<Block> {
+        val text = src.replace("\r\n", "\n")
+        val out = ArrayList<Block>()
+        val buf = StringBuilder()
+        val lines = text.split("\n")
+        var i = 0
+
+        fun flush() {
+            if (buf.isNotEmpty()) {
+                out.add(Block(false, "", buf.toString().trim('\n')))
+                buf.setLength(0)
+            }
+        }
+
+        while (i < lines.size) {
+            val open = FENCE_OPEN.find(lines[i])
+            if (open != null) {
+                flush()
+                val mark = open.groupValues[1]
+                val lang = open.groupValues[2]
+                val body = StringBuilder()
+                i++
+                while (i < lines.size) {
+                    val c = FENCE_ANY.find(lines[i])
+                    if (c != null && c.groupValues[1][0] == mark[0] &&
+                        c.groupValues[1].length >= mark.length
+                    ) {
+                        i++
+                        break
+                    }
+                    body.append(lines[i]).append('\n')
+                    i++
+                }
+                out.add(Block(true, lang, body.toString().trim('\n')))
+                continue
+            }
+            buf.append(lines[i]).append('\n')
+            i++
+        }
+        flush()
+        return out
+    }
+
+    /**
+     * 文字块 → 带样式的文本。
+     *
+     * 只做四件事：标题加粗放大、列表符号统一、行内代码等宽、去掉 ** ~~ 标记。
+     * 不追求完整语法——文字块里剩下的标记最多看着多余，不会让人读错；
+     * 而代码块走的是另一条路，一个字都不改。
+     */
+    fun span(text: String): CharSequence {
+        val sb = SpannableStringBuilder()
+        val lines = text.split("\n")
+        for ((idx, raw) in lines.withIndex()) {
+            if (idx > 0) sb.append('\n')
+            val line = raw.trimEnd()
+
+            val h = HEADING.find(line)
+            if (h != null) {
+                val start = sb.length
+                sb.append(inline(h.groupValues[2]))
+                val end = sb.length
+                if (end > start) {
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (h.groupValues[1].length <= 2) {
+                        sb.setSpan(RelativeSizeSpan(1.12f), start, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
+                continue
+            }
+
+            val b = BULLET.find(line)
+            if (b != null) {
+                sb.append("•  ").append(inline(b.groupValues[2]))
+                continue
+            }
+            val o = ORDERED.find(line)
+            if (o != null) {
+                sb.append(o.groupValues[1]).append(' ').append(inline(o.groupValues[2]))
+                continue
+            }
+            if (line.startsWith("> ")) {
+                sb.append("│ ").append(inline(line.substring(2)))
+                continue
+            }
+            sb.append(inline(line))
+        }
+        return sb
+    }
+
+    /** 行内标记：**加粗**、~~删除~~、`代码`、[文字](链接)。链接只留文字。 */
+    private fun inline(s: String): CharSequence {
+        val sb = SpannableStringBuilder()
+        var i = 0
+        while (i < s.length) {
+            if (s.startsWith("`", i)) {
+                val end = s.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    val start = sb.length
+                    sb.append(s, i + 1, end)
+                    markCode(sb, start, sb.length)
+                    i = end + 1
+                    continue
+                }
+            }
+            if (s.startsWith("**", i)) {
+                val end = s.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    val start = sb.length
+                    sb.append(s, i + 2, end)
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    i = end + 2
+                    continue
+                }
+            }
+            if (s.startsWith("~~", i)) {
+                val end = s.indexOf("~~", i + 2)
+                if (end > i + 2) {
+                    val start = sb.length
+                    sb.append(s, i + 2, end)
+                    sb.setSpan(android.text.style.StrikethroughSpan(), start, sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    i = end + 2
+                    continue
+                }
+            }
+            if (s.startsWith("[", i)) {
+                val close = s.indexOf(']', i + 1)
+                if (close > i + 1 && close + 1 < s.length && s[close + 1] == '(') {
+                    val paren = s.indexOf(')', close + 2)
+                    if (paren > close + 1) {
+                        sb.append(s, i + 1, close)      // 只留文字，链接地址扔掉
+                        i = paren + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(s[i])
+            i++
+        }
+        return sb
+    }
+
+    private fun markCode(sb: SpannableStringBuilder, start: Int, end: Int) {
+        if (end <= start) return
+        sb.setSpan(TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.setSpan(BackgroundColorSpan(0x14000000), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    // ------------------------------------------------------------ 视图
+
+    fun textView(ctx: Context, text: CharSequence): TextView {
+        val tv = TextView(ctx)
+        tv.text = text
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        tv.setTextColor(Color.parseColor("#1A1A1A"))
+        // setLineSpacing 收 Float：dp() 返回 Int（dp 本身是整数像素，不会丢精度），这里显式转
+        tv.setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
+        tv.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        return tv
+    }
+
+    /** 代码块：等宽、浅底、不换行、可横向滑动，长按可整段复制。 */
+    fun codeView(ctx: Context, lang: String, body: String): View {
+        val wrap = LinearLayout(ctx)
+        wrap.orientation = LinearLayout.VERTICAL
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 6f)
+        lp.bottomMargin = dp(ctx, 2f)
+        wrap.layoutParams = lp
+
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(ctx, 6f).toFloat()
+        bg.setColor(Color.parseColor("#F6F7F9"))
+        bg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+
+        val scroll = HorizontalScrollView(ctx)
+        scroll.isHorizontalScrollBarEnabled = true
+        scroll.background = bg
+
+        val tv = TextView(ctx)
+        tv.text = body
+        tv.typeface = Typeface.MONOSPACE
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        tv.setTextColor(Color.parseColor("#2E3338"))
+        tv.setLineSpacing(dp(ctx, 2f).toFloat(), 1f)
+        tv.setTextIsSelectable(true)          // 代码必须能选中复制
+        tv.setHorizontallyScrolling(true)     // 不折行，靠外层滚动
+        tv.setPadding(dp(ctx, 10f), dp(ctx, 8f), dp(ctx, 10f), dp(ctx, 8f))
+        scroll.addView(tv)
+
+        if (lang.isNotEmpty()) {
+            val tag = TextView(ctx)
+            tag.text = lang
+            tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            tag.setTextColor(Color.parseColor("#8A8F99"))
+            tag.setPadding(dp(ctx, 10f), dp(ctx, 5f), dp(ctx, 10f), 0)
+            wrap.addView(tag)
+        }
+        wrap.addView(scroll)
+        return wrap
+    }
+
+    /** 过程步骤：默认收起，点一下展开。 */
+    fun stepsView(ctx: Context, steps: List<com.agentroom.app.net.Step>): View {
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 6f)
+        box.layoutParams = lp
+
+        val head = TextView(ctx)
+        head.text = "执行过程（${steps.size} 步）"
+        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        head.setTextColor(Color.parseColor("#5A6068"))
+        head.setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
+        head.setBackgroundColor(Color.parseColor("#F4F6F8"))
+        box.addView(head)
+
+        val body = LinearLayout(ctx)
+        body.orientation = LinearLayout.VERTICAL
+        body.visibility = View.GONE
+        body.setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
+
+        for (s in steps) {
+            val line = TextView(ctx)
+            val mark = when (s.type) {
+                "command" -> "$ "
+                "file" -> "± "
+                "reasoning" -> "… "
+                else -> "· "
+            }
+            line.text = mark + s.title + if (s.detail.isNotBlank()) "\n" + s.detail else ""
+            line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            line.typeface = Typeface.MONOSPACE
+            line.setTextColor(Color.parseColor("#3F454C"))
+            line.setTextIsSelectable(true)
+            line.setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
+            body.addView(line)
+        }
+
+        head.setOnClickListener {
+            body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            head.text = "执行过程（${steps.size} 步）" +
+                if (body.visibility == View.VISIBLE) "  ▾" else ""
+        }
+        box.addView(body)
+        return box
+    }
+
+    private fun dp(ctx: Context, v: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics).toInt()
+}

@@ -22,7 +22,7 @@ interface RoomListener {
     fun onBootstrap(messages: List<Msg>, agents: List<Agent>)
     fun onMessage(m: Msg)
     fun onChunk(id: Long, text: String)
-    fun onFinal(id: Long, text: String)
+    fun onFinal(id: Long, text: String, fmt: String, steps: List<Step>)
     fun onAgents(agents: List<Agent>)
     /** 连接状态文案：已连接 / 连接断开，正在重连… */
     fun onStatus(text: String, connected: Boolean)
@@ -200,7 +200,9 @@ class RoomClient(baseUrl: String, token: String,
             "final" -> {
                 val id = o.optLong("id")
                 val t = o.optString("text")
-                post { listener?.onFinal(id, t) }
+                val fmt = o.optString("fmt", "plain").ifEmpty { "plain" }
+                val steps = Json.steps(o.optJSONArray("steps"))
+                post { listener?.onFinal(id, t, fmt, steps) }
             }
             "agents" -> {
                 val agents = Json.agents(o.optJSONArray("data"))

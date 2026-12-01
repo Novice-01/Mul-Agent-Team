@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS messages (
     kind    TEXT NOT NULL,
     content TEXT NOT NULL,
     task_id TEXT,
-    meta    TEXT
+    meta    TEXT,
+    fmt     TEXT NOT NULL DEFAULT 'plain'
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id       TEXT PRIMARY KEY,
@@ -115,6 +116,12 @@ def init() -> None:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_state)")}
         if "session_label" not in cols:
             c.execute("ALTER TABLE agent_state ADD COLUMN session_label TEXT DEFAULT ''")
+        # 老库补列：fmt 标记 content 的格式（markdown / plain）。
+        # content 本身的语义从这一版起钉死——**永远存上游给的原文**，
+        # 不做任何渲染或截断。渲染是客户端的事，存下来之前不动它。
+        mcols = {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
+        if "fmt" not in mcols:
+            c.execute("ALTER TABLE messages ADD COLUMN fmt TEXT NOT NULL DEFAULT 'plain'")
         for aid, name, kind in AGENTS:
             c.execute(
                 "INSERT OR IGNORE INTO agent_state(id,name,kind,status,activity,last_seen,cursor)"
@@ -123,15 +130,32 @@ def init() -> None:
             )
 
 
-def add_message(sender: str, kind: str, content: str, task_id: str | None = None, meta: dict | None = None) -> dict:
+def add_message(sender: str, kind: str, content: str, task_id: str | None = None,
+                meta: dict | None = None, fmt: str = "plain") -> dict:
     now = time.time()
     with conn() as c:
         cur = c.execute(
-            "INSERT INTO messages(ts,sender,kind,content,task_id,meta) VALUES(?,?,?,?,?,?)",
-            (now, sender, kind, content, task_id, json.dumps(meta or {}, ensure_ascii=False)),
+            "INSERT INTO messages(ts,sender,kind,content,task_id,meta,fmt) VALUES(?,?,?,?,?,?,?)",
+            (now, sender, kind, content, task_id, json.dumps(meta or {}, ensure_ascii=False), fmt),
         )
         mid = cur.lastrowid
-    return {"id": mid, "ts": now, "sender": sender, "kind": kind, "content": content, "task_id": task_id}
+    return {"id": mid, "ts": now, "sender": sender, "kind": kind, "content": content,
+            "task_id": task_id, "fmt": fmt}
+
+
+def set_message_content(mid: int, content: str, fmt: str = "plain",
+                        meta: dict | None = None) -> None:
+    """把流式占位消息补成最终内容。
+
+    fmt 一起写：否则前端只能靠猜（比如看有没有 ```）来判断要不要渲染，
+    猜错的后果是把一段带反引号的普通文本当代码块渲染。
+    """
+    with conn() as c:
+        if meta is None:
+            c.execute("UPDATE messages SET content=?, fmt=? WHERE id=?", (content, fmt, mid))
+        else:
+            c.execute("UPDATE messages SET content=?, fmt=?, meta=? WHERE id=?",
+                      (content, fmt, json.dumps(meta, ensure_ascii=False), mid))
 
 
 def messages_since(since_id: int, limit: int = 100) -> list:

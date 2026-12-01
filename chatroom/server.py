@@ -295,6 +295,12 @@ async def icon():
     return FileResponse(os.path.join(CLIENT, "icon.svg"), media_type="image/svg+xml")
 
 
+@app.get("/md.js")
+async def md_js():
+    """客户端自带的 markdown 渲染器。公开可取：它是代码，不是数据。"""
+    return FileResponse(os.path.join(CLIENT, "md.js"), media_type="text/javascript")
+
+
 @app.get("/panel", response_class=HTMLResponse)
 async def panel():
     """桌面面板页面。数据接口在 /api/panel，只认本机来源。"""
@@ -384,9 +390,14 @@ async def run_duplex(task: dict, agent_id: str) -> None:
 
     text, ok = await sess.run(prompt, on_chunk)
     text = text or "(无输出)"
+    fmt = getattr(sess, "last_fmt", "plain") if ok else "plain"
+    steps = list(getattr(sess, "last_steps", []) or []) if ok else []
 
-    with db.conn() as c:
-        c.execute("UPDATE messages SET content=? WHERE id=?", (text, stream_msg["id"]))
+    # 流式阶段推给手机的是一行行纯文本，结束这里替换成「原样」的正文。
+    # fmt 和 steps 一起写：前端据此决定渲染方式，不用再靠猜。
+    db.set_message_content(stream_msg["id"], text, fmt,
+                           meta={"stream": False, "steps": steps} if steps
+                           else {"stream": False})
     db.set_task(tid, "done" if ok else "failed", result=text if ok else None,
                 error=None if ok else text)
     db.set_agent(agent_id, "idle", "")
@@ -394,6 +405,7 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     if not ok:
         log_note(f"{agent_id} 执行 {tid} 失败：{text[:160]}", "WARNING")
     await broadcast({"type": "final", "id": stream_msg["id"], "text": text,
+                     "fmt": fmt, "steps": steps,
                      "task": tid, "status": "done" if ok else "failed"})
     await broadcast({"type": "agents", "data": db.agents()})
 

@@ -4,9 +4,11 @@ import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Msg
+import com.agentroom.app.net.Step
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -113,6 +115,14 @@ class ChatAdapter(
         notifyItemChanged(at, PAYLOAD_TEXT)
     }
 
+    /** 收到 final：换成服务端定的格式和过程步骤，普通重绑（要重建富文本视图） */
+    fun finish(id: Long, text: String, fmt: String, steps: List<Step>) {
+        val at = index[id] ?: return
+        val old = rows[at].msg ?: return
+        rows[at].msg = old.copy(content = text, fmt = fmt, steps = steps)
+        notifyItemChanged(at)
+    }
+
     fun clear() {
         rows.clear()
         index.clear()
@@ -145,10 +155,15 @@ class ChatAdapter(
         payloads: MutableList<Any>,
     ) {
         if (payloads.contains(PAYLOAD_TEXT)) {
-            // 只改字，不动头像和名字：流式输出时每条 chunk 都走这里
+            // 只改字，不动头像和名字：流式输出时每条 chunk 都走这里。
+            // 流式阶段一律纯文本——markdown 这时候还是半截的（``` 没闭合），
+            // 边收边渲染会让整块样式反复横跳。
             val m = rows[position].msg
-            val bubble = holder.itemView.findViewById<TextView>(R.id.bubble)
-            if (m != null && bubble != null) bubble.text = display(m)
+            if (m != null && holder is MsgVH) {
+                holder.rich.visibility = View.GONE
+                holder.bubble.visibility = View.VISIBLE
+                holder.bubble.text = display(m)
+            }
             return
         }
         bind(holder, rows[position])
@@ -160,17 +175,47 @@ class ChatAdapter(
             is SystemVH -> holder.text.text = row.msg?.content.orEmpty()
             is MsgVH -> {
                 val m = row.msg ?: return
-                holder.bubble.text = display(m)
                 holder.avatar.text = initial(m.sender)
                 // 用 tint 而不是 setBackgroundColor：后者会把圆形 drawable 换成纯色方块
                 holder.avatar.backgroundTintList = ColorStateList.valueOf(colorFor(m.sender))
                 holder.name?.text = m.sender
-                holder.bubble.setOnLongClickListener {
+                holder.wrap.setOnLongClickListener {
                     onLongPress(m)
                     true
                 }
+                render(holder, m)
             }
         }
+    }
+
+    /**
+     * 正文渲染。
+     *
+     * fmt=markdown 的走富文本：文字块一个 TextView，代码块一个可横滚的等宽视图。
+     * 其余一律原样贴纯文本——包括流式中的占位消息（它还没有 fmt）。
+     */
+    private fun render(h: MsgVH, m: Msg) {
+        if (!m.isMarkdown) {
+            h.rich.visibility = View.GONE
+            h.rich.removeAllViews()
+            h.bubble.visibility = View.VISIBLE
+            h.bubble.text = display(m)
+            return
+        }
+
+        h.bubble.visibility = View.GONE
+        h.rich.visibility = View.VISIBLE
+        h.rich.removeAllViews()
+
+        val ctx = h.itemView.context
+        for (b in MdRender.split(m.content)) {
+            if (b.code) {
+                h.rich.addView(MdRender.codeView(ctx, b.lang, b.text))
+            } else if (b.text.isNotBlank()) {
+                h.rich.addView(MdRender.textView(ctx, MdRender.span(b.text)))
+            }
+        }
+        if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps))
     }
 
     /** agent 正在跑、还一个字没出的时候给个占位，不然是个空气泡 */
@@ -186,7 +231,10 @@ class ChatAdapter(
     }
 
     class MsgVH(v: View, mine: Boolean) : RecyclerView.ViewHolder(v) {
+        /** 背景挂在 wrapper 上：富文本容器里的代码块要整块换背景 */
+        val wrap: View = v.findViewById(R.id.bubbleWrap)
         val bubble: TextView = v.findViewById(R.id.bubble)
+        val rich: LinearLayout = v.findViewById(R.id.rich)
         val avatar: TextView = v.findViewById(R.id.avatar)
         val name: TextView? = if (mine) null else v.findViewById(R.id.name)
     }

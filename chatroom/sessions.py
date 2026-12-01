@@ -93,6 +93,88 @@ def _save_state(state: dict) -> None:
         pass                              # 记不住也不影响执行，下次退回 --last
 
 
+def _clip(s, n: int = 200) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# 单条步骤最多留这么多字符。整个过程是要塞进 meta 随消息发给手机的，
+# 一条命令输出几万行会把整条消息撑到几 MB，得不偿失。
+_STEP_DETAIL_MAX = 4000
+
+
+def _step_of(item: dict) -> dict | None:
+    """把 codex 的一个非正文 item 折成一步过程记录。
+
+    codex 不同版本的字段名有过变动（command/cmd、output/aggregated_output），
+    这里对每个字段都做兼容；认不出来的 item 返回 None 直接忽略——
+    宁可少显示一步，也不要往界面里塞一段 {"type":"unknown"} 的垃圾。
+    """
+    t = str(item.get("type") or "")
+    if t == "command_execution":
+        cmd = item.get("command") or item.get("cmd") or ""
+        if isinstance(cmd, list):
+            cmd = " ".join(str(c) for c in cmd)
+        out = item.get("aggregated_output") or item.get("output") or ""
+        if isinstance(out, list):
+            out = "\n".join(str(x) for x in out)
+        detail = str(out)
+        if len(detail) > _STEP_DETAIL_MAX:
+            detail = detail[:_STEP_DETAIL_MAX] + "\n…（输出过长，已截断）"
+        step = {"type": "command", "title": "$ " + _clip(cmd),
+                "detail": detail, "status": str(item.get("status") or "")}
+        code = item.get("exit_code")
+        if isinstance(code, int):
+            step["exit_code"] = code
+        return step
+
+    if t == "file_change":
+        lines: list[str] = []
+        changes = item.get("changes") or item.get("files") or []
+        if isinstance(changes, list):
+            for c in changes:
+                if isinstance(c, dict):
+                    p = c.get("path") or c.get("file") or ""
+                    k = str(c.get("kind") or c.get("change") or "").strip()
+                    if p:
+                        lines.append((k + " " + str(p)).strip())
+                elif isinstance(c, str):
+                    lines.append(c)
+        if not lines:
+            p = item.get("path") or ""
+            if p:
+                lines.append(str(p))
+        if not lines:
+            return None
+        return {"type": "file", "title": "修改文件", "detail": "\n".join(lines)}
+
+    if t == "reasoning":
+        txt = item.get("text") or item.get("summary") or ""
+        if not isinstance(txt, str):
+            txt = json.dumps(txt, ensure_ascii=False)
+        txt = txt.strip()
+        if not txt:
+            return None
+        return {"type": "reasoning", "title": "思考",
+                "detail": txt[:_STEP_DETAIL_MAX]}
+
+    if t in ("mcp_tool_call", "tool_call", "function_call"):
+        name = item.get("tool") or item.get("name") or "工具"
+        server = item.get("server") or ""
+        title = f"{server}/{name}" if server else str(name)
+        detail = item.get("result")
+        if detail is None:
+            detail = item.get("arguments")
+        if not isinstance(detail, str):
+            try:
+                detail = json.dumps(detail, ensure_ascii=False, indent=2)
+            except Exception:
+                detail = str(detail or "")
+        return {"type": "tool", "title": str(title), "detail": detail[:_STEP_DETAIL_MAX]}
+
+    return None
+
+
 class DuplexSession:
     """服务端真正持有会话：写输入、读输出、保持同一 thread。"""
 
@@ -104,6 +186,11 @@ class DuplexSession:
         self.started = False
         self.json_mode = bool(cfg.get("codex_json", True))
         self.last_error = ""
+        # 上一次 run 产出的格式。json 模式下 agent_message 本身就是 markdown，
+        # 非 json 模式是终端输出，只能当纯文本。
+        self.last_fmt = "markdown" if self.json_mode else "plain"
+        # 过程记录（命令 / 文件改动 / 思考），随最终答复一起落进 meta.steps
+        self.last_steps: list[dict] = []
         spec = (cfg.get("sessions") or {}).get(agent_id) or {}
         self.thread_id = str(spec.get("id") or "").strip()
         if not self.thread_id:
@@ -299,9 +386,15 @@ class DuplexSession:
         return text
 
     def _parse(self, raw: str) -> tuple[str, str]:
-        """返回 (最终答复, 最后一条错误)。顺带记住 thread id。"""
+        """返回 (最终答复, 最后一条错误)。顺带记住 thread id 和过程步骤。
+
+        只收 agent_message 会把「它到底干了什么」整段丢掉——用户看到的
+        就只有一句结论，中间跑的测试、改的文件全没了。所以除正文外的
+        item 都折成 steps 收起来，交给前端折叠展示。
+        """
         msgs: list[str] = []
         err = ""
+        steps: list[dict] = []
         for line in raw.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -324,11 +417,16 @@ class DuplexSession:
                         msgs.append(chunk)
                 elif item.get("type") == "error":
                     err = (item.get("message") or "").strip() or err
+                else:
+                    st = _step_of(item)
+                    if st:
+                        steps.append(st)
             elif kind == "turn.failed":
                 err = str((d.get("error") or {}).get("message") or err)
             elif kind == "error":
                 err = str(d.get("message") or err)
         self.last_error = err
+        self.last_steps = steps
         return "\n\n".join(msgs).strip(), err
 
     def _remember(self, tid: str) -> None:
@@ -368,6 +466,9 @@ class CDPSession:
             try:
                 await self.ensure()
                 text = await self._driver.ask(prompt, on_chunk)
+                # 驱动自己知道这次是 markdown 还是纯文本（抽取失败会退回去），
+                # 上层据此给消息打 fmt，别让前端靠猜
+                self.last_fmt = getattr(self._driver, "last_fmt", "plain")
                 return text or "(无输出)", True
             except DriverUnavailable as exc:
                 return f"[CDP 不可用] {exc}", False

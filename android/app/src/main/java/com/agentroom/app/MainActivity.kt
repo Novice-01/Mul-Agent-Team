@@ -23,6 +23,7 @@ import com.agentroom.app.net.Agent
 import com.agentroom.app.net.Msg
 import com.agentroom.app.net.RoomClient
 import com.agentroom.app.net.RoomListener
+import com.agentroom.app.net.Step
 
 /**
  * 群聊页。UI 照 QQ 群聊做的：白顶栏、灰底、右边蓝气泡、左边白气泡带名字。
@@ -254,9 +255,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
         if (stick) scrollToBottom()
     }
 
-    override fun onFinal(id: Long, text: String) {
+    override fun onFinal(id: Long, text: String, fmt: String, steps: List<Step>) {
         val stick = atBottom()
-        adapter.updateText(id, text, append = false)
+        adapter.finish(id, text, fmt, steps)
         if (stick) scrollToBottom()
     }
 

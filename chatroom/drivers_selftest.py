@@ -159,8 +159,35 @@ async def run() -> None:
     await dm.connect()
     rm = await dm.ask("多段回复要读到最新那条")
     assert "Echo: 多段回复要读到最新那条" in rm, f"没读到最新回复，只拿到：{rm!r}"
-    print("[9/9] reply 命中多个节点时能读到最新一条")
+    print("[9/10] reply 命中多个节点时能读到最新一条")
     await dm.close()
+
+    # 富文本回复：innerText 会把代码块、表格、链接拍平成断行的字，
+    # 这里要求抽出来的东西能还原结构。
+    cfg_r = dict(cfg, input="#r-prompt", send="#r-send", reply="[data-rich]", timeout=15)
+    dr = CDPDriver(cfg_r)
+    await dr.connect()
+    rich = await dr.ask("富文本")
+    assert "Echo: 富文本" in rich, f"没读到新回复：{rich!r}"
+
+    assert dr.last_fmt == "markdown", f"应当标成 markdown，实际 {dr.last_fmt}"
+    assert "```js" in rich, f"代码块围栏或语言丢了：{rich!r}"
+    # 缩进必须原样保留：代码块的灵魂就是缩进
+    assert "\n  if (a && b) return 1;" in rich, f"代码缩进被吃了：{rich!r}"
+    assert "\n\treturn 0;" in rich, f"代码里的 Tab 被吃了：{rich!r}"
+    assert "`npm test`" in rich, f"行内代码丢了：{rich!r}"
+    assert "**日志**" in rich, f"加粗丢了：{rich!r}"
+    assert "[文档](https://example.com/doc)" in rich, f"链接地址丢了：{rich!r}"
+    assert "| 名称 | 值 |" in rich and "| a | 1 |" in rich, f"表格没还原：{rich!r}"
+    assert "- 第一步" in rich and "  - 子步骤" in rich, f"嵌套列表没还原：{rich!r}"
+    assert "> 注意事项" in rich, f"引用没还原：{rich!r}"
+    assert "## 结论" in rich, f"标题层级没还原：{rich!r}"
+    # 页面上那段是转义过的 &lt;script&gt;，对 agent 来说它就是**文字**，
+    # 抽取必须原样带出来（丢掉就是篡改）。安全性由渲染层负责：
+    # 渲染前先整体转义，见 client/md.js 的用例。
+    assert "<script>alert(1)</script>" in rich, f"原文被改动了：{rich!r}"
+    print("[10/10] 富文本抽成 markdown：代码块/表格/链接/列表/标题都在")
+    await dr.close()
 
     await driver.close()
     print("\n驱动验证通过。")

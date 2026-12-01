@@ -21,6 +21,8 @@ import urllib.request
 
 import websockets
 
+from md_extract import blocks_to_markdown, read_js
+
 
 def list_targets(cdp_url: str) -> list:
     with urllib.request.urlopen(cdp_url.rstrip("/") + "/json", timeout=5) as r:
@@ -47,6 +49,11 @@ class CDPDriver:
         self._id = 0
         self.ws = None
         self._missing = ""      # connect() 记下的「哪个选择器在所有页面都没命中」
+        # 结构化抽取（DOM → markdown）。没有 reply 选择器时不启用：
+        # 那种情况是整页差分，把 body 抽成 markdown 既慢又容易把页面框架
+        # 的文字（按钮、标题栏）一起带进来。
+        self.structured = bool(cfg.get("reply")) and bool(cfg.get("structured", True))
+        self.last_fmt = "plain"  # 上一次 run 输出的格式，交给上层落库
 
     # ---------------------------------------------------------- 连接
     async def connect(self) -> "CDPDriver":
@@ -194,6 +201,26 @@ class CDPDriver:
 
     def _click_js(self, sel: str) -> str:
         return f"(()=>{{const b=document.querySelector({json.dumps(sel)});if(!b)return false;b.click();return true}})()"
+
+    async def read_markdown(self, sel: str) -> str | None:
+        """把回复区读成 markdown。失败返回 None，由调用方退回 innerText。
+
+        为什么单独一次求值、而不是在流式循环里一直读：
+        流式阶段要的是「又多了几个字」，innerText 又快又稳；结构化抽取要
+        遍历整棵子树，每 0.4 秒做一次纯属浪费。更重要的是，流式过程中页面
+        还没定稿（表格在重排、代码高亮在补 span），这时候拼出来的 markdown
+        会闪、会重复。所以只在开头和结尾各抽一次。
+        """
+        raw = await self.eval(read_js(sel))
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            blocks = json.loads(raw)
+        except Exception:
+            return None
+        if not isinstance(blocks, list):
+            return None
+        return blocks_to_markdown(blocks)
 
     # ---------------------------------------------------------- 真实输入
     # 为什么不用 JS 改 DOM：
@@ -428,6 +455,10 @@ class CDPDriver:
             raise RuntimeError(self._missing or f"输入框一直没出现：{sel_in}")
 
         before = await self.eval(self._read_js(sel_reply)) or ""
+        # 结构化读取的基线。要和结尾那次抽取用同一个口径（都是 markdown），
+        # 否则拿 innerText 的基线和 markdown 的结果做差分，前缀对不上，
+        # 会把上一轮的整段答复当成新内容再推一遍。
+        before_md = await self.read_markdown(sel_reply) if self.structured else None
         sel_user = self.cfg.get("user_msg") or ""
 
         # 对话正在生成回复时，输入会被吃掉：框清空了，列表里什么都没多。
@@ -471,4 +502,19 @@ class CDPDriver:
             elif emitted and time.time() - last_change >= settle:
                 break
 
-        return self._diff(before, cur).strip()
+        text = self._diff(before, cur).strip()
+        if not self.structured:
+            self.last_fmt = "plain"
+            return text
+
+        # 结尾再抽一次结构化文本：这次才是「原样」的答复。
+        # 抽取失败（页面改版、脚本报错）就退回 innerText——宁可少格式，
+        # 也不能因为我的规则不认识新版 DOM 就交白卷。
+        after_md = await self.read_markdown(sel_reply)
+        if after_md is not None:
+            final = self._diff(before_md or "", after_md).strip()
+            if final:
+                self.last_fmt = "markdown"
+                return final
+        self.last_fmt = "plain"
+        return text

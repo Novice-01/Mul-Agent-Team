@@ -37,19 +37,37 @@
             android:textColor="@color/sub"
             android:textSize="11sp" />
 
-        <TextView
-            android:id="@+id/bubble"
+        <!-- 背景挂在 wrapper 上，不挂在文字上：
+             markdown 消息要用 rich 里的多个子视图（代码块要横滚），
+             背景留在这里，两种展示才长得一样。 -->
+        <LinearLayout
+            android:id="@+id/bubbleWrap"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_bubble_other"
-            android:lineSpacingExtra="3dp"
-            android:maxWidth="262dp"
+            android:orientation="vertical"
             android:paddingStart="13dp"
             android:paddingTop="9dp"
             android:paddingEnd="13dp"
-            android:paddingBottom="9dp"
-            android:textColor="@color/ink"
-            android:textIsSelectable="false"
-            android:textSize="15sp" />
+            android:paddingBottom="9dp">
+
+            <TextView
+                android:id="@+id/bubble"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="3dp"
+                android:maxWidth="262dp"
+                android:textColor="@color/ink"
+                android:textIsSelectable="false"
+                android:textSize="15sp" />
+
+            <!-- markdown 渲染容器：里面按块装普通文字 / 代码块 -->
+            <LinearLayout
+                android:id="@+id/rich"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>
