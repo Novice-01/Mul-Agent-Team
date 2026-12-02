@@ -5,10 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.agentroom.app.ts.tsnetbridge.Bridge
 import com.agentroom.app.ts.tsnetbridge.Tsnetbridge
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * 应用内 Tailscale：不用装官方 App，也不用系统 VPN。
@@ -107,7 +109,12 @@ class EmbeddedTailscale(private val ctx: Context) {
         "agentroom-phone",
     )
     private val ui = Handler(Looper.getMainLooper())
-    private var running = false
+    // 启动/登录都放这条线程：bridge.start() 是同步 Go 调用，会做网络和磁盘初始化
+    private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var running = false
+    @Volatile private var starting = false
+    @Volatile private var pendingLogin = false
+    @Volatile private var lastError = ""
     private var authOpened = false
     private var onUpdate: ((Status) -> Unit)? = null
 
@@ -118,7 +125,7 @@ class EmbeddedTailscale(private val ctx: Context) {
         val arr = o.optJSONArray("ips")
         val ips = ArrayList<String>()
         if (arr != null) for (i in 0 until arr.length()) ips.add(arr.optString(i))
-        Status(
+        var st = Status(
             state = o.optString("state", ""),
             authUrl = o.optString("auth_url", ""),
             ready = o.optBoolean("ready", false),
@@ -128,6 +135,12 @@ class EmbeddedTailscale(private val ctx: Context) {
             loginName = o.optString("login_name", ""),
             error = o.optString("error", ""),
         )
+        // Go 侧只知道「server 是 nil」，不知道 Kotlin 这边启动时抛了什么。
+        // 把启动失败的原因补进去，界面才不是干巴巴一句 not-started。
+        if (st.state == "not-started" && lastError.isNotBlank()) {
+            st = st.copy(state = "error", error = lastError)
+        }
+        st
     } catch (e: Exception) {
         Status("error", "", false, 0, emptyList(), "", "", e.message.orEmpty())
     }
@@ -147,45 +160,95 @@ class EmbeddedTailscale(private val ctx: Context) {
     }
 
     /** 启动节点并开始轮询。登录状态在 filesDir/tsnet 里，重启不用重新认证。 */
-    fun start(onUpdate: (Status) -> Unit) {
-        this.onUpdate = onUpdate
-        if (running) return
-        running = true
-        try {
-            bridge.start()
-        } catch (e: Exception) {
-            onUpdate(status().copy(error = e.message.orEmpty(), state = "error"))
-            return
+    fun start(onUpdate: ((Status) -> Unit)? = null) {
+        if (onUpdate != null) this.onUpdate = onUpdate
+        if (running || starting) return
+        starting = true
+        // 先推一次当前状态，别让界面停在 null 上
+        ui.post { this.onUpdate?.invoke(status()) }
+        // bridge.start() 是 Go 的同步调用，会做网络和文件初始化，可能阻塞几秒。
+        // 放在主线程会 ANR，更糟的是失败后没人知道为什么。
+        worker.execute {
+            val err = try {
+                bridge.start()
+                ""
+            } catch (e: Throwable) {
+                // 连 UnsatisfiedLinkError 一起抓：ABI 不匹配时是 Error 不是 Exception
+                Log.w(TAG, "tsnet start 抛异常", e)
+                e.message ?: e.javaClass.simpleName
+            }
+            ui.post {
+                starting = false
+                if (err.isNotEmpty()) {
+                    // 关键：失败必须复位 running，否则以后每次 start() 都早退，
+                    // 节点永远停在 not-started，点登录也没反应。
+                    running = false
+                    lastError = err
+                    Log.w(TAG, "tsnet start failed: $err")
+                    this.onUpdate?.invoke(status().copy(state = "error", error = err))
+                    return@post
+                }
+                running = true
+                lastError = ""
+                ui.removeCallbacks(poll)
+                ui.post(poll)
+                if (pendingLogin) doStartLogin()
+            }
         }
-        ui.post(poll)
     }
 
     private val poll = object : Runnable {
         override fun run() {
             if (!running) return
             val s = status()
-            // 认证 URL 只在 NeedsLogin 阶段出现。只弹一次，别反复打断用户。
-            if (s.authUrl.isNotBlank() && !authOpened &&
-                (s.state == "NeedsLogin" || s.state == "Starting")
-            ) {
+            // tsnet 在 NeedsLogin 时会自己发起登录并把 URL 写进 Status。
+            // 只要还没 ready 且拿到了 URL 就打开浏览器，别限定在某个 state 上——
+            // 状态可能从 Starting 直接跳到 NeedsLogin，也可能停在 Stopped。
+            if (s.authUrl.isNotBlank() && !authOpened && !s.ready) {
                 authOpened = true
-                runCatching {
+                val ok = runCatching {
                     ctx.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(s.authUrl))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
-                }
+                }.isSuccess
+                if (!ok) Log.w(TAG, "打不开认证页：${s.authUrl}")
             }
             onUpdate?.invoke(s)
             ui.postDelayed(this, 1000)
         }
     }
 
-    /** 设置页的「登录 / 重新登录」按钮 */
+    /** 设置页的「登录 / 重新登录」按钮。节点没起来就先起节点，起来了再要认证 URL。 */
     fun login() {
         authOpened = false
-        runCatching { bridge.startLogin() }
-        if (!running) start { }
+        pendingLogin = true
+        if (running) {
+            doStartLogin()
+        } else {
+            // start() 成功后会自动接上 doStartLogin()
+            start()
+        }
+    }
+
+    private fun doStartLogin() {
+        pendingLogin = false
+        worker.execute {
+            val err = try {
+                bridge.startLogin()
+                ""
+            } catch (e: Throwable) {
+                Log.w(TAG, "startLogin 抛异常", e)
+                e.message ?: e.javaClass.simpleName
+            }
+            ui.post {
+                if (err.isNotEmpty()) {
+                    lastError = err
+                    Log.w(TAG, "startLogin failed: $err")
+                    onUpdate?.invoke(status().copy(state = "error", error = err))
+                }
+            }
+        }
     }
 
     fun logout() {
@@ -195,7 +258,13 @@ class EmbeddedTailscale(private val ctx: Context) {
 
     fun stop() {
         running = false
+        starting = false
+        pendingLogin = false
         ui.removeCallbacksAndMessages(null)
         runCatching { bridge.close() }
+    }
+
+    private companion object {
+        const val TAG = "AgentRoom/tsnet"
     }
 }

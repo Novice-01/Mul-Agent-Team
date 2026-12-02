@@ -4,6 +4,24 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.3] - 2026-12-02
+
+### Fixed
+
+- **点「发现服务端」毫无反应、浏览器也不弹、状态停在 `not-started`**：
+  `EmbeddedTailscale.start()` 先把 `running` 置 true，`bridge.start()` 一旦抛异常就直接
+  return，`running` 不复位——之后每次 `start()` 都早退；`login()` 里的
+  `runCatching { bridge.startLogin() }` 又把异常吞掉。结果节点永远起不来，点按钮
+  什么都不发生，也没有任何错误提示。现在启动放后台线程、失败复位并保留错误原文，
+  登录失败会把原因显示在状态行。
+- **Go 侧 `Start()` 全程持锁**：`s.Start()` 变慢时，主线程每秒调用的
+  `StatusJSON()` / `ProxyPort()` 会卡在 `b.mu` 上，界面直接冻住。改成只在读写字段时
+  加锁，启动期间状态报 `Starting` 而不是 `not-started`。
+- **状态文案**：`not-started`（没起来，点登录重试）、`Starting`（正在启动）、
+  `NeedsLogin`（等浏览器认证）分开显示；有认证 URL 时优先提示去浏览器，
+  不再被「未登录」那句盖住。
+- **点「发现」时节点没起来会重试启动**，并在就绪后自动继续发现，不用再点一次。
+
 ## [2.6.2] - 2026-12-02
 
 ### Changed

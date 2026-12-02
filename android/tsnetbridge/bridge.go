@@ -53,6 +53,7 @@ type Bridge struct {
 	listener net.Listener
 	port     int
 	err      string
+	starting bool // s.Start() 正在跑：这段时间 server 还是 nil，但状态得报「启动中」
 }
 
 // New dir  App Android  filesDir/tsnet
@@ -65,9 +66,25 @@ func New(dir, controlURL, hostname string) *Bridge {
 //	StatusJSON  state / auth_url
 func (b *Bridge) Start() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.server != nil {
+		b.mu.Unlock()
 		return nil
+	}
+	if b.starting {
+		b.mu.Unlock()
+		return errors.New("tsnet 正在启动")
+	}
+	b.starting = true
+	b.err = ""
+	b.mu.Unlock()
+
+	// 失败统一收口：复位 starting，把原因留给 StatusJSON 显示
+	fail := func(err error) error {
+		b.mu.Lock()
+		b.starting = false
+		b.err = err.Error()
+		b.mu.Unlock()
+		return err
 	}
 
 	s := &tsnet.Server{
@@ -77,19 +94,26 @@ func (b *Bridge) Start() error {
 		Logf:       logger.Discard,
 		UserLogf:   logger.Discard,
 	}
+	// 关键：s.Start() 会做网络和磁盘初始化，可能耗时数秒甚至卡住。
+	// 以前这里全程持着 b.mu，而 Kotlin 每秒都调 StatusJSON/ProxyPort，
+	// 一旦它卡住，主线程就等锁冻死——表现就是「点按钮毫无反应」。
 	if err := s.Start(); err != nil {
-		b.err = err.Error()
-		return err
+		return fail(err)
 	}
-	b.server = s
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		b.err = err.Error()
-		return err
+		_ = s.Close()
+		return fail(err)
 	}
+
+	b.mu.Lock()
+	b.server = s
 	b.listener = ln
 	b.port = ln.Addr().(*net.TCPAddr).Port
+	b.starting = false
+	b.err = ""
+	b.mu.Unlock()
 	go b.serve(ln)
 	return nil
 }
@@ -134,12 +158,17 @@ func (b *Bridge) Logout() error {
 // StatusJSON Kotlin  1  auth_url
 func (b *Bridge) StatusJSON() string {
 	b.mu.Lock()
-	s, port, lastErr := b.server, b.port, b.err
+	s, port, lastErr, starting := b.server, b.port, b.err, b.starting
 	b.mu.Unlock()
 
 	snap := Snapshot{ProxyPort: port, Error: lastErr}
 	if s == nil {
-		snap.State = "not-started"
+		// 正在 s.Start() 里：报 Starting，让界面显示「启动中」而不是 not-started
+		if starting {
+			snap.State = "Starting"
+		} else {
+			snap.State = "not-started"
+		}
 		return encode(snap)
 	}
 

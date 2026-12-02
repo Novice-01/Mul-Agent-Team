@@ -202,11 +202,14 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     private fun tsLabel(s: EmbeddedTailscale.Status?): String = when {
         s == null -> getString(R.string.ts_waiting)
-        s.state == "NeedsLogin" -> getString(R.string.ts_waiting)
+        // 有认证 URL 就优先提示去浏览器，不然会被 NeedsLogin 那句盖掉
         s.authUrl.isNotBlank() -> getString(R.string.ts_open_browser)
         s.ready -> getString(R.string.ts_ready, s.ips.firstOrNull() ?: s.dnsName)
         s.error.isNotBlank() -> s.error
-        else -> getString(R.string.ts_status, s.state)
+        s.state == "not-started" -> getString(R.string.ts_not_started)
+        s.state == "NeedsLogin" -> getString(R.string.ts_waiting)
+        s.state == "Starting" -> getString(R.string.ts_starting)
+        else -> getString(R.string.ts_status, s.state.ifBlank { "未知" })
     }
 
     // ------------------------------------------------------------ 骨架
@@ -584,6 +587,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
             discoverStatus.setTextColor(getColor(if (warn) R.color.warn_ink else R.color.sub))
         }
 
+        // 点了「发现服务端」但节点还没起来时，等它就绪后自动接着发现一次
+        var pendingAutoDiscover = false
+
         fun runDiscovery(fromClick: Boolean) {
             val email = emailInput.text.toString().trim().lowercase()
             if (email.isBlank()) {
@@ -606,7 +612,15 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 return
             }
             if (!st.ready || ts.proxyPort <= 0) {
-                say(getString(R.string.discover_connecting, st.state.ifBlank { "启动中" }), true)
+                // 节点压根没起来（not-started）或启动报错：重试启动，起来后自动接着发现。
+                // 以前这里只说一句「正在连接」，节点要是没起来就永远停在那。
+                if (st.state == "not-started" || st.state == "error") {
+                    pendingAutoDiscover = true
+                    ts.start()
+                    say(getString(R.string.discover_starting_ts), true)
+                } else {
+                    say(getString(R.string.discover_connecting, st.state.ifBlank { "启动中" }), true)
+                }
                 return
             }
 
@@ -704,7 +718,14 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         }
 
-        onTsStatus = { s -> tsStatusView.text = tsLabel(s) }
+        onTsStatus = { s ->
+            tsStatusView.text = tsLabel(s)
+            // 刚才点「发现」时节点还没起来：等它 ready 了自动继续，不用再点一次
+            if (s.ready && pendingAutoDiscover) {
+                pendingAutoDiscover = false
+                view.post { runDiscovery(false) }
+            }
+        }
 
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)

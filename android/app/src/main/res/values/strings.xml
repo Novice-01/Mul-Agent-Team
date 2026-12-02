@@ -22,6 +22,7 @@
     <string name="discover_running">正在 tailnet 里查找服务端…</string>
     <string name="discover_need_login">Tailscale 还没登录。点上面的「登录 Tailscale」，在浏览器里认证完再回来。</string>
     <string name="discover_connecting">Tailscale 正在连接（%1$s），等状态变成「已连接」再点。</string>
+    <string name="discover_starting_ts">Tailscale 没启动成功，正在重试启动。起来后会自动接着找服务端，不用再点。</string>
     <string name="discover_status_failed">读不到 tailnet 设备列表：%1$s</string>
     <string name="discover_no_devices">tailnet 里只看到这台手机，没有别的设备。确认服务端那台电脑也登录了 Tailscale，并且已经开机。</string>
     <string name="discover_email_miss">没找到这个邮箱的设备。tailnet 里现在有：%1$s</string>
@@ -56,6 +57,8 @@
     <string name="ts_logout">退出登录</string>
     <string name="ts_status">状态：%1$s</string>
     <string name="ts_waiting">Tailscale 未登录：点「登录 Tailscale」完成浏览器认证。</string>
+    <string name="ts_not_started">Tailscale 还没启动起来：点「登录 Tailscale」重试，仍失败就看下面的原因。</string>
+    <string name="ts_starting">Tailscale 正在启动…</string>
     <string name="ts_ready">已连接：%1$s</string>
     <string name="ts_open_browser">在浏览器里完成认证</string>
 
