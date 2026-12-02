@@ -89,7 +89,6 @@ def main() -> None:
         "workdir": tmp,
         "codex_cmd": ["codex-not-installed", "exec", "{prompt}"],
         "timeout": 20,
-        "auto_agents": ["codex", "workbuddy", "antigravity"],
         "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cooperative"},
         "require_approval": True,
         "scheduler": {"enabled": False, "tick": 10, "nudge_after": 180,
@@ -181,7 +180,7 @@ def main() -> None:
         assert row["status"] == "canceled", row
 
         # 危险指令被拦 → 面板直接批准
-        code, blocked = call("/api/send", {"content": "rm -rf /tmp/xxx"})
+        code, blocked = call("/api/send", {"content": "/c rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
         bid = blocked["blocked"]
         code, res = call(f"/api/panel/tasks/{bid}/action", {"action": "approve"})

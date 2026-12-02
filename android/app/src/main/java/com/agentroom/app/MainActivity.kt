@@ -250,7 +250,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
         findViewById<TextView>(R.id.qCodex).setOnClickListener { prefix("/c ") }
         findViewById<TextView>(R.id.qWorkbuddy).setOnClickListener { prefix("/w ") }
         findViewById<TextView>(R.id.qAntigravity).setOnClickListener { prefix("/a ") }
-        findViewById<TextView>(R.id.qAll).setOnClickListener { prefix("") }
         findViewById<TextView>(R.id.qYes).setOnClickListener {
             quickRow.visibility = View.GONE
             send("yes")

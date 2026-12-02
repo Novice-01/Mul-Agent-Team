@@ -191,11 +191,6 @@
                     android:text="@string/quick_antigravity" />
 
                 <TextView
-                    android:id="@+id/qAll"
-                    style="@style/QuickChip"
-                    android:text="@string/quick_all" />
-
-                <TextView
                     android:id="@+id/qYes"
                     style="@style/QuickChip"
                     android:text="@string/quick_yes" />

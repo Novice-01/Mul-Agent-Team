@@ -56,7 +56,6 @@ def main() -> None:
         json.dump({
             "token": TOKEN, "port": PORT, "workdir": tmp,
             "codex_cmd": ["codex-not-installed", "exec", "{prompt}"],
-            "auto_agents": ["codex", "workbuddy", "antigravity"],
             "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cooperative"},
             "require_approval": False,
             "scheduler": {"enabled": True, "tick": 1, "nudge_after": 3,

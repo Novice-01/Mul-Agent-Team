@@ -11,11 +11,6 @@
   "codex_json": true,
   "codex_skip_git_check": true,
   "timeout": 900,
-  "auto_agents": [
-    "codex",
-    "workbuddy",
-    "antigravity"
-  ],
   "session_mode": {
     "codex": "cdp",
     "workbuddy": "cooperative",

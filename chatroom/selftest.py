@@ -1,6 +1,6 @@
 """端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"，
 外加三条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知、
-长消息往返一个字都不少、历史分页无重无漏、产物上传下载鉴权、图片缩略图。
+普通发言不派活、长消息、历史分页、产物上传下载、图片缩略图。
 
 不联网、不动真实数据。运行：
     python selftest.py
@@ -85,7 +85,6 @@ def main() -> None:
         "workdir": tmp,
         "codex_cmd": ["codex-not-installed", "exec", "{prompt}"],
         "timeout": 10,
-        "auto_agents": ["codex", "workbuddy", "antigravity"],
         "require_approval": True,
     }
     cfg_path = os.path.join(tmp, "config.json")
@@ -105,21 +104,25 @@ def main() -> None:
     )
     try:
         wait_ready(proc)
-        print("[1/12] 服务起来了")
+        print("[1/13] 服务起来了")
 
         h = get("/api/state")
         assert len(h["agents"]) == 3, h
-        print("[2/12] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
+        print("[2/13] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
-        r = post("/api/send", {"content": "帮我看看数据目录"})
-        assert len(r["tasks"]) == 3, r
-        print("[3/12] 一条消息分发给三个 agent，任务号：",
-              ", ".join(t["assignee"] for t in r["tasks"]))
+        # 普通发言只进房间，不建任务；只有 /c /w /a 才派活
+        plain = post("/api/send", {"content": "大家早，今天聊两句"})
+        assert plain.get("tasks") == [], plain
+        assert any(m["content"] == "大家早，今天聊两句"
+                   for m in get("/api/state")["messages"]), "普通发言没进房间"
+        r = post("/api/send", {"content": "/w 帮我看看数据目录"})
+        assert len(r["tasks"]) == 1 and r["tasks"][0]["assignee"] == "workbuddy", r
+        print("[3/13] 普通发言不派活；/w 只派给 workbuddy：", r["tasks"][0]["id"])
 
         pull = post("/api/agents/workbuddy/pull", {})
         assert pull["tasks"], pull
         assert pull["messages"], "拉取应带回我的原话"
-        print("[4/12] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
+        print("[4/13] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
@@ -129,17 +132,20 @@ def main() -> None:
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
-        print("[5/12] 回信已进房间，当前消息发送者：", sorted(set(senders)))
+        print("[5/13] 回信已进房间，当前消息发送者：", sorted(set(senders)))
 
-        blocked = post("/api/send", {"content": "rm -rf /tmp/xxx"})
+        blocked = post("/api/send", {"content": "/w rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
+        assert task_by_id(blocked["blocked"])["assignee"] == "workbuddy", blocked
         approved = post("/api/send", {"content": "yes"})
         assert approved.get("approved"), approved
-        print("[6/12] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+        # 批准要回到原目标的队列，不能像以前那样写死派给 codex
+        assert task_by_id(approved["approved"])["assignee"] == "workbuddy", approved
+        print("[6/13] 危险指令拦截后批准，仍归原目标 workbuddy：", approved["approved"])
 
         # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
         # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
-        r7 = post("/api/send", {"content": "整理一下昨天的构建日志"})
+        r7 = post("/api/send", {"content": "/w 整理一下昨天的构建日志"})
         t7 = next(t for t in r7["tasks"] if t["assignee"] == "workbuddy")
         pulled7 = post("/api/agents/workbuddy/pull", {})
         assert any(t["id"] == t7["id"] for t in pulled7["tasks"]), pulled7
@@ -152,7 +158,7 @@ def main() -> None:
         after = task_by_id(t7["id"])
         assert after["status"] == "queued" and after["assignee"] == "antigravity", after
         assert "旧执行者" not in (after["result"] or ""), after
-        print("[7/12] 改派后旧执行者的回执被拒：", late["ignored"])
+        print("[7/13] 改派后旧执行者的回执被拒：", late["ignored"])
 
         # 通知靠这一帧：气泡内容走 final，但协作式任务根本没有流式气泡，
         # 手机要知道「干完了/挂了」只能听 task_end。
@@ -164,7 +170,7 @@ def main() -> None:
                 url = f"ws://127.0.0.1:{PORT}/ws?token={TOKEN}"
                 async with websockets.connect(url) as ws:
                     await asyncio.wait_for(ws.recv(), timeout=5)   # bootstrap
-                    await asyncio.to_thread(post, "/api/send", {"content": "跑个短任务"})
+                    await asyncio.to_thread(post, "/api/send", {"content": "/c 跑个短任务"})
                     deadline = time.time() + 15
                     while time.time() < deadline:
                         d = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
@@ -178,7 +184,7 @@ def main() -> None:
         assert end.get("task") and end.get("agent"), end
         assert end.get("status") in ("done", "failed"), end
         assert isinstance(end.get("seconds"), int), end
-        print("[8/12] 任务结束单独推一帧：", end["agent"], end["status"],
+        print("[8/13] 任务结束单独推一帧：", end["agent"], end["status"],
               f'{end["seconds"]}s', (end.get("text") or "")[:18])
 
         # 长消息：存进去、取出来必须一字不差。
@@ -199,7 +205,7 @@ def main() -> None:
             "tasks": [], "peers": [], "events": [],
         })
         assert long_text not in shown and "还有" in shown and "共" in shown, shown[-300:]
-        print("[9/12] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
+        print("[9/13] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
 
         # 历史分页：游标必须是 id，不是页码——翻的时候房间还在收新消息，
         # 页码会重复/漏项。用 say 灌历史，不建任务，免得自测里起一堆进程。
@@ -226,7 +232,7 @@ def main() -> None:
         assert len(seen) >= 70, len(seen)
         # 参数要能收住，别让客户端一次把整库拉走
         assert len(get("/api/messages?limit=999")["messages"]) <= 100
-        print("[10/12] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
+        print("[10/13] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
 
         # 产物：文件本体不进 WS 帧，走带鉴权的独立下载接口
         import base64
@@ -269,7 +275,7 @@ def main() -> None:
             raise AssertionError("删除后还能下载")
         except urllib.error.HTTPError as exc:
             assert exc.code == 404, exc.code
-        print("[11/12] 产物上传/鉴权下载/删除都通；文件名路径已剥掉")
+        print("[11/13] 产物上传/鉴权下载/删除都通；文件名路径已剥掉")
 
         # 图片：没有扩展名也要靠魔数认出来；缩略图按 id 缓存、返回 JPEG
         png = base64.b64decode(
@@ -287,7 +293,7 @@ def main() -> None:
         assert thumb2 == thumb, "缩略图缓存不稳定"
         body3, _ = raw_get(f"/api/artifacts/{img['id']}?inline=1")
         assert body3 == png
-        print("[12/12] 图片靠魔数识别；缩略图返回 JPEG 且缓存稳定")
+        print("[12/13] 图片靠魔数识别；缩略图返回 JPEG 且缓存稳定")
 
         s = get("/api/state")["stats"]
         print("\n落库统计：", s)

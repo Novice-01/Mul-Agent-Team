@@ -44,7 +44,6 @@ async def main() -> None:
         json.dump({
             "token": TOKEN, "port": PORT, "base_url": BASE,
             "workdir": tmp, "codex_cmd": ["codex-not-installed", "exec", "{prompt}"],
-            "auto_agents": ["codex", "workbuddy", "antigravity"],
             "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cooperative"},
             "require_approval": True,
         }, f, ensure_ascii=False)

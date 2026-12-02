@@ -567,14 +567,6 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
               <label>单任务超时（秒）</label>
               <input type="number" id="cfgTimeout" min="30">
             </div>
-            <div class="field">
-              <label>自动分发成员</label>
-              <div style="padding-top:4px">
-                <label class="check"><input type="checkbox" id="agCodex"> Codex</label>
-                <label class="check"><input type="checkbox" id="agWorkbuddy"> WorkBuddy</label>
-                <label class="check"><input type="checkbox" id="agAntigravity"> Antigravity</label>
-              </div>
-            </div>
           </div>
           <label class="check" style="margin-bottom:0">
             <input type="checkbox" id="cfgApproval">
@@ -1196,11 +1188,6 @@ async function loadConfig(){
   document.getElementById('cfgTimeout').value = CFG.timeout || 900;
   document.getElementById('cfgApproval').checked = !!CFG.require_approval;
 
-  const auto = CFG.auto_agents || [];
-  document.getElementById('agCodex').checked = auto.includes('codex');
-  document.getElementById('agWorkbuddy').checked = auto.includes('workbuddy');
-  document.getElementById('agAntigravity').checked = auto.includes('antigravity');
-
   const s = CFG.scheduler || {};
   document.getElementById('schEnabled').checked = s.enabled !== false;
   document.getElementById('schTick').value = s.tick ?? 10;
@@ -1227,12 +1214,6 @@ function buildCfg(){
   cfg.timeout = parseInt(document.getElementById('cfgTimeout').value, 10) || 900;
   cfg.require_approval = document.getElementById('cfgApproval').checked;
 
-  const auto = [];
-  if (document.getElementById('agCodex').checked) auto.push('codex');
-  if (document.getElementById('agWorkbuddy').checked) auto.push('workbuddy');
-  if (document.getElementById('agAntigravity').checked) auto.push('antigravity');
-  cfg.auto_agents = auto;
-
   cfg.scheduler = Object.assign({}, cfg.scheduler, {
     enabled: document.getElementById('schEnabled').checked,
     tick: parseInt(document.getElementById('schTick').value, 10) || 10,
@@ -1254,7 +1235,7 @@ async function saveConfig(){
     payload = Object.assign({}, raw, {
       port: fromForm.port, workdir: fromForm.workdir, codex_cmd: fromForm.codex_cmd,
       timeout: fromForm.timeout, require_approval: fromForm.require_approval,
-      auto_agents: fromForm.auto_agents, scheduler: fromForm.scheduler,
+scheduler: fromForm.scheduler,
     });
   } catch (e) {
     toast('原始 JSON 有语法错误：' + e.message, true);

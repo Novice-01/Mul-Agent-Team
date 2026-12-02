@@ -105,11 +105,6 @@ def validate(cfg: dict) -> list[str]:
                 if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
                     errs.append(f"scheduler.{k} 必须是非负整数")
 
-    agents = cfg.get("auto_agents")
-    if agents is not None:
-        if not isinstance(agents, list) or not all(a in ("codex", "workbuddy", "antigravity") for a in agents):
-            errs.append("auto_agents 只能是 codex / workbuddy / antigravity 的组合")
-
     return errs
 
 
@@ -239,7 +234,6 @@ async def overview(request: Request):
             "workdir": cfg.get("workdir") or "",
             "timeout": cfg.get("timeout"),
             "require_approval": bool(cfg.get("require_approval", True)),
-            "auto_agents": cfg.get("auto_agents") or [],
             "codex_cmd": cfg.get("codex_cmd") or [],
             "scheduler": cfg.get("scheduler") or {},
             "session_mode": cfg.get("session_mode") or {},

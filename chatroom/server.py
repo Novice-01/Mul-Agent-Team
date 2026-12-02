@@ -42,7 +42,6 @@ DEFAULT_CFG = {
     "codex_json": True,
     "codex_skip_git_check": True,
     "timeout": 900,
-    "auto_agents": ["codex", "workbuddy", "antigravity"],
     "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
     "drivers": {},
     "require_approval": True,
@@ -702,33 +701,48 @@ async def send(request: Request):
             row = c.execute("SELECT * FROM tasks WHERE status='blocked' ORDER BY ts DESC LIMIT 1").fetchone()
         if row:
             task = dict(row)
-            db.set_task(task["id"], "queued", assignee="codex")
-            note = db.add_message("me", "system", f"已批准执行：{task['prompt'][:60]}", task["id"])
+            # 批准要回到原目标。以前写死 codex，/w 的指令被拦之后再批准
+            # 就跑错人了；现在 blocked 任务一开始就记着 assignee。
+            target = task.get("assignee") or "codex"
+            db.set_task(task["id"], "queued", assignee=target)
+            note = db.add_message("me", "system",
+                                  f"已批准执行（{target}）：{task['prompt'][:60]}", task["id"])
             await broadcast({"type": "message", "data": note})
             # 必须丢到后台：直接 await 会让这个 HTTP 请求一直挂到 agent 跑完
             # （最长就是 timeout，900 秒），手机端早就超时了。
-            asyncio.create_task(run_duplex(db.get_task(task["id"]), "codex"))
+            fresh = db.get_task(task["id"])
+            asyncio.create_task(dispatch(fresh, target))
             return {"ok": True, "approved": task["id"]}
         return {"ok": True, "approved": None}
 
-    user_msg = db.add_message("me", "user", content)
-    await broadcast({"type": "message", "data": user_msg})
-
-    if CFG.get("require_approval") and DANGER.search(content):
-        task = db.create_task(content, None)
-        db.set_task(task["id"], "blocked")
-        note = db.add_message("me", "system",
-                              f"这条指令涉及危险操作，已拦截。回复 yes 执行。\n{content[:120]}", task["id"])
-        await broadcast({"type": "message", "data": note})
-        return {"ok": True, "blocked": task["id"]}
-
-    targets = list(CFG.get("auto_agents") or ["codex"])
+    # 只有显式指定成员才算派活。普通发言只进房间，不建任务、不执行命令。
+    # 以前无前缀会发给 auto_agents（默认三个），「交给全部」按钮也是这个意思——
+    # 现在都取消：想让谁干活就明确说 /c /w /a。
+    shown = content                 # 气泡保留前缀，一眼看出派给了谁
+    targets: list[str] = []
     if content.startswith("/c "):
         targets, content = ["codex"], content[3:].strip()
     elif content.startswith("/w "):
         targets, content = ["workbuddy"], content[3:].strip()
     elif content.startswith("/a "):
         targets, content = ["antigravity"], content[3:].strip()
+
+    if targets and not content:
+        raise HTTPException(400, "指令不能为空")
+
+    user_msg = db.add_message("me", "user", shown)
+    await broadcast({"type": "message", "data": user_msg})
+
+    if not targets:
+        return {"ok": True, "tasks": []}
+
+    if CFG.get("require_approval") and DANGER.search(content):
+        task = db.create_task(content, targets[0])
+        db.set_task(task["id"], "blocked")
+        note = db.add_message("me", "system",
+                              f"这条指令涉及危险操作，已拦截。回复 yes 执行。\n{content[:120]}", task["id"])
+        await broadcast({"type": "message", "data": note})
+        return {"ok": True, "blocked": task["id"]}
 
     created = []
     for aid in targets:
