@@ -135,6 +135,12 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 
 .newdiv{display:flex;align-items:center;gap:10px;margin:6px 0 14px;color:#9aa0a8;font-size:12px}
 .newdiv::before,.newdiv::after{content:"";flex:1;height:1px;background:#e0e2e6}
+/* 加载更早。放在列表顶端，不随 clearList 一起被清掉——它是个控件，不是消息。 */
+.older{display:block;width:100%;margin:0 0 14px;padding:8px;border:1px dashed #d8dce2;
+  border-radius:8px;background:#fafbfc;color:#6b7280;font-size:12.5px;text-align:center;
+  cursor:pointer}
+.older:active{background:#f0f2f5}
+.older[hidden]{display:none}
 
 .jump{position:fixed;right:14px;bottom:104px;background:#fff;border:1px solid var(--line);
   border-radius:18px;padding:6px 12px;font-size:12px;color:#5a6068;box-shadow:0 2px 8px rgba(0,0,0,.08);
@@ -208,7 +214,9 @@ textarea:focus{border-color:#bfe6f8;background:#fff}
   <div class="notice" id="notice">正在连接…</div>
 </header>
 
-<main id="list"></main>
+<main id="list">
+  <button class="older" id="older" onclick="loadEarlier()" hidden>加载更早的消息</button>
+</main>
 <div class="jump" id="jump" onclick="toBottom()">有新消息 ↓</div>
 
 <footer>
@@ -280,6 +288,8 @@ function applyFold(bub, m){
 const nodes = new Map();
 let ws = null, retry = 0, atBottom = true, lastTs = 0, unread = 0, dividerShown = false;
 let members = [];
+const olderEl = document.getElementById('older');
+let oldestId = 0, hasOlder = true, loadingOlder = false;
 
 list.addEventListener('scroll', () => {
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
@@ -287,7 +297,44 @@ list.addEventListener('scroll', () => {
   if (near) { unread = 0; dividerShown = false; jump.classList.remove('on'); }
 });
 function toBottom(){ list.scrollTop = list.scrollHeight; unread = 0; jump.classList.remove('on'); }
-function stick(){ if (atBottom) list.scrollTop = list.scrollHeight; }
+function stick(){ if (!loadingOlder && atBottom) list.scrollTop = list.scrollHeight; }
+
+/* 加载更早的历史。
+   两个不能做错的地方：
+   1. 不能让新插进来的历史把视点带走——补偿 scrollTop，用户看的那条还在原地；
+   2. 时间分隔线是按 lastTs 算的，插历史时要临时从 0 起算，插完还原，
+      否则下一条新到的消息要么多一条分隔线、要么少一条。 */
+async function loadEarlier(){
+  if (loadingOlder || !oldestId) return;
+  loadingOlder = true;
+  olderEl.textContent = '加载中…';
+  try {
+    const url = '/api/messages?token=' + encodeURIComponent(TOKEN)
+      + '&before=' + oldestId + '&limit=60';
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const rows = d.messages || [];
+
+    const heightBefore = list.scrollHeight;
+    const topBefore = list.scrollTop;
+    const ref = olderEl.nextElementSibling;   // 当前最早那条；没有就是 null（追加到末尾）
+    const savedLastTs = lastTs;
+    lastTs = 0;
+    for (const m of rows) makeMsg(m, ref);
+    lastTs = savedLastTs;
+
+    if (rows.length) oldestId = rows[0].id;
+    hasOlder = !!d.has_more;
+    list.scrollTop = topBefore + (list.scrollHeight - heightBefore);
+  } catch (e) {
+    hasOlder = true;      // 失败了要能重试，别把入口藏了
+  } finally {
+    loadingOlder = false;
+    olderEl.hidden = !hasOlder;
+    if (!olderEl.hidden) olderEl.textContent = '加载更早的消息';
+  }
+}
 
 function tsText(ts){
   const d = new Date(ts * 1000), now = new Date();
@@ -298,7 +345,7 @@ function tsText(ts){
   return `${d.getMonth()+1}月${d.getDate()}日 ${hm}`;
 }
 
-function addTimeSep(ts){
+function addTimeSep(ts, ref){
   if (ts - lastTs < 300) return;
   lastTs = ts;
   const d = document.createElement('div');
@@ -306,12 +353,13 @@ function addTimeSep(ts){
   const s = document.createElement('span');
   s.textContent = tsText(ts);
   d.appendChild(s);
-  list.appendChild(d);
+  list.insertBefore(d, ref || null);
 }
 
-function makeMsg(m){
+/* ref 非空时插到它前面（加载更早用），否则照常追加到末尾 */
+function makeMsg(m, ref){
   if (nodes.has(m.id)) return nodes.get(m.id);
-  addTimeSep(m.ts || Date.now() / 1000);
+  addTimeSep(m.ts || Date.now() / 1000, ref);
 
   const el = document.createElement('div');
 
@@ -320,7 +368,7 @@ function makeMsg(m){
     const s = document.createElement('span');
     s.textContent = m.content;
     el.appendChild(s);
-    list.appendChild(el);
+    list.insertBefore(el, ref || null);
     nodes.set(m.id, el);
     stick();
     return el;
@@ -353,7 +401,7 @@ function makeMsg(m){
   if (mine) { el.appendChild(col); el.appendChild(av); }
   else { el.appendChild(av); el.appendChild(col); }
 
-  list.appendChild(el);
+  list.insertBefore(el, ref || null);
   nodes.set(m.id, el);
 
   // meta.stream 是服务端说的「这条还在跑」。刷新页面重连时也靠它，
@@ -762,6 +810,7 @@ input.addEventListener('input', () => {
 function clearList(){
   list.querySelectorAll('.msg,.sys,.ts,.newdiv').forEach(n => n.remove());
   nodes.clear(); lastTs = 0;
+  oldestId = 0; hasOlder = true; olderEl.hidden = true;
   // 列表都清了，还留着计时器就会去戳已经不在的节点
   thinkTimers.forEach(t => clearTimeout(t));
   thinkTimers.clear();
@@ -776,6 +825,8 @@ function connect(){
     if (d.type === 'bootstrap') {
       clearList();
       d.messages.forEach(makeMsg);
+      if (d.messages.length) oldestId = d.messages[0].id;
+      olderEl.hidden = !oldestId;   // 有最早一条就可能有更早的，点一次让服务端说准
       renderAgents(d.agents);
       toBottom();
     } else if (d.type === 'message') {
@@ -816,6 +867,8 @@ function boot(){
     .then(d => {
       clearList();
       d.messages.forEach(makeMsg);
+      if (d.messages.length) oldestId = d.messages[0].id;
+      olderEl.hidden = !oldestId;
       renderAgents(d.agents);
       toBottom();
       connect();

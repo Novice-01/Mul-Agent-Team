@@ -47,13 +47,24 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self.path.startswith("/api/state"):
             body = json.dumps({"messages": [], "agents": []}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        elif self.path.startswith("/api/messages"):
+            # 翻更早用的假数据：5 条 id 更小的消息，没有更多了
+            now = time.time()
+            rows = [{
+                "id": 1000 + i, "ts": now - 1000 + i, "sender": "codex",
+                "kind": "agent", "content": f"更早的第 {i} 条\n" * 20,
+                "fmt": "plain", "meta": {},
+            } for i in range(5)]
+            body = json.dumps({"messages": rows, "has_more": False,
+                               "oldest": rows[0]["id"]}).encode()
+        else:
+            super().do_GET()
             return
-        super().do_GET()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args) -> None:  # 别把访问日志刷到自测输出里
         pass
@@ -246,6 +257,39 @@ async def run() -> None:
         check("展开后真的是全文", opened["height"] > 540, True)
         check("展开后按钮变成收起", opened["label"], "收起")
         check("展开没换掉正文", opened["chars"], state["want"])
+
+        # 6. 加载更早：历史插在视点上方，不能把人带回底部。
+        await page.eval("""
+        (() => {
+          const seed = [2001, 2002, 2003].map(id => ({
+            id: id, ts: Date.now()/1000, sender: 'codex', kind: 'agent',
+            content: ('种子消息 ' + id + '\\n').repeat(40), fmt: 'plain', meta: {} }));
+          seed.forEach(m => makeMsg(m));
+          oldestId = 2001; hasOlder = true; olderEl.hidden = false;
+          list.scrollTop = 240;
+          window.__beforeTop = list.scrollTop;
+          window.__beforeCount = list.querySelectorAll('.msg').length;
+          return true;
+        })()
+        """)
+        await page.eval("loadEarlier()")
+        older = await page.eval("""
+        (() => {
+          const msgs = [...list.querySelectorAll('.msg')];
+          return {
+            count: msgs.length,
+            before: window.__beforeCount,
+            first: msgs[0].querySelector('.bubble').textContent.slice(0, 8),
+            top: list.scrollTop,
+            beforeTop: window.__beforeTop,
+            hidden: olderEl.hidden,
+          };
+        })()
+        """)
+        check("历史消息插进来了", older["count"] - older["before"], 5)
+        check("最早一条在列表最前", older["first"], "更早的第 0 条")
+        check("视点没被带回底部", older["top"] > older["beforeTop"] + 500, True)
+        check("没有更多时入口收起", older["hidden"], True)
 
 
 def main() -> None:

@@ -88,4 +88,8 @@
     <string name="notif_task_other">%1$s 结束了</string>
     <string name="notif_task_done_hint">点开看结果</string>
     <string name="notif_task_failed_hint">没有拿到结果，点开看看卡在哪</string>
+    <!-- 历史消息 -->
+    <string name="load_older">加载更早的消息</string>
+    <string name="loading_older">加载中…</string>
+    <string name="older_failed">加载失败，点此重试</string>
 </resources>

@@ -213,9 +213,9 @@ class RoomClient(baseUrl: String, token: String,
                 // 只有这一帧能告诉手机「结束了，该提醒人」。
                 val agent = o.optString("agent")
                 val status = o.optString("status", "done").ifEmpty { "done" }
-                val text = o.optString("text")
+                val bodyText = o.optString("text")
                 val task = o.optString("task")
-                post { listener?.onTaskEnd(agent, status, text, task) }
+                post { listener?.onTaskEnd(agent, status, bodyText, task) }
             }
             "agents" -> {
                 val agents = Json.agents(o.optJSONArray("data"))
@@ -249,6 +249,39 @@ class RoomClient(baseUrl: String, token: String,
                         post { listener?.onBootstrap(msgs, agents) }
                     } catch (e: Exception) {
                         post { listener?.onError("返回内容解析失败") }
+                    }
+                }
+            }
+        })
+    }
+
+    /** 翻更早的历史。beforeId 是当前最早那条的 id，不是页码——新消息进来不会顶乱游标。 */
+    fun fetchEarlier(beforeId: Long, onDone: (List<Msg>, Boolean) -> Unit,
+                     onFail: (String) -> Unit) {
+        if (beforeId <= 0) return
+        val req = Request.Builder()
+            .url("$base/api/messages?before=$beforeId&limit=60")
+            .header("x-token", token)
+            .build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onFail(e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    if (!it.isSuccessful) {
+                        post { onFail(if (it.code == 401) "口令不对" else "服务端返回 ${it.code}") }
+                        return
+                    }
+                    try {
+                        val o = JSONObject(body)
+                        val msgs = Json.msgs(o.optJSONArray("messages"))
+                        val more = o.optBoolean("has_more", false)
+                        post { onDone(msgs, more) }
+                    } catch (e: Exception) {
+                        post { onFail("返回内容解析失败") }
                     }
                 }
             }

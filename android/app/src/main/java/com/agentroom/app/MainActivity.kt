@@ -31,8 +31,8 @@ import com.agentroom.app.net.Step
 /**
  * 群聊页。UI 照 QQ 群聊做的：白顶栏、灰底、右边蓝气泡、左边白气泡带名字。
  *
- * 服务端一行代码不用改——网页版和这个 App 说的是同一套协议：
- *   GET /api/state、POST /api/send、WS /ws 收推送。
+ * 网页版和这个 App 说的是同一套协议：
+ *   GET /api/state、GET /api/messages（翻更早）、POST /api/send、WS /ws 收推送。
  */
 class MainActivity : AppCompatActivity(), RoomListener {
 
@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var list: RecyclerView
+    private lateinit var olderView: TextView
     private lateinit var empty: View
     private lateinit var banner: TextView
     private lateinit var subtitle: TextView
@@ -58,6 +59,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private var agents: List<Agent> = emptyList()
     private var connected = false
     private var bootstrapped = false
+    private var oldestId = 0L
+    private var hasOlder = false
+    private var loadingOlder = false
     private var panelOpen = false
     private var resumed = false
     private var askedNotif = false
@@ -193,6 +197,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     private fun bindViews() {
         list = findViewById(R.id.list)
+        olderView = findViewById(R.id.older)
         empty = findViewById(R.id.empty)
         banner = findViewById(R.id.banner)
         subtitle = findViewById(R.id.subtitle)
@@ -220,6 +225,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         list.layoutManager = layoutManager
         list.adapter = adapter
         list.itemAnimator = null   // 流式输出时默认动画会让气泡来回跳
+        olderView.setOnClickListener { loadEarlier() }
     }
 
     private fun setupInput() {
@@ -254,6 +260,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     private fun connect() {
         bootstrapped = false
+        oldestId = 0L
+        hasOlder = false
+        loadingOlder = false
+        olderView.visibility = View.GONE
         adapter.clear()
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
@@ -274,6 +284,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
         bootstrapped = true
         this.agents = agents
         adapter.replaceAll(messages)
+        oldestId = messages.firstOrNull()?.id ?: 0L
+        hasOlder = oldestId > 0
+        olderView.visibility = if (hasOlder) View.VISIBLE else View.GONE
         syncEmpty()
         renderMembers()
         renderSubtitle()
@@ -351,6 +364,35 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun scrollToBottom() {
         if (adapter.itemCount == 0) return
         list.post { list.scrollToPosition(adapter.itemCount - 1) }
+    }
+
+    /** 加载更早的历史。关键是插完之后把视点放回原来那条消息上。 */
+    private fun loadEarlier() {
+        if (loadingOlder || oldestId == 0L) return
+        loadingOlder = true
+        olderView.setText(R.string.loading_older)
+        val first = layoutManager.findFirstVisibleItemPosition()
+        val offset = if (first >= 0) layoutManager.findViewByPosition(first)?.top ?: 0 else 0
+        val beforeCount = adapter.itemCount
+
+        client.fetchEarlier(oldestId, onDone = { msgs, more ->
+            adapter.prependOlder(msgs)
+            if (msgs.isNotEmpty()) oldestId = msgs.first().id
+            hasOlder = more
+            loadingOlder = false
+            olderView.setText(R.string.load_older)
+            olderView.visibility = if (hasOlder) View.VISIBLE else View.GONE
+            val shift = adapter.itemCount - beforeCount
+            if (first >= 0 && shift > 0) {
+                list.post { layoutManager.scrollToPositionWithOffset(first + shift, offset) }
+            }
+            syncEmpty()
+        }, onFail = {
+            loadingOlder = false
+            hasOlder = true          // 失败要留入口重试
+            olderView.setText(R.string.older_failed)
+            olderView.visibility = View.VISIBLE
+        })
     }
 
     // ------------------------------------------------------------ 成员面板

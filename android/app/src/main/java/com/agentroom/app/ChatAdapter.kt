@@ -143,12 +143,49 @@ class ChatAdapter(
         if (thinking.isNotEmpty()) startTicker()
     }
 
-    private fun appendRow(m: Msg): Int {
-        val type = when {
-            m.kind == "system" -> T_SYSTEM
-            m.mine -> T_ME
-            else -> T_OTHER
+    /** 在列表头部插入更早的历史。展开态不能跟着丢，所以 rebuildIndex 不动 expanded。 */
+    fun prependOlder(list: List<Msg>) {
+        val fresh = list.filter { it.id !in index }.sortedBy { it.id }
+        if (fresh.isEmpty()) return
+
+        val firstExisting = rows.firstOrNull { it.msg != null }?.msg
+        // replaceAll 会在最前面放一条时间分隔。历史插到它前面之后，这条就重复了，
+        // 先拿掉；下面的循环会按新的时间顺序重建分隔线。
+        if (rows.firstOrNull()?.type == T_TIME) rows.removeAt(0)
+
+        val add = ArrayList<Row>()
+        var prevTs = -1.0
+        for (m in fresh) {
+            if (prevTs < 0 || m.ts - prevTs > TIME_GAP) add.add(Row(T_TIME, null, m.ts))
+            add.add(Row(typeFor(m), m, m.ts))
+            prevTs = m.ts
+            if (m.live) {
+                live.add(m.id)
+                thinking.add(m.id)
+            }
         }
+        if (firstExisting != null && firstExisting.ts - prevTs > TIME_GAP) {
+            add.add(Row(T_TIME, null, firstExisting.ts))
+        }
+        rows.addAll(0, add)
+        rebuildIndex()
+        notifyDataSetChanged()   // 头部插入会挪动所有行号，itemAnimator 已经关了，整刷最稳
+        if (thinking.isNotEmpty()) startTicker()
+    }
+
+    private fun rebuildIndex() {
+        index.clear()
+        rows.forEachIndexed { i, r -> r.msg?.let { index[it.id] = i } }
+    }
+
+    private fun typeFor(m: Msg): Int = when {
+        m.kind == "system" -> T_SYSTEM
+        m.mine -> T_ME
+        else -> T_OTHER
+    }
+
+    private fun appendRow(m: Msg): Int {
+        val type = typeFor(m)
         rows.add(Row(type, m, m.ts))
         val at = rows.size - 1
         index[m.id] = at

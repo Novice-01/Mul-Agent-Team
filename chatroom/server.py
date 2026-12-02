@@ -341,6 +341,27 @@ async def state(request: Request):
     }
 
 
+@app.get("/api/messages")
+async def messages(request: Request, before: int = 0, limit: int = 60):
+    """翻更早的历史。
+
+    before 是「当前最早那条」的 id，不是页码：翻的时候房间里还在收新消息，
+    页码会被插进来的新行顶得重复或漏项，id 游标不会。
+    """
+    auth(request)
+    size = max(1, min(limit, 100))
+    if before > 0:
+        rows, has_more = db.messages_before(before, size)
+    else:
+        rows = db.recent_messages(size)
+        has_more = len(rows) == size
+    return {
+        "messages": rows,
+        "has_more": has_more,
+        "oldest": rows[0]["id"] if rows else 0,
+    }
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
     # WebSocket 的鉴权规则必须跟 HTTP 一模一样，不然 App 会出现

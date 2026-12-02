@@ -172,6 +172,22 @@ def recent_messages(limit: int = 60) -> list:
     return [dict(r) for r in reversed(rows)]
 
 
+def messages_before(before_id: int, limit: int = 60) -> tuple[list, bool]:
+    """取 id 小于 before_id 的更早消息，按时间正序返回，附「还有没有更早的」。
+
+    用 id 当游标而不是 offset：翻历史的时候房间还在收新消息，
+    offset 会被插进来的新行顶得重复/漏项，id 不会。
+    多取一条来判断 has_more，省一次 COUNT 查询。
+    """
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?",
+            (before_id, limit + 1),
+        ).fetchall()
+    has_more = len(rows) > limit
+    return [dict(r) for r in reversed(rows[:limit])], has_more
+
+
 def create_task(prompt: str, assignee: str | None) -> dict:
     tid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex()
     now = time.time()

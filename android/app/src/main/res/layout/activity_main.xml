@@ -91,6 +91,25 @@
                 android:paddingBottom="8dp"
                 android:scrollbars="none" />
 
+            <!-- 历史入口浮在列表顶端。做成单独控件而不是 RecyclerView 的一行，
+                 这样加载更早时不用动行号索引，也就不会碰坏「展开全文」的状态。 -->
+            <TextView
+                android:id="@+id/older"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_bubble_other"
+                android:elevation="2dp"
+                android:paddingStart="12dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="5dp"
+                android:text="@string/load_older"
+                android:textColor="@color/brand"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/empty"
                 android:layout_width="match_parent"
