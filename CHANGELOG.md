@@ -4,6 +4,33 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.14] - 2026-12-03
+
+### Fixed
+
+- **`/w` 又串台了（同一症状，病因换了）**：上一版修的是读取逻辑，这一版是配置
+  被冲掉。升级重启时跑过一次 `drivers/autodiscover.py --write`，它是**整段替换**，
+  把手调好的 `reply` / `user_msg` 换成了猜出来的值（`div.conversation-page-chrome`
+  + 空字符串）。`user_msg` 为空 → 不走位置锚定，退回整页差分；基线那次
+  `querySelector` 恰好没命中，`before=""`，于是第一次轮询把页面上可见的**上一轮
+  整段答复**当成了本轮正文——3 秒交卷、2661 字全是上一轮的话。
+  - 新增 `chatroom/drivers/profiles.py`：已知应用配置档 + `heal()`。`reply` 落在
+    整页容器名单（`body` / `html` / `#root` / `#app` / `div.conversation-page-chrome`）
+    或 `user_msg` 为空时，换回真正的正文与用户气泡选择器；其余键只补空位，
+    手调过的非空值一个不动，重复执行幂等。
+  - `server.py` 在启动加载配置后与 `apply_config()` 里各跑一次自愈，改了哪些键
+    打一条 warning 说明原因。
+  - `drivers/autodiscover.py` 写入改成 `merge_driver()`：只补空位，整页容器连空位
+    都不填，要覆盖必须显式 `--force`。猜出来的选择器从此不会再覆盖调好的那份。
+  - `drivers/cdp.py`：显式把 `reply` 配成整页容器时，`ask()` 直接报错并指出改哪儿
+    （确实想整页差分就显式加 `allow_page_diff: true`）。没配 `reply` 的历史写法
+    行为不变。
+
+### Added
+
+- `chatroom/config_selftest.py`：把配置自愈与自动发现合并钉住（自愈、幂等、
+  只补空位、`--force` 才覆盖），4 项。
+
 ## [2.6.13] - 2026-12-03
 
 ### Fixed

@@ -23,6 +23,11 @@ import websockets
 
 from md_extract import blocks_to_markdown, placeholder_js, read_js
 
+try:  # 包内导入（服务端）；单独跑本文件时退回同目录导入
+    from drivers.profiles import is_page_wide
+except ImportError:  # pragma: no cover
+    from profiles import is_page_wide
+
 # 结构化抽取用的临时标记：先让 _read_js 圈出「这一轮」的节点，再按标记读。
 # 用属性而不是再写一遍筛选逻辑——两份口径一旦漂移，markdown 和流式文本就会
 # 说的是两段不同的话。
@@ -613,7 +618,19 @@ class CDPDriver:
 
         sel_in = self.cfg["input"]
         sel_send = self.cfg.get("send", "")
-        sel_reply = self.cfg.get("reply") or "body"
+        raw_reply = (self.cfg.get("reply") or "").strip()
+        sel_reply = raw_reply or "body"
+
+        # 显式把回复区写成整页容器 = 必然串台：页面每重排一次就冒出「新字」，
+        # 而那多半是上一轮的答复、时间戳或者工具栏。与其发出一个看似成功的
+        # 错答案（用户等十几分钟拿到一段不相关的话），不如当场说清楚改哪儿。
+        # 注意区分「没配 reply」（历史写法，允许整页差分）和「配成了整页」。
+        if raw_reply and is_page_wide(raw_reply) and not self.cfg.get("allow_page_diff"):
+            raise RuntimeError(
+                f"回复区选择器是整页容器（{raw_reply}）：差分看到的会是页面重排"
+                f"和上一轮答复，问 A 答 B。把它改成本应用真正的回复节点"
+                f"（WorkBuddy 用 [data-assistant-content]，用户气泡用 div.cr-self-message）；"
+                f"确实想整页差分就显式加 allow_page_diff=true。")
 
         await self._check_conversation()
 

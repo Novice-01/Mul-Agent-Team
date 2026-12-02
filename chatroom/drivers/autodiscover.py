@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from drivers.cdp import CDPDriver, list_targets  # noqa: E402
 from drivers.probe import COLLECT_JS, suggest  # noqa: E402
+from drivers import profiles  # noqa: E402
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = os.environ.get("CHATROOM_CONFIG") or os.path.join(BASE, "config.json")
@@ -73,7 +74,28 @@ async def inspect(port: int) -> dict | None:
     return best
 
 
-async def main_async(write: bool) -> None:
+def merge_driver(old: dict, new: dict, force: bool = False) -> tuple[dict, list[str]]:
+    """把探测结果并进已有配置：只补空位，不覆盖调好的值。
+
+    整段替换是事故源头——跑一次 --write，手调过的 reply / user_msg 就被
+    猜出来的「页面容器」冲掉，之后整页差分把上一轮的答复当成本轮的
+    （2026-12-03 的问 A 答 B）。猜出来的东西只在原来的键是空的时候才写，
+    除非显式 --force。整页容器连空位都不填：填了比空着更糟。
+    """
+    out = dict(old or {})
+    kept: list[str] = []
+    for k, v in new.items():
+        if k == "reply" and profiles.is_page_wide(v):
+            kept.append(f"{k}（整页容器，忽略）")
+            continue
+        if force or out.get(k) in (None, "", [], {}):
+            out[k] = v
+        else:
+            kept.append(k)
+    return out, kept
+
+
+async def main_async(write: bool, force: bool = False) -> None:
     found = []
     for port in DEFAULT_PORTS:
         d = await inspect(port)
@@ -114,9 +136,11 @@ async def main_async(write: bool) -> None:
         if not aid:
             continue
         clean = {k: v for k, v in d.items() if not k.startswith("_")}
-        drivers[aid] = clean
+        drivers[aid], kept = merge_driver(drivers.get(aid) or {}, clean, force)
         modes[aid] = "cdp"
         written.append(aid)
+        if kept:
+            print(f"  {aid}：保留原有 {', '.join(kept)}")
 
     if not written:
         print("\n扫到了端口，但没认出是哪个 agent（标题里没有关键字）。")
@@ -134,9 +158,11 @@ async def main_async(write: bool) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="扫描调试端口并生成驱动配置")
     ap.add_argument("--write", action="store_true", help="写入 config.json")
+    ap.add_argument("--force", action="store_true",
+                    help="连已有值一起覆盖（默认只补空位，保住手调的选择器）")
     args = ap.parse_args()
     import asyncio
-    asyncio.run(main_async(args.write))
+    asyncio.run(main_async(args.write, args.force))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ import db
 import panel_api
 import sessions
 import tailscale_auth
+from drivers import profiles as driver_profiles
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CLIENT = os.path.join(BASE, "client")
@@ -69,6 +70,34 @@ CFG = dict(DEFAULT_CFG)
 if os.path.exists(CFG_PATH):
     with open(CFG_PATH, encoding="utf-8") as f:
         CFG.update(json.load(f))
+
+
+def heal_drivers(cfg: dict) -> list[str]:
+    """把被「自动发现」猜坏的选择器换回已知配置。
+
+    猜出来的 reply 如果是整页容器（`div.conversation-page-chrome` 这种），
+    差分看到的是页面重排，不是新答复——症状就是问 A 答 B、答复停在上
+    一轮。这种值一律不认，宁可换成默认正文选择器。手调过的其它值不动。
+    """
+    drivers = cfg.get("drivers")
+    if not isinstance(drivers, dict):
+        return []
+    notes: list[str] = []
+    for aid, spec in list(drivers.items()):
+        if not isinstance(spec, dict):
+            continue
+        fixed, changed = driver_profiles.heal(aid, spec)
+        if changed:
+            drivers[aid] = fixed
+            notes.append(f"{aid}（{'/'.join(changed)}）")
+    return notes
+
+
+_HEALED = heal_drivers(CFG)
+if _HEALED:
+    logging.getLogger("chatroom").warning(
+        "驱动配置自愈：%s —— 原值像整页容器，整页差分会把上一轮的答复当成本轮的。",
+        "、".join(_HEALED))
 
 TOKEN = CFG.get("token") or ""
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -180,6 +209,7 @@ def apply_config(new_cfg: dict) -> None:
     # 之后就报 KeyError。
     merged = dict(DEFAULT_CFG)
     merged.update(new_cfg or {})
+    heal_drivers(merged)
     CFG.clear()
     CFG.update(merged)
     TOKEN = CFG.get("token") or ""
