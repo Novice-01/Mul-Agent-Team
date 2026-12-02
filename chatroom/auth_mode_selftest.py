@@ -43,8 +43,18 @@ def boot(mode: str, token: str = "") -> tuple[object, SimpleNamespace]:
     else:
         import server
 
+    # 形状要跟 `tailscale status --json` 一致：Peer 是对象、身份靠 UserID 查
+    # User 表、地址在 TailscaleIPs 里。写成数组会让解析器静默解析出空表，
+    # 而断言却在另一条分支上通过 —— 这个 bug 就是这么被藏了很久的。
     server.TS_AUTH._runner = lambda args: json.dumps({
-        "Peer": [{"User": "alice@example.com", "Addresses": ["100.1.2.3"]}]
+        "Self": {"UserID": 1},
+        "User": {"1": {"LoginName": "alice@example.com"}},
+        "Peer": {
+            "nodekey:alice-phone": {
+                "UserID": 1,
+                "TailscaleIPs": ["100.1.2.3"],
+            },
+        },
     })
     req = SimpleNamespace(
         headers={},

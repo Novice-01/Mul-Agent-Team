@@ -118,7 +118,9 @@ class RoomClient(baseUrl: String, token: String,
     private fun wsUrl(): String {
         val proto = if (base.startsWith("https")) "wss" else "ws"
         val host = base.removePrefix("https://").removePrefix("http://")
-        // Tailscale 模式下没有 token，别发一个空 ?token= 过去迷惑日志
+        // 没有口令就别发一个空 ?token= 过去迷惑日志；
+        // 有口令一定要带：服务端可能是 token/both 模式，只认 tailnet 身份的
+        // tailscale 模式会忽略它。
         if (token.isEmpty()) return "$proto://$host/ws"
         return "$proto://$host/ws?token=${java.net.URLEncoder.encode(token, "UTF-8")}"
     }

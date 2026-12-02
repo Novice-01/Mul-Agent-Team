@@ -10,17 +10,27 @@ import sys
 
 from tailscale_auth import TailscaleAuth
 
+# 必须是 `tailscale status --json` 的真实形状，别图省事写成数组。
+# 之前这份假数据写成了 [{"User": ..., "Addresses": ...}]，跟真实输出完全对不上，
+# 于是 _refresh 一直解析出空表、tailnet 身份永远认不出来，自测却全绿。
 STATUS = json.dumps({
-    "Peer": [
-        {
-            "User": "alice@example.com",
-            "Addresses": ["100.1.2.3", "fd7a:115c:a1e0::101"],
+    "Self": {"UserID": 1, "HostName": "server"},
+    "User": {
+        "1": {"ID": 1, "LoginName": "alice@example.com"},
+        "2": {"ID": 2, "LoginName": "bob@example.com"},
+    },
+    "Peer": {
+        "nodekey:aaa": {
+            "HostName": "phone",
+            "UserID": 1,
+            "TailscaleIPs": ["100.1.2.3", "fd7a:115c:a1e0::101"],
         },
-        {
-            "User": "bob@example.com",
-            "Addresses": ["100.9.9.9"],
+        "nodekey:bbb": {
+            "HostName": "laptop",
+            "UserID": 2,
+            "TailscaleIPs": ["100.9.9.9"],
         },
-    ]
+    },
 })
 
 
@@ -47,6 +57,7 @@ def test_basic() -> None:
     assert not a.is_trusted("192.168.1.5"), "局域网地址不能当 tailnet 身份"
     assert not a.is_trusted(""), "空地址不能认"
     assert r.calls == 1, f"10 秒内应该只查一次，实际 {r.calls} 次"
+    assert a.self_login() == "alice@example.com", "本机登录名要能从 Self.UserID 查出来"
 
 
 def test_allowed_users() -> None:

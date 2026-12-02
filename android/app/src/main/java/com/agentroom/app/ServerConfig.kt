@@ -50,8 +50,15 @@ class ServerConfig(context: Context) {
         get() = sp.getBoolean(KEY_KEEP_ALIVE, true)
         set(value) = sp.edit().putBoolean(KEY_KEEP_ALIVE, value).apply()
 
-    /** 真正发给服务端的口令。Tailscale 模式下为空，不往 URL、不往 header 里塞 */
-    val effectiveToken: String get() = if (useTailscale || useEmbeddedTs) "" else token
+    /**
+     * 真正发给服务端的口令。
+     *
+     * 以前在 Tailscale / 内嵌 TS 模式下直接把它清空，理由是「用 tailnet 身份，
+     * 不该再带口令」。可服务端默认是 token 模式，于是「内嵌 TS + token 服务端」
+     * 这个组合必然 401，而界面上只会显示连接失败，看不出是缺了口令。
+     * 现在有就发：服务端是 tailscale 模式会忽略这个头，是 token 模式正好需要。
+     */
+    val effectiveToken: String get() = token
 
     val configured: Boolean get() = baseUrl.isNotBlank()
 

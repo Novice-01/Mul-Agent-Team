@@ -75,19 +75,28 @@ class TailscaleAuth:
             self._last_error = str(exc)[:200]
         else:
             peers: dict[str, str] = {}
-            for peer in data.get("Peer") or []:
+            users = data.get("User") or {}
+            # `tailscale status --json` 里 Peer 是 **对象**（nodekey -> peer），
+            # 不是数组。曾经按数组迭代，拿到的是 key 字符串，全被 isinstance
+            # 挡掉，于是 _peers 永远是空的：auth.mode=tailscale / both 的
+            # tailnet 身份分支一次都没生效过，所有请求都 fall through 到 token。
+            raw_peers = data.get("Peer") or {}
+            entries = raw_peers.values() if isinstance(raw_peers, dict) else raw_peers
+            for peer in entries:
                 if not isinstance(peer, dict):
                     continue
-                user = str(peer.get("User") or peer.get("LoginName") or "").strip()
+                # 字段名也对不上：peer 里是 UserID（数字），登录名要去 User 表查；
+                # 地址字段是 TailscaleIPs，不是 Addresses。
+                login = users.get(str(peer.get("UserID")), {})
+                user = str(login.get("LoginName") or "").strip()
                 if not user:
                     continue
-                for addr in peer.get("Addresses") or []:
+                for addr in peer.get("TailscaleIPs") or peer.get("Addresses") or []:
                     key = self._key(str(addr))
                     if key:
                         peers[key] = user
             self._peers = peers
             myself = data.get("Self") or {}
-            users = data.get("User") or {}
             uid = myself.get("UserID")
             self._self = str(users.get(str(uid), {}).get("LoginName") or "") if uid else ""
             self._last_error = ""
