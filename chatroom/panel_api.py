@@ -680,7 +680,8 @@ async def pair_start(request: Request):
 @router.get("/devices")
 async def devices(request: Request):
     guard(request)
-    return {"devices": _ctx["db"].list_devices()}
+    db = _ctx["db"]
+    return {"devices": db.list_devices(), "enforced": db.pairing_required()}
 
 
 @router.post("/devices/{did}/revoke")

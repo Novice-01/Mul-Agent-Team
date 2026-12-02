@@ -441,12 +441,16 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
             <div id="pairServerEmail" class="tip">读取中…</div>
           </div>
           <div class="field">
+            <label>配对状态</label>
+            <div id="pairMode" class="tip">读取中…</div>
+          </div>
+          <div class="field">
             <label>一次性配对码</label>
             <div class="row">
               <input type="text" id="pairCodeOut" readonly value="—">
               <button class="btn" onclick="genPairCode()">生成配对码</button>
             </div>
-            <span class="tip">5 分钟有效，单次使用。只在服务端本机可见。</span>
+            <span class="tip">码本身 5 分钟有效、只能用一次。配对成功后手机拿到的是长期设备令牌，之后不用再填码。</span>
           </div>
           <div class="field" style="margin-bottom:0">
             <label>已配对设备</label>
@@ -848,6 +852,11 @@ async function loadDevices(){
              '</td><td>' + when + '</td><td>' + btn + '</td></tr>';
     }).join('');
     document.getElementById('deviceRows').innerHTML = rows || '<tr><td colspan="4" class="hint">还没有设备</td></tr>';
+    // 说清楚现在到底是哪种门禁：没配过对时只认 tailnet 身份，配过之后
+    // 就永久只认设备令牌（撤销单台也不会退回去）。
+    document.getElementById('pairMode').textContent = d.enforced
+      ? '已开启强制配对：只有下面登记过的设备能连，新设备必须用配对码换令牌。'
+      : '未开启强制配对：同 tailnet 下的设备凭 Tailscale 身份就能连。想只认这一台手机，就生成码配一次（之后一直有效）。';
   } catch(e){}
 }
 
