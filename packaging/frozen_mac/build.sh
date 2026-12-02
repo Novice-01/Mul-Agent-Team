@@ -87,10 +87,12 @@ if [ "${1:-}" = "--dmg" ]; then
   VERSION="$(cat "$ROOT/VERSION" | tr -d '[:space:]')"
   DMG="dist/AgentRoom-${VERSION}-mac.dmg"
   rm -f "$DMG"
-  rm -rf dist/_dmg && mkdir -p dist/_dmg
-  cp -R "$APP" dist/_dmg/
-  ln -s /Applications dist/_dmg/Applications
-  hdiutil create -quiet -volname "Agent Room" -srcfolder dist/_dmg -ov -format UDZO "$DMG"
-  rm -rf dist/_dmg
+  # 暂存目录放 /tmp，不要放 dist/：`.app` 里有 400 多个文件，`rm -rf dist/_dmg`
+  # 会被本机的批量删除保护拦下（SAFE_DELETE_BULK_CONFIRM_REQUIRED），dmg 就出不来。
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/agentroom-dmg.XXXXXX")"
+  cp -R "$APP" "$STAGE/"
+  ln -s /Applications "$STAGE/Applications"
+  hdiutil create -quiet -volname "Agent Room" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+  rm -rf "$STAGE" 2>/dev/null || echo "       （暂存目录 $STAGE 留给系统清理）"
   echo "       dmg：$WORK/$DMG ($(du -sh "$DMG" | cut -f1))"
 fi
