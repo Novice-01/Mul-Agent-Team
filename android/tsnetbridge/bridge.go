@@ -93,6 +93,14 @@ func (b *Bridge) Start() error {
 		ControlURL: b.control,
 		Logf:       logger.Discard,
 		UserLogf:   logger.Discard,
+		// SystemDial 必须显式给。不设的话 tsnet 会拿 netmon 去构造
+		// netns.Dialer，而 Android 上 netmon 是被降级成静态快照的（没有接口
+		// 信息），构造出来的 dialer 会让所有 host 网络连接失败——连 control
+		// server 和 DERP 都连不上，节点照样起不来。这里直接用系统 dialer。
+		SystemDial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, address)
+		},
 	}
 	// 关键：s.Start() 会做网络和磁盘初始化，可能耗时数秒甚至卡住。
 	// 以前这里全程持着 b.mu，而 Kotlin 每秒都调 StatusJSON/ProxyPort，
