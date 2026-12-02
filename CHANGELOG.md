@@ -4,6 +4,22 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.5] - 2026-12-02
+
+### Fixed
+
+- **安卓内嵌 Tailscale 永远起不来，状态行一直刷「Tailscale 没启动成功，正在重试」**：
+  Android 的 SELinux 不允许普通 app 直接开 `NETLINK_ROUTE` socket，Go 标准库
+  `net.Interfaces()` 于是报 `route ip+net: netlinkrib: permission denied`。
+  tailscale 的 `netmon.New()` 在启动时就要枚举网卡，拿不到就返回错误，
+  `tsnet.Server.Start()` 跟着失败——而且每次重试都在同一个地方失败，重试再多也没用。
+  现在构建时把 tailscale `vendor` 下来打一个补丁：`netmon.New()` 失败就降级成
+  `netmon.NewStatic()`（tailscale 自己为「无 netlink 权限的沙箱 / 不需要响应网络变化的
+  userspace 程序」准备的口子）。tsnet 本来就是 userspace 网络栈，不靠系统路由表转发。
+  代价是拿不到默认网关，P2P 直连可能退化成 DERP 中继，房间这种低频请求够用。
+  补丁脚本在 `android/tsnetbridge/patch-netmon-android.py`，`build-aar.sh` 每次
+  现 `go mod vendor` + 打补丁，`vendor/` 不进版本库。
+
 ## [2.6.4] - 2026-12-02
 
 ### Fixed
