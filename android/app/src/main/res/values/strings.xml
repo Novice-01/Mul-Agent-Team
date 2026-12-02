@@ -13,7 +13,6 @@
 
     <string name="hint_url">服务器地址（高级）</string>
     <string name="hint_url_note">一般不用填。自动发现失败时才需要。</string>
-    <string name="hint_token">访问口令</string>
     <string name="hint_where">填服务端那台电脑登录 Tailscale 用的邮箱，App 会在同一个 Tailscale 网络（tailnet）里自动找到它。个人电脑不需要域名或公网 IP。</string>
     <string name="advanced_toggle">高级设置</string>
     <string name="login_page_note">登录一次就行，之后打开 App 会自动连上</string>
