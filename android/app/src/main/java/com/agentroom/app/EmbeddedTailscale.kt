@@ -108,6 +108,31 @@ class EmbeddedTailscale(private val ctx: Context) {
         "",              // 空 = 官方控制服务器
         "agentroom-phone",
     )
+
+    /** Go 侧日志（tsnet 的每一步 + panic 栈）。进程被 panic 杀掉后它还在。 */
+    private val logFile: File get() = File(ctx.filesDir, "tsnet/bridge.log")
+
+    /**
+     * 启动前落的标记，正常返回就删掉。
+     *
+     * Go 的 panic 如果发生在 tsnet 自己起的 goroutine 里，recover 兜不住，
+     * 进程会当场被 abort——下一次启动看到这个标记还在，就知道上一轮是
+     * 「启动时崩过一次」，别再自动重试把用户刚打开的界面弄没了。
+     */
+    private val startMarker: File get() = File(ctx.filesDir, "tsnet/start.pending")
+
+    /** 上一个进程是不是死在启动里。 */
+    val crashedLastRun: Boolean get() = startMarker.exists()
+
+    /** 最近一段 Go 日志，设置页拿来当诊断信息显示。 */
+    fun logTail(max: Int = 3000): String = runCatching {
+        val f = logFile
+        if (!f.exists()) "" else {
+            val t = f.readText()
+            if (t.length <= max) t else t.takeLast(max)
+        }
+    }.getOrDefault("")
+
     private val ui = Handler(Looper.getMainLooper())
     // 启动/登录都放这条线程：bridge.start() 是同步 Go 调用，会做网络和磁盘初始化
     private val worker = Executors.newSingleThreadExecutor()
@@ -160,15 +185,25 @@ class EmbeddedTailscale(private val ctx: Context) {
     }
 
     /** 启动节点并开始轮询。登录状态在 filesDir/tsnet 里，重启不用重新认证。 */
-    fun start(onUpdate: ((Status) -> Unit)? = null) {
+    fun start(onUpdate: ((Status) -> Unit)? = null, manual: Boolean = false) {
         if (onUpdate != null) this.onUpdate = onUpdate
         if (running || starting) return
+        if (!manual && startMarker.exists()) {
+            // 上一轮是这个标记没删掉就没了：Go 的 panic 把进程 abort 了。
+            // 再自动启动只会再崩一次，界面连进都进不去；先停在错误态，
+            // 把原因留给设置页的「诊断信息」，用户点「登录」再手动重试。
+            lastError = "上次启动时 Tailscale 崩溃，已跳过自动启动。设置里的诊断信息可以看到原因。"
+            ui.post { this.onUpdate?.invoke(status().copy(state = "error", error = lastError)) }
+            return
+        }
         starting = true
         // 先推一次当前状态，别让界面停在 null 上
         ui.post { this.onUpdate?.invoke(status()) }
         // bridge.start() 是 Go 的同步调用，会做网络和文件初始化，可能阻塞几秒。
         // 放在主线程会 ANR，更糟的是失败后没人知道为什么。
         worker.execute {
+            startMarker.parentFile?.mkdirs()
+            runCatching { startMarker.writeText(System.currentTimeMillis().toString()) }
             val err = try {
                 bridge.start()
                 ""
@@ -176,6 +211,17 @@ class EmbeddedTailscale(private val ctx: Context) {
                 // 连 UnsatisfiedLinkError 一起抓：ABI 不匹配时是 Error 不是 Exception
                 Log.w(TAG, "tsnet start 抛异常", e)
                 e.message ?: e.javaClass.simpleName
+            }
+            if (err.isNotEmpty()) {
+                runCatching { startMarker.delete() }
+            } else {
+                // Start 返回不代表稳了：tsnet 内部起的 goroutine 常常在返回之后
+                // 才 panic，那会儿进程直接没了。留 5 秒再删标记，用独立线程是
+                // 为了不把 worker 占住（登录等操作还排在它后面）。
+                Thread {
+                    runCatching { Thread.sleep(5000) }
+                    runCatching { startMarker.delete() }
+                }.start()
             }
             ui.post {
                 starting = false
@@ -226,8 +272,9 @@ class EmbeddedTailscale(private val ctx: Context) {
         if (running) {
             doStartLogin()
         } else {
-            // start() 成功后会自动接上 doStartLogin()
-            start()
+            // start() 成功后会自动接上 doStartLogin()。
+            // manual=true：用户明确点了「登录」，就算上一轮崩过也让他再试一次。
+            start(manual = true)
         }
     }
 

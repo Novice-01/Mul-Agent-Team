@@ -68,7 +68,5 @@ packaging/frozen_mac/build.log
 # 上面的 *.spec 是给平台目录用的；这个 spec 是打包配置，必须进仓库
 !packaging/frozen_mac/agentroom.spec
 
-# AAR 构建中间产物：build-aar.sh 每次拷一份 tailscale 打补丁再编，不进版本库
-android/tsnetbridge/tailscale-patched/
-android/tsnetbridge/vendor/
+# AAR 构建产物：build-aar.sh 现编，不进版本库
 android/app/libs/tsnetbridge.aar

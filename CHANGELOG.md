@@ -4,6 +4,31 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.6] - 2026-12-02
+
+### Fixed
+
+- **安卓打开就闪退（`libgojni.so` 里 `runtime.raise`）**：2.6.5 的补丁只是把
+  `netmon.New()` 的失败降级成 `netmon.NewStatic()`，拿到的是一个**没有任何网卡**
+  的空快照。`tsnet.Start()` 于是继续往下走，进入 `wgengine` / `magicsock` 时踩到
+  未捕获的 Go panic，运行时直接 abort 整个进程——Kotlin 的 `try/catch` 拦不住
+  Go 的 panic，所以表现是「打开就闪退」。
+  正确做法是 tailscale 官方为这个场景准备的 `feature/androidbin`：网卡枚举被
+  系统拒绝时，它用「拨一个 UDP socket 让内核挑出口地址」的办法造一个合成网卡
+  （不发包，app 有权限），和 tailscaled 在 Android 上跑的是同一套代码；同时带进
+  `androiddns`（Android 没有 `/etc/resolv.conf`）和系统证书库。`bridge.go` 现在
+  blank import 它，`build-aar.sh` 不再需要拷 tailscale 打补丁。
+- **启动时崩溃会把用户锁在门外**：Go 侧每个导出方法都加了 `recover`，panic 变成
+  `StatusJSON` 里的一条错误而不是杀进程；`tsnet` 的日志改写到
+  `filesDir/tsnet/bridge.log`（原来是 `logger.Discard`，崩溃后什么都看不到）；
+  启动前落一个 `start.pending` 标记，正常返回 5 秒后删除，下一次启动发现标记还在
+  就跳过自动启动，先把界面交出来。
+- **`HOME` / `TMPDIR` / `XDG_*` 在 Android 上不存在**：logpolicy 找「安全目录」存
+  日志状态时一路回退到 `panic: no safe place to store log state`。启动前统一指到
+  App 私有目录。
+- 设置页在 Tailscale 起不来时，直接显示 Go 日志的最后一段（可长按选中复制），
+  不用再靠猜。
+
 ## [2.6.5] - 2026-12-02
 
 ### Fixed

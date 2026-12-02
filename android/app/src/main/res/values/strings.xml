@@ -64,6 +64,7 @@
     <string name="ts_starting">Tailscale 正在启动…</string>
     <string name="ts_ready">已连接：%1$s</string>
     <string name="ts_open_browser">在浏览器里完成认证</string>
+    <string name="ts_diag_head">Tailscale 启动日志（最后一段，发给我定位用）：</string>
 
     <string name="action_settings">服务器设置</string>
     <string name="action_members">群成员</string>

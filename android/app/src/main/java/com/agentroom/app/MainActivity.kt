@@ -573,7 +573,20 @@ class MainActivity : AppCompatActivity(), RoomListener {
         // 勾上就当场要权限：等到任务跑完才要，那会儿人早就不在设置页了
         cbKeepAlive.setOnCheckedChangeListener { _, checked -> if (checked) askNotificationPermission() }
         emailInput.setText(prefs.expectedServerEmail)
+        help.setTextIsSelectable(true)   // 崩溃日志要能选中复制
         help.text = getString(R.string.discover_hint)
+
+        // 上次（或这次）Tailscale 起不来时，把 Go 侧日志的最后一段直接铺在这里。
+        // 之前只有一句「崩溃了」，什么原因都看不到——日志在 app 私有目录，
+        // 没 root 翻不到，只能等下次盲改。这一段就是给人截图/复制的。
+        runCatching { ensureEmbeddedTs() }.getOrNull()?.let { ts ->
+            val failed = ts.crashedLastRun ||
+                runCatching { ts.status().state == "error" }.getOrDefault(false)
+            val tail = if (failed) ts.logTail() else ""
+            if (tail.isNotBlank()) {
+                help.text = getString(R.string.ts_diag_head) + "\n" + tail
+            }
+        }
 
         // 这行以前一直是 gone，代码只改文字不显示，用户只看到一闪而过的 toast。
         // 显式打开，并在点「发现」时按实时状态刷新。
@@ -616,7 +629,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 // 以前这里只说一句「正在连接」，节点要是没起来就永远停在那。
                 if (st.state == "not-started" || st.state == "error") {
                     pendingAutoDiscover = true
-                    ts.start()
+                    ts.start(manual = true)
                     say(getString(R.string.discover_starting_ts), true)
                 } else {
                     say(getString(R.string.discover_connecting, st.state.ifBlank { "启动中" }), true)
