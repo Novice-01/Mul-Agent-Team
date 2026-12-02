@@ -134,15 +134,21 @@ def check_db() -> None:
 def check_codex(cfg: dict) -> None:
     tpl = cfg.get("codex_cmd") or ["codex"]
     exe = tpl[0]
+    cdp = (cfg.get("session_mode") or {}).get("codex") == "cdp"
     if os.path.isabs(exe):
         if os.path.exists(exe):
             add(OK, "Codex 命令", exe)
+        elif cdp:
+            # 走 CDP 时不拉子进程，命令行在不在都不影响派活，不必报错。
+            add(OK, "Codex 命令", f"{exe} 不存在，但当前走 CDP，不需要它")
         else:
             add(BAD, "Codex 命令", f"{exe} 不存在")
         return
     path = shutil.which(exe)
     if path:
         add(OK, "Codex 命令", path)
+    elif cdp:
+        add(OK, "Codex 命令", "PATH 里没有 codex，但当前走 CDP，不需要它")
     else:
         add(WARN, "Codex 命令", "PATH 里没找到 codex；codex_cmd 第一项可改成绝对路径")
 
@@ -160,7 +166,8 @@ def probe_cdp(url: str, label: str) -> None:
 def check_drivers(cfg: dict) -> None:
     modes = cfg.get("session_mode") or {}
     drivers = cfg.get("drivers") or {}
-    for aid, label in [("antigravity", "Antigravity"), ("workbuddy", "WorkBuddy")]:
+    for aid, label in [("antigravity", "Antigravity"), ("workbuddy", "WorkBuddy"),
+                       ("codex", "Codex")]:
         if modes.get(aid) != "cdp":
             continue
         url = (drivers.get(aid) or {}).get("cdp_url")

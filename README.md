@@ -210,11 +210,16 @@ data 打进去（`sys._MEIPASS/core` 正是它找的第一个位置）。
 
 | Agent | 通道 | 原理 | 延迟 |
 |---|---|---|---|
-| Codex | duplex | 服务端拉起 `codex exec --continue`，读 stdout | 秒级 |
+| Codex | cdp | 开调试端口，直接读写 Codex 对话界面的 DOM | 秒级 |
 | Antigravity | cdp | 开调试端口，直接读写 IDE 的 DOM | 秒级 |
 | WorkBuddy | cooperative | 会话挂 MCP 工具自己来取（可在面板一键切成 cdp） | 约 1 分钟 |
 
-CDP 驱动需要应用带 `--remote-debugging-port` 启动；选择器用 `drivers/probe.py` 自动探测。
+三者都可以走 CDP，操作方式一样：带 `--remote-debugging-port` 启动，
+选择器用 `drivers/probe.py` 自动探测。命令行 `codex exec` 那套（duplex）
+仍可用作退路：在 `config.json` 里把 `session_mode.codex` 改回 `duplex`。
+
+Codex 没有独立的 `.app`，面板没法替它退出重启。自己带调试端口打开对话界面后，
+在面板点「只重新探测」即可；9224 端口不通时面板会提示该怎么做。
 
 **切换通道不用开终端**：面板 →「成员绑定」→ 对应成员卡片 →「一键接管」，
 后端会自己退出应用、带上原来的启动参数（比如 Antigravity 的 `--proxy-server`）
@@ -255,7 +260,7 @@ Agent 的回复在手机上是**按原本的样子**显示，不是把纯文本�
   正文保持干净但过程不丢。
 - 每条富文本消息都能切到**「查看原文」**——渲染总有出错的可能，原文永远是兜底。
 - agent 还没开始吐字、或者中途停住想事情（跑命令、推理）时，气泡里是三个点上下呼吸
-  的**「思考中」**；一有内容就让位给正文。静默超过 1.5 秒才会亮，字在流动时不会闪。
+  的**「执行中」**；一有内容就让位给正文。静默超过 1.5 秒才会亮，字在流动时不会闪。
 
 服务端存消息时带一个 `fmt` 字段（`markdown` / `plain`），渲染方式由服务端声明，
 客户端不靠猜。流式输出期间走纯文本，答完再整体渲染一次（半截的代码围栏会让样式反复横跳）。
@@ -283,7 +288,7 @@ python scheduler_selftest.py   :: 调度器：催办与改派
 python drivers_selftest.py     :: CDP 驱动：注入、点发送、增量读取
 python antigravity_selftest.py :: 全链路：发消息 → 操控面板 → 回复进房间
 python fidelity_selftest.py    :: 消息保真：结构转换、老库迁移、fmt 往返
-python ui_selftest.py          :: 界面：真 Chrome 里验「思考中」的出现与收起时机
+python ui_selftest.py          :: 界面：真 Chrome 里验「执行中」的出现与收起时机
 node client/md_test.js         :: 网页端渲染器：40 项断言，重点在安全边界
 ```
 

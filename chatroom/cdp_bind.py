@@ -48,6 +48,16 @@ AGENTS: dict = {
         "port": 9222,
         "app_key": "antigravity_app",
     },
+    # Codex 是命令行/桌面 IDE 里的对话，不是独立的 .app：没有可退出的主进程，
+    # 也不能靠 open -a 带调试端口重启。只走「只重新探测」这条路径——用户自己
+    # 带 --remote-debugging-port 启动 Codex 的界面，面板连上后探选择器写配置。
+    "codex": {
+        "name": "Codex",
+        "app": "",
+        "port": 9224,
+        "app_key": "codex_app",
+        "launchable": False,
+    },
 }
 
 
@@ -347,7 +357,17 @@ async def takeover(agent: str, port: int | None = None, restart: bool = True,
     """完整流程。note(state, detail) 用来往面板推进度。"""
     s = spec(agent)
     port = int(port or s["port"])
-    if restart:
+    if not s.get("launchable", True):
+        # Codex 这类没有独立主进程的成员：不退出、不重启，只连已经开着的调试端口。
+        # 强行走 quit_app/launch 会拿空路径去 pgrep，得到一堆误杀。
+        if restart:
+            restart = False
+        if not port_open(port):
+            raise RuntimeError(
+                f"端口 {port} 没开。Codex 不能由面板代劳重启："
+                f"请自己带 --remote-debugging-port={port} 打开 Codex 的对话界面，"
+                f"再点「只重新探测」。")
+    elif restart:
         quit_app(agent, note)
         if alive(agent):
             raise RuntimeError(f"{s['name']} 没退掉，可能是它自己弹了确认框")

@@ -30,6 +30,11 @@
 <textarea id="ph-prompt" rows="2" cols="50"></textarea>
 <button id="ph-send">Send</button>
 
+<h3>带文字的占位气泡（壳里写着「执行中」，几秒后才出字）</h3>
+<div id="tph-log"><div data-tph="true">旧的带字占位回复</div></div>
+<textarea id="tph-prompt" rows="2" cols="50"></textarea>
+<button id="tph-send">Send</button>
+
 <h3>富文本回复（代码块 / 表格 / 链接 / 列表）</h3>
 <div class="rich" data-rich="true">旧的富文本回复</div>
 <textarea id="r-prompt" rows="2" cols="50"></textarea>
@@ -150,6 +155,30 @@ document.getElementById('send').onclick = () => {
     d.setAttribute('data-ph', 'true');
     document.getElementById('ph-log').appendChild(d);   // 先挂空壳：innerText 仍是 ''
     setTimeout(function () { d.textContent = 'Echo: ' + t + ' (done)'; }, 3500);
+  };
+})();
+</script>
+<script>
+/* 带字的占位气泡：空壳那条只贡献换行，filter(t=>t.trim()) 就够了；
+   但如果壳里就写着「执行中 / 准备中」，光过滤空白挡不住——它会被当成
+   答复正文抽进 markdown。这里让壳带字且一直留在 DOM 里，答复出来后也不删，
+   专门压住「靠巧合通过」的修法。 */
+(function () {
+  var p = document.getElementById('tph-prompt');
+  document.getElementById('tph-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    p.value = '';
+    var log = document.getElementById('tph-log');
+    var ph = document.createElement('div');
+    ph.setAttribute('data-tph', 'true');
+    ph.textContent = '执行中';               // 占位文字，不是答复
+    log.appendChild(ph);
+    setTimeout(function () {
+      var real = document.createElement('div');
+      real.textContent = 'Echo: ' + t + ' (done)';
+      log.appendChild(real);
+    }, 3500);
   };
 })();
 </script>

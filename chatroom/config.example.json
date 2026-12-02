@@ -17,7 +17,7 @@
     "antigravity"
   ],
   "session_mode": {
-    "codex": "duplex",
+    "codex": "cdp",
     "workbuddy": "cooperative",
     "antigravity": "cdp"
   },
@@ -56,6 +56,17 @@
       "settle": 1.5,
       "poll": 0.4,
       "timeout": 300
+    },
+    "codex": {
+      "cdp_url": "http://127.0.0.1:9224",
+      "match": "codex",
+      "input": "<跑 probe.py 得到>",
+      "send": "<跑 probe.py 得到>",
+      "reply": "body",
+      "settle": 1.5,
+      "poll": 0.4,
+      "timeout": 300,
+      "skip_reply": "[data-placeholder='true'], .thinking"
     }
   },
   "sessions": {

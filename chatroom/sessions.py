@@ -499,8 +499,19 @@ class CooperativeSession:
         return "", True
 
 
+# 配置里没写 session_mode 时的兜底。Codex 没有入站接口，它自己不会来 room_pull，
+# 按协作式处理等于把任务投进队列再没人取——旧配置（没有 codex 这一项）就会卡死。
+# 所以它的兜底是双工：至少还能起 `codex exec` 把话送到。
+DEFAULT_MODE = {"codex": "duplex"}
+
+
+def mode_of(agent_id: str, cfg: dict) -> str:
+    """某成员当前的通道。面板展示和真正派活必须用同一个判断，否则会对着假状态排查。"""
+    return (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
+
+
 def build(agent_id: str, cfg: dict):
-    mode = (cfg.get("session_mode") or {}).get(agent_id, "cooperative")
+    mode = mode_of(agent_id, cfg)
     if mode == "cdp":
         return CDPSession(agent_id, cfg)
     if mode == "duplex":

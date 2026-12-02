@@ -40,7 +40,7 @@ class ChatAdapter(
         const val PAYLOAD_THINK = 2
 
         /**
-         * 沉默多久才亮出「思考中」。
+         * 沉默多久才亮出「执行中」。
          * 太短的话，正常逐行吐字之间会一闪一闪，反而像坏了；1.5 秒只会在
          * 真的停住（模型在推理、命令在跑）时出现。
          */
@@ -80,7 +80,7 @@ class ChatAdapter(
     private val rows = ArrayList<Row>()
     private val index = HashMap<Long, Int>()
 
-    // ------------------------------------------------------------ 思考态
+    // ------------------------------------------------------------ 执行中状态
     //
     // 判断依据只有「还有没有新内容」，服务端没有额外的状态字段可依赖，
     // 也不需要：内容有没有动，客户端自己看得见。
@@ -89,7 +89,7 @@ class ChatAdapter(
     /** 还在流式输出的消息 */
     private val live = HashSet<Long>()
 
-    /** 此刻正显示「思考中」的消息 */
+    /** 此刻正显示「执行中」的消息 */
     private val thinking = HashSet<Long>()
 
     /** 每条消息的沉默计时器，chunk 一来就要能取消掉 */
@@ -135,7 +135,7 @@ class ChatAdapter(
         rows.add(Row(type, m, m.ts))
         val at = rows.size - 1
         index[m.id] = at
-        // 刚派下去的消息：先按思考态显示，不用等满 1.5 秒——这时候它一定是空的
+        // 刚派下去的消息：先按执行中状态显示，不用等满 1.5 秒——这时候它一定是空的
         if (m.live) {
             live.add(m.id)
             thinking.add(m.id)
@@ -164,7 +164,7 @@ class ChatAdapter(
         live.remove(id)
         thinkTimers.remove(id)?.let { handler.removeCallbacks(it) }
         thinking.remove(id)
-        // live 一起改掉：这条已经说完了，下次重绑不该再挂思考态
+        // live 一起改掉：这条已经说完了，下次重绑不该再挂执行中状态
         rows[at].msg = old.copy(content = text, fmt = fmt, steps = steps, live = false)
         notifyItemChanged(at)
     }
@@ -176,7 +176,7 @@ class ChatAdapter(
         notifyDataSetChanged()
     }
 
-    // ------------------------------------------------------------ 思考态实现
+    // ------------------------------------------------------------ 执行中状态实现
 
     /** 列表整个换掉时，旧消息的计时器和状态都要作废，否则会去戳已经不存在的行 */
     private fun resetStream() {
@@ -188,7 +188,7 @@ class ChatAdapter(
         ticker = null
     }
 
-    private fun thinkLabel(): String = "思考中" + "·".repeat(dots % 4)
+    private fun thinkLabel(): String = "执行中" + "·".repeat(dots % 4)
 
     /** 静默地收起（不触发重绑），调用方一般紧接着就会整行刷新 */
     private fun dropThink(id: Long) {
@@ -212,7 +212,7 @@ class ChatAdapter(
         startTicker()
     }
 
-    /** 点点在动。没有动画的「思考中」和卡死长得一样，这个循环就是用来区分两者的 */
+    /** 点点在动。没有动画的「执行中」和卡死长得一样，这个循环就是用来区分两者的 */
     private fun startTicker() {
         if (ticker != null) return
         val r = object : Runnable {
@@ -325,7 +325,7 @@ class ChatAdapter(
     }
 
     /**
-     * 思考态。
+     * 执行中状态。
      *
      * 一个字都没有的时候把气泡藏起来，只留动画——否则会出现「一个空盒子」
      * 加上下面一行灰字，看着像渲染坏了。有正文就只加动画，气泡不动。

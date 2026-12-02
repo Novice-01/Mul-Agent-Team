@@ -988,8 +988,11 @@ function renderSessionCards(){
   const sess = CFG.sessions || {};
   const cards = ['codex', 'workbuddy', 'antigravity'].map(aid => {
     const sp = sess[aid] || {};
-    const mode = modes[aid] || 'cooperative';
-    const modeBtns = ['duplex', 'cooperative', 'cdp'].map(m =>
+    // 缺省通道和后端 sessions.mode_of 对齐：Codex 是双工，其余是协作式
+    const mode = modes[aid] || (aid === 'codex' ? 'duplex' : 'cooperative');
+    // Codex 没有入站接口，它自己不会来 room_pull，所以不提供协作式这个选项
+    const modeList = aid === 'codex' ? ['duplex', 'cdp'] : ['duplex', 'cooperative', 'cdp'];
+    const modeBtns = modeList.map(m =>
       `<button data-a="${aid}" data-m="${m}" class="${m === mode ? 'on' : ''}">${m}</button>`).join('');
 
     let fields = '';
@@ -1007,7 +1010,8 @@ function renderSessionCards(){
           <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="01a22ce5-..."></div>
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-        <span class="tip">填了 id，下次派活就走 <code>exec resume &lt;id&gt;</code> 接着那个对话往下说；留空则是房间自己新开一条。</span>`;
+        <span class="tip">双工通道用这个 id 接着那个对话往下说（<code>exec resume &lt;id&gt;</code>），留空则是房间自己新开一条；走 CDP 时用不着它。</span>
+        ${cdpBlock(aid, sp)}`;
     } else {
       fields = `
         <div class="field"><label>显示名</label>
@@ -1084,12 +1088,16 @@ function pickSession(id){
 }
 
 /* ------------------------------------------------- 一键接管（CDP 通道） */
-const CDP_NAME = { workbuddy: 'WorkBuddy', antigravity: 'Antigravity' };
+const CDP_NAME = { workbuddy: 'WorkBuddy', antigravity: 'Antigravity', codex: 'Codex' };
+// 没有独立 .app 的成员：面板不能替它退出重启，只能连已经开着的调试端口
+const CDP_NO_LAUNCH = { codex: true };
 const CDP_TIMERS = {};
 
 function cdpBlock(aid, sp){
-  const mode = (CFG.session_mode || {})[aid] || 'cooperative';
+  // 缺省值和后端 sessions.mode_of 保持一致：Codex 兜底是双工，其余是协作式
+  const mode = (CFG.session_mode || {})[aid] || (aid === 'codex' ? 'duplex' : 'cooperative');
   const name = CDP_NAME[aid] || aid;
+  const noLaunch = !!CDP_NO_LAUNCH[aid];
   const now = mode === 'cdp'
     ? '当前已是 CDP：服务端直接操作界面，秒级。换了对话窗口后点「只重新探测」重新锁目标。'
     : (mode === 'cooperative'
@@ -1098,12 +1106,14 @@ function cdpBlock(aid, sp){
   return `
     <div class="field"><label>接入方式</label>
       <div class="row" style="gap:8px">
-        <button class="btn primary" onclick="takeOver('${aid}', true)">一键接管（重启并切 CDP）</button>
-        <button class="btn" onclick="takeOver('${aid}', false)">只重新探测</button>
+        ${noLaunch ? '' : `<button class="btn primary" onclick="takeOver('${aid}', true)">一键接管（重启并切 CDP）</button>`}
+        <button class="btn ${noLaunch ? 'primary' : ''}" onclick="takeOver('${aid}', false)">只重新探测</button>
       </div>
     </div>
     <div id="cdpMsg_${aid}" class="tip" style="min-height:16px">${now}</div>
-    <span class="tip">一键接管会自动退出 ${name}、带调试端口重启、等你点开对话、探好选择器写进配置。重启会让里面正在跑的会话断掉。</span>`;
+    <span class="tip">${noLaunch
+      ? `自己带 <code>--remote-debugging-port</code> 打开 ${name} 的对话界面，再点「只重新探测」——服务端不会替它退出重启（它没有独立的应用主进程）。`
+      : `一键接管会自动退出 ${name}、带调试端口重启、等你点开对话、探好选择器写进配置。重启会让里面正在跑的会话断掉。`}</span>`;
 }
 
 async function takeOver(agent, restart){

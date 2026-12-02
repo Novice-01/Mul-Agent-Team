@@ -40,7 +40,7 @@
             android:orientation="vertical"
             android:visibility="gone" />
 
-        <!-- 自己发的东西不会「思考中」，这个视图留着同样只为结构一致 -->
+        <!-- 自己发的东西不会「执行中」，这个视图留着同样只为结构一致 -->
         <TextView
             android:id="@+id/think"
             android:layout_width="wrap_content"

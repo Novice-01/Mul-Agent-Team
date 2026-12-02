@@ -21,7 +21,7 @@ import urllib.request
 
 import websockets
 
-from md_extract import blocks_to_markdown, read_js
+from md_extract import blocks_to_markdown, placeholder_js, read_js
 
 
 def list_targets(cdp_url: str) -> list:
@@ -176,14 +176,41 @@ class CDPDriver:
         ask() 一路等到 timeout（300 s）才返回「无输出」。
         改成拼接全部命中节点，新内容就落在末尾，diff 才看得见。
 
-        空节点必须剔掉。聊天窗收到任务后会先挂一个空壳（思考中/准备中的
+        空节点必须剔掉。聊天窗收到任务后会先挂一个空壳（执行中/准备中的
         气泡），正文还是空字符串；拼接时它只贡献一个换行符，diff 于是有了
         1 个字符的「增长」，settle 一到就提前收工，交出去的是空白——落库成
         「(无输出)」（WorkBuddy 那句空回复就是这么来的）。
+
+        带字的壳同样要剔掉：只 filter 空白挡不住写着「执行中」的占位气泡。
+        占位识别和结构化抽取共用 md_extract.placeholder_js 那一段，两边
+        口径必须一致，否则 innerText 觉得是正文、markdown 觉得不是，
+        流式显示和最终落库就对不上了。
         """
+        skip = self.cfg.get("skip_reply")
         return f"""(()=>{{const ns=document.querySelectorAll({json.dumps(sel)});
+  {placeholder_js(skip)}
   if(!ns.length) return '';
-  return Array.from(ns).map(e=>e.innerText||'').filter(t=>t.trim()).join('\\n');}})()"""
+  // 只判断根节点不够：reply 选择器命中的常是容器，占位壳是它的子节点，
+  // 子节点的文字会通过父节点的 innerText 混进来。先把占位子树藏起来再读。
+  const out=[];
+  const PHSEL='[data-placeholder],[data-skeleton],[data-loading],[data-thinking],[data-busy]';
+  for(let i=0;i<ns.length;i++){{
+    if(isPlaceholder(ns[i])) continue;
+    const found=new Set(ns[i].querySelectorAll(PHSEL));
+    for(let j=0;j<SKIPSEL.length;j++){{
+      try{{
+        const more=ns[i].querySelectorAll(SKIPSEL[j]);
+        for(let k=0;k<more.length;k++) found.add(more[k]);
+      }}catch(e){{}}
+    }}
+    // 藏之前记下原值：还原时不能一律设成 ''，那会覆盖样式表里的 display
+    const saved=[];
+    found.forEach(el=>{{ saved.push([el, el.style.display]); el.style.display='none'; }});
+    const t=ns[i].innerText||'';
+    saved.forEach(p=>{{ p[0].style.display=p[1]; }});
+    if(t.trim()) out.push(t);
+  }}
+  return out.join('\\n');}})()"""
 
     def _read_input_js(self, sel: str) -> str:
         """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。
@@ -215,7 +242,7 @@ class CDPDriver:
         还没定稿（表格在重排、代码高亮在补 span），这时候拼出来的 markdown
         会闪、会重复。所以只在开头和结尾各抽一次。
         """
-        raw = await self.eval(read_js(sel))
+        raw = await self.eval(read_js(sel, self.cfg.get("skip_reply")))
         if not isinstance(raw, str) or not raw.strip():
             return None
         try:

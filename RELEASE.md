@@ -25,9 +25,10 @@
 ```bash
 cd chatroom
 python selftest.py            # 服务端：任务、调度、消息
-python drivers_selftest.py    # CDP 驱动：真 Chrome 跑 mock 页面（11 项）
+python drivers_selftest.py    # CDP 驱动：真 Chrome 跑 mock 页面（12 项，含占位气泡）
 python fidelity_selftest.py   # 消息保真：结构转换、markdown 渲染
-python ui_selftest.py         # 网页端：思考态出现/收起时机
+python ui_selftest.py         # 网页端：「执行中」状态的出现/收起时机
+python binding_selftest.py    # 会话绑定：thread id、通道切换、不可启动成员（10 项）
 ```
 
 驱动和界面类的 bug，**先补一条能复现的用例再加修复**——否则下次改别的地方

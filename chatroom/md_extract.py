@@ -25,9 +25,40 @@ from urllib.parse import urlparse
 
 # __SEL__ 会在调用时替换成 JSON 过的选择器字符串。
 # 注意：这里不要用 f-string，JS 里的花括号会把 Python 的格式化搅乱。
+# 占位节点的识别。两个读取口径（innerText 与结构化）共用这一段，
+# 免得一边认出了占位、另一边没认出，差分口径又不齐。
+#
+# 关键：不认文案，只认结构。气泡上写「思考中」还是「执行中」是 UI 的事，
+# 换了多少种说法都不该让抓取层跟着改——那样迟早漏掉一种。
+PLACEHOLDER_JS = r"""const SKIPSEL=__SKIP__;
+function isPlaceholder(el){
+  if(!el || el.nodeType!==1) return false;
+  for(let i=0;i<SKIPSEL.length;i++){
+    try{ if(el.matches(SKIPSEL[i])) return true; }catch(e){}
+  }
+  // 通用结构信号：明确表示「还没出内容」的属性/类名。
+  // 不认 aria-busy：真答复容器生成期间也会挂它，误伤会把整段答复丢掉。
+  for(const a of ['data-placeholder','data-skeleton','data-loading','data-thinking','data-busy']){
+    if(el.hasAttribute(a)) return true;
+  }
+  const cn=el.className;
+  const cls=String(cn&&cn.baseVal!==undefined?cn.baseVal:(cn||''));
+  return /(?:^|[\s_-])(placeholder|skeleton|typing|thinking|generating)(?:[\s_-]|$)/i.test(cls);
+}
+"""
+
+
+def placeholder_js(skip: list[str] | str | None = None) -> str:
+    """生成占位识别片段。skip 可以是选择器数组，也可以是逗号分隔的字符串。"""
+    if isinstance(skip, str):
+        skip = [s.strip() for s in skip.split(",") if s.strip()]
+    return PLACEHOLDER_JS.replace("__SKIP__", json.dumps(skip or [], ensure_ascii=False))
+
+
 READ_JS = r"""(()=>{
 try{
   const SEL=__SEL__;
+__PLACEHOLDER__
   const SKIP={SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1,SVG:1,CANVAS:1,IFRAME:1,OBJECT:1,VIDEO:1,AUDIO:1};
   const INLINE={STRONG:1,B:1,EM:1,I:1,CODE:1,A:1,SPAN:1,DEL:1,S:1,MARK:1,U:1,
                 SMALL:1,SUB:1,SUP:1,KBD:1,ABBR:1,CITE:1,Q:1,TIME:1,LABEL:1,IMG:1,FONT:1};
@@ -36,6 +67,7 @@ try{
   function inlineNode(node,ctx){
     if(node.nodeType===3){ const v=norm(node.nodeValue); return v.trim()?[Object.assign({v:v},ctx)]:[]; }
     if(node.nodeType!==1) return [];
+    if(isPlaceholder(node)) return [];
     const tag=node.tagName;
     if(SKIP[tag]) return [];
     if(tag==='BR') return [{v:'\n'}];
@@ -106,6 +138,7 @@ try{
         const c=li.childNodes[j];
         if(c.nodeType===3){ const v=norm(c.nodeValue); if(v.trim()) parts.push({v:v}); continue; }
         if(c.nodeType!==1) continue;
+        if(isPlaceholder(c)) continue;
         if(c.tagName==='UL'||c.tagName==='OL'){ nested.push(c); continue; }
         if(SKIP[c.tagName]) continue;
         const sub=inlineNode(c,{});
@@ -126,6 +159,7 @@ try{
       const ch=kids[i];
       if(ch.nodeType===3){ const v=norm(ch.nodeValue); if(v.trim()) buf.push({v:v}); continue; }
       if(ch.nodeType!==1) continue;
+      if(isPlaceholder(ch)) continue;
       const tag=ch.tagName;
       if(SKIP[tag]) continue;
       if(tag==='PRE'){ flush(); out.push(codeBlock(ch)); continue; }
@@ -150,6 +184,7 @@ try{
   const out=[];
   for(let i=0;i<nodes.length;i++){
     const nd=nodes[i];
+    if(isPlaceholder(nd)) continue;
     if(nd.tagName==='PRE'){ out.push(codeBlock(nd)); continue; }
     if(nd.tagName==='TABLE'){ out.push(tableBlock(nd)); continue; }
     walk(nd,out,0);
@@ -159,9 +194,13 @@ try{
 })()"""
 
 
-def read_js(selector: str) -> str:
-    """生成注入页面的读取脚本。选择器用 JSON 编码，避免引号注入。"""
-    return READ_JS.replace("__SEL__", json.dumps(selector, ensure_ascii=False))
+def read_js(selector: str, skip: list[str] | str | None = None) -> str:
+    """生成注入页面的读取脚本。选择器用 JSON 编码，避免引号注入。
+
+    skip 是额外的占位选择器，由驱动配置传入；内置的通用结构信号始终生效。
+    """
+    return (READ_JS.replace("__SEL__", json.dumps(selector, ensure_ascii=False))
+            .replace("__PLACEHOLDER__", placeholder_js(skip)))
 
 
 # ---------------------------------------------------------------- Python 侧

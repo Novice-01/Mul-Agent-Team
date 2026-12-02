@@ -14,17 +14,21 @@
 
 ## 会话怎么接进来
 
-三家 agent 的能力不同，所以有两种接入方式，但对手机来说没有区别。
+三家 agent 的能力不同，但对手机来说没有区别。
 
 | Agent | 方式 | 会话在哪 | 延迟 |
 |---|---|---|---|
-| **Codex** | **双工**：服务端拉起 `codex exec`，写 prompt、读 stdout，`--continue` 续同一 thread | 服务端持有 | 秒级 |
+| **Codex** | **CDP 直控**（默认）：服务端操作你打开的对话界面；也可退回 `codex exec` 双工 | 你开的那个会话 | 秒级 |
+| **Antigravity** | **CDP 直控**：同上 | 你开的那个会话 | 秒级 |
 | **WorkBuddy** | **协作**（默认）：挂 MCP 自己取；也可切成 **CDP 直控** | 你开的那个会话 | 1 分钟 / 秒级 |
-| **Antigravity** | **协作**：同上 | 你开的那个会话 | 你触发时 |
 
-一句话概括：**Codex 是服务端替你开会话，另外两个是你开好会话、让它自己来取。**
+一句话概括：**三家都走同一条 CDP 驱动，操作方式一样**——带调试端口启动、
+面板里点「一键接管」、探好选择器就完事。区别只在没有入站接口时怎么办：
+WorkBuddy 能挂 MCP（协作式）自己来取，另外两个不能。
 
-> 说明：Codex 的 TUI 会话无法被外部进程接管（stdin 被终端占着）。所以"同一会话"是靠 `--continue` 续上同一个 thread 实现的——上下文连续，但不在你手动开的那个窗口里。
+> 说明：CDP 这条路只能操作 Electron / Chromium 的界面。Codex 的终端 TUI
+> 没有 DOM 可点（stdin 被终端占着），这种场景要用退路 `duplex`：服务端拉起
+> `codex exec`、`--continue` 续上同一个 thread——上下文连续，但不在你手动开的那个窗口里。
 
 ## 一、安装服务端（Windows）
 
@@ -75,23 +79,59 @@
 
 Linux 上如果没有 `python3-venv`，先 `sudo apt install python3-venv`。
 
-> `config.json` 里 `session_mode` 决定每个 agent 用哪种通道，默认 Codex 双工、Antigravity 走 CDP、WorkBuddy 走队列。Antigravity 如果没开调试端口，任务会自动退回队列，不会失败。
+> `config.json` 里 `session_mode` 决定每个 agent 用哪种通道：Codex 和 Antigravity 走 CDP，WorkBuddy 走队列。Antigravity 如果没开调试端口，任务会自动退回队列，不会失败。
 
 ## 二、把三个会话接进来
 
-### Codex（不用手动接）
+### Codex（和另外两个一样，走 CDP）
 
-服务端会自己调 `codex exec`。只要 `codex_cmd` 对：
+Codex 的对话界面也是 Chromium：带调试端口打开，服务端就能像操作 Antigravity
+那样直接读写它的 DOM——同一条驱动、同一套选择器、同样的「执行中」气泡处理。
 
 ```json
+"session_mode": { "codex": "cdp" },
+"drivers": {
+  "codex": {
+    "cdp_url": "http://127.0.0.1:9224",
+    "match": "codex",
+    "input": "textarea",
+    "send": "button[aria-label*='Send']",
+    "reply": "body",
+    "settle": 1.5,
+    "skip_reply": "[data-placeholder='true'], .thinking"
+  }
+}
+```
+
+先带端口启动界面，再探一次选择器（`input` / `send` 必须按你的版本实测）：
+
+```bat
+codex --remote-debugging-port=9224
+python drivers\probe.py --cdp-url http://127.0.0.1:9224 --match codex
+```
+
+面板里点「只重新探测」也是同一件事。**Codex 没有独立的 `.app`**，面板没法替它
+退出重启：「一键接管」对它只会连已经开着的端口，端口不在就直接告诉你该怎么做，
+不会拿空路径去杀进程。
+
+`skip_reply` 是「执行中」占位气泡的选择器。**不填也能用**——驱动还会按
+`data-placeholder` / `data-skeleton` / `data-thinking` 这类结构属性自己认；
+填上你那个版本的气泡容器会更稳（文案写「执行中」还是「思考中」都不影响识别）。
+
+### Codex（退路：命令行双工）
+
+不想要界面那套，就切回 `duplex`，服务端自己调 `codex exec`：
+
+```json
+"session_mode": { "codex": "duplex" },
 "codex_cmd": ["codex", "exec", "{prompt}"]
 ```
 
 如果 `codex` 不在 PATH，写绝对路径，比如
-`["C:\\Users\\你\\AppData\\Roaming\\npm\\codex.cmd", "exec", "{prompt}"]`。
+`["C:/Users/你/AppData/Roaming/npm/codex.cmd", "exec", "{prompt}"]`。
 
 续会话是自动的，不用配：第一条消息跑完后服务端会记住 `thread_id`（存在 `sessions_state.json`），
-之后自动改写成 `codex exec resume <thread_id> --json <prompt>`。两个开关：
+之后自动改写成 `codex exec resume <thread_id> --json <prompt>`。三个开关：
 
 | 键 | 默认 | 作用 |
 |---|---|---|
@@ -102,6 +142,9 @@ Linux 上如果没有 `python3-venv`，先 `sudo apt install python3-venv`。
 如果 `codex exec` 需要额外参数（比如固定模型 `-m`），直接写进 `codex_cmd`：
 `["codex", "exec", "-m", "gpt-6-luna", "{prompt}"]`。
 要完全自定义续会话写法，另配 `codex_resume_cmd`，里面可以用 `{session}` 和 `{prompt}`。
+
+> 两种通道二选一。`duplex` 不用开界面、没有选择器要维护，但每句话都重开一个进程，
+> 中间过程看不见；`cdp` 操作的则是你眼前那个会话，过程能一路读出来。
 
 ### WorkBuddy（MCP）
 

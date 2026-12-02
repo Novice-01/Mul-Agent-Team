@@ -448,7 +448,9 @@ async def cdp_status(agent: str, request: Request):
     guard(request)
     job = _job(agent)
     cfg = _ctx["live_cfg"]() or {}
-    mode = (cfg.get("session_mode") or {}).get(agent) or "cooperative"
+    # 和真正派活用同一个判断：缺省时 Codex 是 duplex，不是协作式。
+    import sessions as _sessions
+    mode = _sessions.mode_of(agent, cfg)
     drv = (cfg.get("drivers") or {}).get(agent) or {}
     port = int(drv.get("port") or cb.spec(agent)["port"]) if drv.get("port") else cb.spec(agent)["port"]
     url = str(drv.get("cdp_url") or "")

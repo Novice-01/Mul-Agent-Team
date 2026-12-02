@@ -58,7 +58,7 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 .msg.me .bubble::after{content:"";position:absolute;right:-6px;top:11px;width:0;height:0;
   border:6px solid transparent;border-left-color:var(--qq);border-right:0}
 
-/* 思考中：三个点上下呼吸 + 文字。
+/* 执行中：三个点上下呼吸 + 文字。
    做成动画而不是静态的「…」，是因为这两件事在屏幕上必须分得开：
    一点动静都没有是「卡住了」，有节奏地动才是「它还在想」。 */
 .think{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#9aa0a8;
@@ -335,7 +335,7 @@ function makeMsg(m){
   const meta = parseMeta(m);
   if (meta && meta.stream) {
     el.dataset.live = '1';
-    showThink(m.id);     // 刚派下去：先按思考态显示，不用等 1.5 秒
+    showThink(m.id);     // 刚派下去：先按执行中状态显示，不用等 1.5 秒
     armThink(m.id);      // 万一是重连后才接上，沉默久了也要能重新亮起来
   }
 
@@ -473,7 +473,7 @@ function fallback(text, done){
   ta.remove();
 }
 
-/* ---------------------------------------------------------------- 思考中
+/* ---------------------------------------------------------------- 执行中
    什么时候该出现：消息已经建好、任务还在跑，但客户端手里没有新内容。
    两种情形，其实是一件事——
      a) 一个字都还没出（模型在推理）；
@@ -491,14 +491,14 @@ function thinkNode(){
   s.className = 'think';
   s.innerHTML = '<b></b><b></b><b></b>';
   const t = document.createElement('i');
-  t.textContent = '思考中';
+  t.textContent = '执行中';
   s.appendChild(t);
   return s;
 }
 
 /* 气泡里有没有「正文」。
 
-   不能直接看 bub.textContent：气泡里那张「思考中」的动画自己就带三个字，
+   不能直接看 bub.textContent：气泡里那张「执行中」的动画自己就带三个字，
    拿它当正文的话，动画会永远删不掉（删之前一看「有字」就收手了）。
 */
 function hasContent(bub){
@@ -573,7 +573,7 @@ function final(id, text, fmt, steps){
   if (!bub) return;
   killThink(id);
   hideThink(id);
-  delete el.dataset.live;        // 说完了，之后不再有思考态
+  delete el.dataset.live;        // 说完了，之后不再有执行中状态
   const m = { content: text, fmt: fmt || 'plain', meta: { steps: steps || [] } };
   bub.dataset.look = 'rich';
   paint(bub, m);

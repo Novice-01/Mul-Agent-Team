@@ -1,4 +1,4 @@
-"""界面自测：在真浏览器里跑真正的页面脚本，验证「思考中」的显示时机。
+"""界面自测：在真浏览器里跑真正的页面脚本，验证「执行中」的显示时机。
 
 为什么不用 jsdom：这东西的意义就在于「真浏览器里的 CSS + 真事件循环」。
 用 DOM 桩去测，测的是我自己写的桩，不是页面。
@@ -177,13 +177,13 @@ async def run() -> None:
         # 页面脚本是否就绪（makeMsg 是全局函数，直接调）
         await page.ready()
 
-        # 1. 消息刚建：一个字都没有，应该立刻是思考态（不用等 1.5 秒）
-        check("新建的消息立刻显示思考中", await page.eval(MAKE), True)
+        # 1. 消息刚建：一个字都没有，应该立刻是执行中状态（不用等 1.5 秒）
+        check("新建的消息立刻显示执行中", await page.eval(MAKE), True)
         check("气泡里只有动画，没有空盒子 + 灰字", await page.eval(COUNT_LINE), 0)
 
         # 2. 来了一行：动画必须让位给正文
         await page.eval("chunk(99001, '$ npm test\\n')")
-        check("收到内容后思考态立刻收起", await page.eval(COUNT_THINK), 0)
+        check("收到内容后执行中状态立刻收起", await page.eval(COUNT_THINK), 0)
         check("内容真的写进了气泡", (await page.eval(BUBBLE_TEXT)).strip(), "$ npm test")
 
         # 3. 之后沉默：1.5 秒后应该重新亮起来（命令在跑、模型在想）
@@ -194,9 +194,9 @@ async def run() -> None:
         await page.eval("chunk(99001, '正在跑…\\n')")
         check("又来内容，气泡下的提示收起", await page.eval(COUNT_LINE), 0)
 
-        # 4. 收尾：说完了就不该再有思考态，而且不该被 1.5 秒后重新点亮
+        # 4. 收尾：说完了就不该再有执行中状态，而且不该被 1.5 秒后重新点亮
         await page.eval("final(99001, '## 结果\\n\\n好了', 'markdown', [])")
-        check("final 之后没有思考态", await page.eval(COUNT_THINK), 0)
+        check("final 之后没有执行中状态", await page.eval(COUNT_THINK), 0)
         await page.sleep(1700)
         check("final 之后不会再冒出来", await page.eval(COUNT_THINK), 0)
         check("markdown 真的渲染了", await page.eval(

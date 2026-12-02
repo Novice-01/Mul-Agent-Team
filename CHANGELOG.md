@@ -4,6 +4,43 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.3.0] - 2026-12-02
+
+### Changed
+
+- **「思考中」改成「执行中」**：agent 收到任务后先挂的那个壳，之前写「思考中」，
+  但它在跑命令、在改文件的时候也一直挂着——那会儿并不是在「想」。换成「执行中」
+  之后和实际情况对得上，网页端和安卓端同步改。
+- **Codex 改成走 CDP 直控，操作方式和 WorkBuddy 一样**：以前 Codex 只能由服务端
+  拉起 `codex exec` 子进程（双工），每句话重开一个进程，中间过程看不见，也没法和
+  你正开着的那个对话对上。现在它和 Antigravity / WorkBuddy 走同一条驱动：
+  带 `--remote-debugging-port=9224` 打开对话界面，面板「一键接管」探好选择器就能读写
+  眼前这个会话。`config.example.json` 里 `session_mode.codex` 已改为 `cdp`。
+  - Codex 没有独立的 `.app`：面板不会替它退出重启（拿空路径去 `pgrep` 会误杀一堆
+    无关进程）。端口没开时直接说明该怎么做，不再尝试 `quit_app` / `open -a`。
+  - 老配置不受影响：`session_mode.codex` 还写着 `duplex` 的照旧跑 `codex exec`；
+    整个键都没有的（更早的配置）也会兜底成双工，不会静默变成协作式把任务卡在队列里。
+- **面板显示和实际派活用同一个判断**（`sessions.mode_of`）：以前面板自己写了个
+  `get(...) or "cooperative"`，缺省时会把 Codex 显示成协作式，对着假状态排查很费劲。
+- `doctor.py` 把 Codex 纳入 CDP 检查；走 CDP 时不再因为 PATH 里没有 `codex` 命令报错。
+
+### Fixed
+
+- **「执行中」气泡的文字被当成答复抽走**：聊天窗先挂一个写着「执行中」的壳，
+  结构化抽取（DOM → markdown）把它当正文收了进去，落库的答复里混着这三个字。
+  现在两个读取口径（`innerText` 差分与结构化抽取）共用同一套占位识别：
+  - 认结构不认文案：`data-placeholder` / `data-skeleton` / `data-loading` /
+    `data-thinking` / `data-busy` 属性，或 `placeholder` / `skeleton` / `typing` /
+    `thinking` / `generating` 类名。气泡上写什么字都不影响判断。
+  - 只判断根节点不够：`reply` 选择器命中的常是容器，占位壳是它的子节点，子节点的
+    文字会通过父节点的 `innerText` 混进来。现在先把容器内的占位子树 `display:none`
+    再读，读完按记录的原值还原（不能一律设成 `''`，那会覆盖样式表里的 `display`）。
+  - 驱动配置新增可选的 `skip_reply`，按各家 DOM 补一条选择器更稳；不填也能用。
+- 新增 `drivers_selftest` 第 12 项：mock 页面故意把写着「执行中」的占位壳**留在 DOM
+  里不删**，要求驱动读到真答复且不混进占位文字——靠巧合通过的实现会被这一项打回。
+- 新增 `binding_selftest` 第 8、9 项：验证 `codex` 切 `cdp` 后交给 `CDPSession`、
+  缺省时仍是 `DuplexSession`，以及不可启动的成员不会去「退出重启」。
+
 ## [2.2.1] - 2026-12-01
 
 ### Fixed

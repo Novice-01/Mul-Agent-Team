@@ -69,7 +69,7 @@
                 android:orientation="vertical"
                 android:visibility="gone" />
 
-            <!-- 思考中。放在气泡里面而不是下面：气泡本身就是个空盒子，
+            <!-- 执行中。放在气泡里面而不是下面：气泡本身就是个空盒子，
                  把它换成动画才像「正在说」，而不是「一个空气泡 + 一行灰字」。 -->
             <TextView
                 android:id="@+id/think"
