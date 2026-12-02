@@ -199,6 +199,21 @@ jobs:
           bash ./build-aar.sh
           ls -lh ../app/libs/tsnetbridge.aar
 
+      - name: 校验 AAR 暴露了 PeersJSON
+        # 安卓的「发现服务端」靠反射调 Bridge.peersJSON()。方法没被 gomobile
+        # 导出的话，APK 能编能装，但点按钮只会说「桥接库不支持」——v2.6.0
+        # 就差点这么发出去。这里在打包前直接卡住。
+        run: |
+          set -eo pipefail
+          cd android
+          rm -rf /tmp/aarchk && mkdir -p /tmp/aarchk
+          unzip -p app/libs/tsnetbridge.aar classes.jar > /tmp/aarchk/classes.jar
+          cd /tmp/aarchk && unzip -o -q classes.jar
+          javap -classpath /tmp/aarchk com.agentroom.app.ts.tsnetbridge.Bridge \
+            | grep -qi "peersJSON" \
+            || { echo "AAR 里没有 peersJSON，自动发现会退化成手动填地址"; exit 1; }
+          echo "peersJSON 已导出"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "7.6.4"

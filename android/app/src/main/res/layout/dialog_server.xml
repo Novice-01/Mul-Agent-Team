@@ -101,6 +101,16 @@
             android:text="@string/discover_button"
             android:textAllCaps="false" />
 
+        <TextView
+            android:id="@+id/discoverStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/sub"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
         <Button
             android:id="@+id/btnUpdate"
             android:layout_width="match_parent"

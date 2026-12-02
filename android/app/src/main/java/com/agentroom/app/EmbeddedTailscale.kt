@@ -47,39 +47,59 @@ class EmbeddedTailscale(private val ctx: Context) {
     )
 
     /**
-     * 列出 tailnet 里的设备。Go 侧新加的 PeersJSON() 靠反射调用：
-     * 本机没 Go，APK 用的是旧的 AAR，直接写代码会编译不过；
-     * 反射在旧 AAR 上会走 catch 返回空列表，功能降级但不崩，
-     * CI 用新 AAR 时才真正生效。
+     * 设备列表的结果。三种情况必须分开，不然界面上全变成「桥接库不支持」：
+     *  - supported=false：AAR 里没有 PeersJSON（旧包），只能手动填地址
+     *  - ok=false：有接口但读不到，error 里是 Go 侧给的原因（没启动 / 没登录 / 超时）
+     *  - ok=true：拿到了列表，空列表意味着 tailnet 里真的只有自己
      */
-    fun peers(): List<TailnetPeer> {
-        return try {
-            // gomobile bind 把 Go 的导出方法转成小驼峰：StatusJSON -> statusJSON。
-            // 这里大小写都试一遍，免得不同版本生成的方法名不一致。
-            val m = bridge.javaClass.methods.firstOrNull {
+    data class PeersResult(
+        val supported: Boolean,
+        val ok: Boolean,
+        val error: String,
+        val peers: List<TailnetPeer>,
+    )
+
+    /**
+     * 列出 tailnet 里的设备。Go 侧新加的 PeersJSON() 靠反射调用：
+     * 本机没 Go，本地 APK 可能用的是旧 AAR，直接写代码会编译不过。
+     * 方法在 Bridge 这个 final class 上（gomobile 生成的 native 方法），
+     * 所以从 Bridge::class.java 找，别从实例的 javaClass 找。
+     */
+    fun peersResult(): PeersResult {
+        val m = try {
+            Bridge::class.java.methods.firstOrNull {
+                // gomobile 把导出方法转成小驼峰：StatusJSON -> statusJSON
                 it.name.equals("peersJSON", ignoreCase = true)
-            } ?: return emptyList()
-            val o = JSONObject(m.invoke(bridge) as String)
-            val arr = o.optJSONArray("peers") ?: return emptyList()
-            val out = ArrayList<TailnetPeer>()
-            for (i in 0 until arr.length()) {
-                val p = arr.optJSONObject(i) ?: continue
-                val ips = ArrayList<String>()
-                p.optJSONArray("ips")?.let { ja ->
-                    for (j in 0 until ja.length()) ips.add(ja.optString(j))
-                }
-                out.add(TailnetPeer(
-                    loginName = p.optString("login_name", ""),
-                    dnsName = p.optString("dns_name", ""),
-                    ips = ips,
-                    online = p.optBoolean("online", false),
-                ))
             }
-            out
         } catch (e: Exception) {
-            emptyList()
+            null
+        } ?: return PeersResult(false, false, "", emptyList())
+
+        return try {
+            val o = JSONObject(m.invoke(bridge) as String)
+            val out = ArrayList<TailnetPeer>()
+            o.optJSONArray("peers")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    val ips = ArrayList<String>()
+                    p.optJSONArray("ips")?.let { ja ->
+                        for (j in 0 until ja.length()) ips.add(ja.optString(j))
+                    }
+                    out.add(TailnetPeer(
+                        loginName = p.optString("login_name", ""),
+                        dnsName = p.optString("dns_name", ""),
+                        ips = ips,
+                        online = p.optBoolean("online", false),
+                    ))
+                }
+            }
+            PeersResult(true, o.optBoolean("ok", false), o.optString("error", ""), out)
+        } catch (e: Exception) {
+            PeersResult(true, false, e.message ?: e.javaClass.simpleName, emptyList())
         }
     }
+
+    fun peers(): List<TailnetPeer> = peersResult().peers
 
     private val bridge: Bridge = Tsnetbridge.new_(
         File(ctx.filesDir, "tsnet").absolutePath,

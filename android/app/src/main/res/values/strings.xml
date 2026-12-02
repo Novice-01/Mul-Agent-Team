@@ -14,13 +14,19 @@
     <string name="hint_url">服务器地址（高级）</string>
     <string name="hint_url_note">一般不用填。自动发现失败时才需要。</string>
     <string name="hint_token">访问口令</string>
-    <string name="hint_where">填服务端 tailnet 邮箱，登录后 App 会在同一个 Tailscale 网络里自动找到服务端。个人电脑不需要域名或公网 IP。</string>
+    <string name="hint_where">填服务端那台电脑登录 Tailscale 用的邮箱，App 会在同一个 Tailscale 网络（tailnet）里自动找到它。个人电脑不需要域名或公网 IP。</string>
     <string name="advanced_toggle">手动指定地址（高级）</string>
     <string name="discover_button">发现服务端</string>
     <string name="discover_hint">先登录 Tailscale，再按邮箱找到服务端并连接。</string>
-    <string name="discover_no_peers">没找到同邮箱的设备。确认两端登录的是同一个 Tailscale 账号。</string>
+    <string name="discover_no_peers">找到了设备，但 8090 端口没有响应。</string>
+    <string name="discover_running">正在 tailnet 里查找服务端…</string>
+    <string name="discover_need_login">Tailscale 还没登录。点上面的「登录 Tailscale」，在浏览器里认证完再回来。</string>
+    <string name="discover_connecting">Tailscale 正在连接（%1$s），等状态变成「已连接」再点。</string>
+    <string name="discover_status_failed">读不到 tailnet 设备列表：%1$s</string>
+    <string name="discover_no_devices">tailnet 里只看到这台手机，没有别的设备。确认服务端那台电脑也登录了 Tailscale，并且已经开机。</string>
+    <string name="discover_email_miss">没找到这个邮箱的设备。tailnet 里现在有：%1$s</string>
     <string name="discover_failed">找到了设备，但 8090 端口连不上。确认服务端正在运行。</string>
-    <string name="discover_old_aar">当前 APK 的桥接库不支持自动发现，请展开「手动指定地址」。</string>
+    <string name="discover_old_aar">这个安装包的桥接库没有设备列表接口（旧 AAR），没法自动发现。展开「手动指定地址」直接填，或换 CI 出的正式安装包。</string>
     <string name="discover_ok">已发现服务端：%1$s</string>
     <!-- 应用内更新 -->
     <string name="update_check">检查更新</string>
@@ -38,7 +44,7 @@
     <string name="ts_login_button">登录 / 重新登录</string>
     <string name="ts_logout">退出登录</string>
     <string name="ts_status">状态：%1$s</string>
-    <string name="ts_waiting">等待浏览器认证…认证完回到这里即可。</string>
+    <string name="ts_waiting">Tailscale 未登录：点「登录 Tailscale」完成浏览器认证。</string>
     <string name="ts_ready">已连接：%1$s</string>
     <string name="ts_open_browser">在浏览器里完成认证</string>
 
@@ -80,7 +86,7 @@
     <string name="error_body">连不上服务端\n\n%1$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）</string>
     <string name="error_unknown">未知错误</string>
 
-    <string name="hint_server_email">服务端 tailnet 邮箱</string>
+    <string name="hint_server_email">服务端 Tailscale 账号邮箱</string>
     <string name="hint_pair_code">面板给的 8 位配对码</string>
     <string name="pair_button">配对这台设备</string>
     <string name="pair_hint">先在服务端本机面板点「生成配对码」，再把码填到这里。邮箱必须与服务端面板显示的完全一致。</string>

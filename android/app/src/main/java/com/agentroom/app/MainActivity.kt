@@ -559,6 +559,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
         val btnTsLogin = view.findViewById<android.widget.Button>(R.id.btnTsLogin)
         val btnDiscover = view.findViewById<android.widget.Button>(R.id.btnDiscover)
+        val discoverStatus = view.findViewById<TextView>(R.id.discoverStatus)
         val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
         val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
         val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
@@ -570,7 +571,92 @@ class MainActivity : AppCompatActivity(), RoomListener {
         cbKeepAlive.setOnCheckedChangeListener { _, checked -> if (checked) askNotificationPermission() }
         emailInput.setText(prefs.expectedServerEmail)
         help.text = getString(R.string.discover_hint)
-        tsStatusView.text = tsLabel(lastTsStatus)
+
+        // 这行以前一直是 gone，代码只改文字不显示，用户只看到一闪而过的 toast。
+        // 显式打开，并在点「发现」时按实时状态刷新。
+        tsStatusView.visibility = View.VISIBLE
+        tsStatusView.text = tsLabel(runCatching { ensureEmbeddedTs().status() }.getOrNull() ?: lastTsStatus)
+        discoverStatus.visibility = View.GONE
+
+        fun say(msg: String, warn: Boolean = false) {
+            discoverStatus.visibility = View.VISIBLE
+            discoverStatus.text = msg
+            discoverStatus.setTextColor(getColor(if (warn) R.color.warn_ink else R.color.sub))
+        }
+
+        fun runDiscovery(fromClick: Boolean) {
+            val email = emailInput.text.toString().trim().lowercase()
+            if (email.isBlank()) {
+                if (fromClick) {
+                    toast(getString(R.string.pair_need_email))
+                    say(getString(R.string.pair_need_email), true)
+                }
+                return
+            }
+            prefs.expectedServerEmail = email
+            val ts = ensureEmbeddedTs()
+            // 用实时状态，别用缓存的 lastTsStatus：设置页可能开着放了很久
+            val st = ts.status()
+            tsStatusView.visibility = View.VISIBLE
+            tsStatusView.text = tsLabel(st)
+
+            if (st.state == "NeedsLogin" || st.authUrl.isNotBlank()) {
+                say(getString(R.string.discover_need_login), true)
+                if (fromClick) ts.login()
+                return
+            }
+            if (!st.ready || ts.proxyPort <= 0) {
+                say(getString(R.string.discover_connecting, st.state.ifBlank { "启动中" }), true)
+                return
+            }
+
+            btnDiscover.isEnabled = false
+            say(getString(R.string.discover_running))
+
+            // 三种失败要分开说：没接口 / 读失败 / 真的没设备。
+            // 以前全被吞成空列表，一律显示「桥接库不支持」，把真实原因盖掉了。
+            val res = ts.peersResult()
+            if (!res.supported) {
+                btnDiscover.isEnabled = true
+                say(getString(R.string.discover_old_aar), true)
+                return
+            }
+            if (!res.ok) {
+                btnDiscover.isEnabled = true
+                val why = res.error.ifBlank { st.error.ifBlank { "未知错误" } }
+                say(getString(R.string.discover_status_failed, why), true)
+                return
+            }
+            if (res.peers.isEmpty()) {
+                btnDiscover.isEnabled = true
+                say(getString(R.string.discover_no_devices), true)
+                return
+            }
+            val names = res.peers.map {
+                it.loginName.ifBlank { it.dnsName.ifBlank { "未命名设备" } }
+            }.distinct()
+            if (names.none { it.equals(email, ignoreCase = true) }) {
+                btnDiscover.isEnabled = true
+                say(getString(R.string.discover_email_miss, names.joinToString("、")), true)
+                return
+            }
+
+            ServerDiscovery(ts.proxyPort).discover(res.peers, email) { found, err ->
+                btnDiscover.isEnabled = true
+                if (found != null) {
+                    url.setText(found)
+                    say(getString(R.string.discover_ok, found))
+                    toast(getString(R.string.discover_ok, found))
+                } else {
+                    val msg = if (err == "no_response") {
+                        getString(R.string.discover_failed)
+                    } else {
+                        getString(R.string.discover_no_peers)
+                    }
+                    say(msg, true)
+                }
+            }
+        }
 
         // 手动地址收进高级区：默认走自动发现，只有旧包/发现失败才展开
         advancedToggle.setOnClickListener {
@@ -586,30 +672,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 toast(msg)
             }
         }
-        btnDiscover.setOnClickListener {
-            val email = emailInput.text.toString().trim().lowercase()
-            if (email.isBlank()) { toast(getString(R.string.pair_need_email)); return@setOnClickListener }
-            prefs.expectedServerEmail = email
-            val ts = ensureEmbeddedTs()
-            if (lastTsStatus?.ready != true || ts.proxyPort <= 0) {
-                toast(getString(R.string.ts_waiting))
-                return@setOnClickListener
-            }
-            btnDiscover.isEnabled = false
-            ServerDiscovery(ts.proxyPort).discover(ts.peers(), email) { found, err ->
-                btnDiscover.isEnabled = true
-                when {
-                    found != null -> {
-                        url.setText(found)
-                        toast(getString(R.string.discover_ok, found))
-                    }
-                    err == "no_peers" && ts.peers().isEmpty() ->
-                        toast(getString(R.string.discover_old_aar))
-                    err == "no_peers" -> toast(getString(R.string.discover_no_peers))
-                    err == "no_response" -> toast(getString(R.string.discover_failed))
-                    else -> toast(err ?: getString(R.string.discover_failed))
-                }
-            }
+        btnDiscover.setOnClickListener { runDiscovery(true) }
+        // 打开设置页就试一次：已登录、还没填过地址时，省得用户对着按钮猜
+        if (prefs.expectedServerEmail.isNotBlank() && prefs.baseUrl.isBlank()) {
+            view.post { runDiscovery(false) }
         }
         btnPair.setOnClickListener {
             val u = ServerConfig.normalize(url.text.toString())
