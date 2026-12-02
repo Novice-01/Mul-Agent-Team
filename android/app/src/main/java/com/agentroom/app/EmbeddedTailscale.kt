@@ -185,7 +185,7 @@ class EmbeddedTailscale(private val ctx: Context) {
     }
 
     /** 启动节点并开始轮询。登录状态在 filesDir/tsnet 里，重启不用重新认证。 */
-    fun start(onUpdate: ((Status) -> Unit)? = null, manual: Boolean = false) {
+    fun start(manual: Boolean = false, onUpdate: ((Status) -> Unit)? = null) {
         if (onUpdate != null) this.onUpdate = onUpdate
         if (running || starting) return
         if (!manual && startMarker.exists()) {
