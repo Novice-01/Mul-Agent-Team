@@ -152,6 +152,18 @@
             android:textColor="@color/sub"
             android:textSize="12sp" />
 
+        <Button
+            android:id="@+id/btnDiag"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:minHeight="0dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="@string/ts_diag_copy"
+            android:textAllCaps="false"
+            android:textSize="12sp" />
+
         <TextView
             android:id="@+id/helpText"
             android:layout_width="match_parent"

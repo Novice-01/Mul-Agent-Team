@@ -17,7 +17,7 @@
     <string name="hint_where">填服务端那台电脑登录 Tailscale 用的邮箱，App 会在同一个 Tailscale 网络（tailnet）里自动找到它。个人电脑不需要域名或公网 IP。</string>
     <string name="advanced_toggle">手动指定地址（高级）</string>
     <string name="discover_button">发现服务端</string>
-    <string name="discover_hint">先登录 Tailscale，再按邮箱找到服务端并连接。</string>
+    <string name="discover_hint">登录 Tailscale 后会自动在 tailnet 里找服务端并连接，不用填地址。</string>
     <string name="discover_no_peers">找到了设备，但 8090 端口没有响应。</string>
     <string name="discover_running">正在 tailnet 里查找服务端…</string>
     <string name="discover_need_login">Tailscale 还没登录。点上面的「登录 Tailscale」，在浏览器里认证完再回来。</string>
@@ -64,7 +64,10 @@
     <string name="ts_starting">Tailscale 正在启动…</string>
     <string name="ts_ready">已连接：%1$s</string>
     <string name="ts_open_browser">在浏览器里完成认证</string>
-    <string name="ts_diag_head">Tailscale 启动日志（最后一段，发给我定位用）：</string>
+    <string name="ts_diag_head">Tailscale 日志（最后一段，发给我定位用）：</string>
+    <string name="ts_diag_copy">复制诊断信息</string>
+    <string name="ts_diag_copied">诊断信息已复制，直接粘给我就行</string>
+    <string name="ts_expired">Tailscale 登录已过期，点上面的「登录 / 重新登录」</string>
 
     <string name="action_settings">服务器设置</string>
     <string name="action_members">群成员</string>
@@ -104,13 +107,13 @@
     <string name="error_body">连不上服务端\n\n%1$s\n\n检查三件事：\n1. 手机和电脑在同一个 Wi-Fi\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）</string>
     <string name="error_unknown">未知错误</string>
 
-    <string name="hint_server_email">服务端 Tailscale 账号邮箱</string>
+    <string name="hint_server_email">服务端 Tailscale 账号邮箱（可留空，自动用本机登录账号）</string>
     <string name="hint_pair_code">面板给的 8 位配对码</string>
     <string name="pair_button">配对这台设备</string>
-    <string name="pair_hint">先在服务端本机面板点「生成配对码」，再把码填到这里。邮箱必须与服务端面板显示的完全一致。</string>
+    <string name="pair_hint">先在服务端本机面板点「生成配对码」，再把码填到这里。两台设备在同一个 tailnet 下时，邮箱会自动带出来；只有在多个账号时才需要手填。</string>
     <string name="pair_ok">配对成功，已保存设备令牌</string>
     <string name="pair_identity_mismatch">服务端身份不匹配：对端是 %1$s，已拒绝连接</string>
-    <string name="pair_need_email">先填服务端 tailnet 邮箱</string>
+    <string name="pair_need_email">Tailscale 还没登录，登录后会自动用本机账号邮箱</string>
     <string name="pair_need_code">填入 8 位配对码</string>
     <!-- 通知与后台保活 -->
     <string name="keepalive_label">后台保持连接（任务结束会通知）</string>

@@ -263,6 +263,17 @@ func (b *Bridge) StatusJSON() (out string) {
 		}
 	}
 	snap.Ready = st.BackendState == ipn.Running.String() && !snap.Expired && port != 0
+
+	// 已经连上了就把 auth_url 抹掉。
+	//
+	// ipnlocal 在需要登录时把 AuthURL 记在状态里，登录完成后并不一定立刻清。
+	// 结果就是：浏览器里早就显示 Login successful、节点也已经 Running，App 还
+	// 捏着上一轮的 auth_url，界面按「有 auth_url = 还没登录」判，于是永远停在
+	// 「在浏览器里完成认证」，点「发现服务端」也被挡回去——2.6.6 上就是这个现象。
+	// 状态是 Running 就说明不需要认证了，这个字段没有意义。
+	if st.BackendState == ipn.Running.String() {
+		snap.AuthURL = ""
+	}
 	return encode(snap)
 }
 

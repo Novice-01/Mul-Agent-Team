@@ -202,10 +202,12 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     private fun tsLabel(s: EmbeddedTailscale.Status?): String = when {
         s == null -> getString(R.string.ts_waiting)
-        // 有认证 URL 就优先提示去浏览器，不然会被 NeedsLogin 那句盖掉
-        s.authUrl.isNotBlank() -> getString(R.string.ts_open_browser)
+        // ready 是最硬的判据。auth_url 可能还挂在上一轮登录的状态里没清掉，
+        // 先判它会把「已经连上」误报成「去浏览器认证」——2.6.6 就卡在这里。
         s.ready -> getString(R.string.ts_ready, s.ips.firstOrNull() ?: s.dnsName)
+        s.expired -> getString(R.string.ts_expired)
         s.error.isNotBlank() -> s.error
+        s.authUrl.isNotBlank() -> getString(R.string.ts_open_browser)
         s.state == "not-started" -> getString(R.string.ts_not_started)
         s.state == "NeedsLogin" -> getString(R.string.ts_waiting)
         s.state == "Starting" -> getString(R.string.ts_starting)
@@ -567,6 +569,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
         val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
         val btnUpdate = view.findViewById<android.widget.Button>(R.id.btnUpdate)
+        val btnDiag = view.findViewById<android.widget.Button>(R.id.btnDiag)
 
         url.setText(prefs.baseUrl)
         cbKeepAlive.isChecked = prefs.keepAlive
@@ -576,17 +579,20 @@ class MainActivity : AppCompatActivity(), RoomListener {
         help.setTextIsSelectable(true)   // 崩溃日志要能选中复制
         help.text = getString(R.string.discover_hint)
 
-        // 上次（或这次）Tailscale 起不来时，把 Go 侧日志的最后一段直接铺在这里。
-        // 之前只有一句「崩溃了」，什么原因都看不到——日志在 app 私有目录，
+        // 节点没起来就把 Go 侧日志的最后一段直接铺在这里。
+        // 之前只有一句「崩溃了」，什么原因都看不到——日志在 App 私有目录，
         // 没 root 翻不到，只能等下次盲改。这一段就是给人截图/复制的。
-        runCatching { ensureEmbeddedTs() }.getOrNull()?.let { ts ->
-            val failed = ts.crashedLastRun ||
-                runCatching { ts.status().state == "error" }.getOrDefault(false)
-            val tail = if (failed) ts.logTail() else ""
-            if (tail.isNotBlank()) {
-                help.text = getString(R.string.ts_diag_head) + "\n" + tail
+        // 现在只要「没连上」就显示，不只崩溃：登录卡住时，日志里写着卡在哪一步。
+        fun refreshDiag() {
+            runCatching { ensureEmbeddedTs() }.getOrNull()?.let { ts ->
+                val st = runCatching { ts.status() }.getOrNull()
+                val tail = ts.logTail()
+                if (tail.isNotBlank() && (ts.crashedLastRun || st == null || !st.ready)) {
+                    help.text = getString(R.string.ts_diag_head) + "\n" + tail
+                }
             }
         }
+        refreshDiag()
 
         // 这行以前一直是 gone，代码只改文字不显示，用户只看到一闪而过的 toast。
         // 显式打开，并在点「发现」时按实时状态刷新。
@@ -604,7 +610,17 @@ class MainActivity : AppCompatActivity(), RoomListener {
         var pendingAutoDiscover = false
 
         fun runDiscovery(fromClick: Boolean) {
-            val email = emailInput.text.toString().trim().lowercase()
+            val ts = ensureEmbeddedTs()
+            // 用实时状态，别用缓存的 lastTsStatus：设置页可能开着放了很久
+            val st = ts.status()
+            tsStatusView.visibility = View.VISIBLE
+            tsStatusView.text = tsLabel(st)
+            refreshDiag()
+
+            // 邮箱不用手填。服务端和这台手机在同一个 tailnet、同一个账号，
+            // 浏览器里登录时账号就已经确定了，直接用本机登录邮箱即可。
+            var email = emailInput.text.toString().trim().lowercase()
+            if (email.isBlank()) email = st.loginName.trim().lowercase()
             if (email.isBlank()) {
                 if (fromClick) {
                     toast(getString(R.string.pair_need_email))
@@ -612,19 +628,19 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 }
                 return
             }
+            // 回填到输入框：用户看得见到底用的是哪个账号
+            if (emailInput.text.isNullOrBlank()) emailInput.setText(email)
             prefs.expectedServerEmail = email
-            val ts = ensureEmbeddedTs()
-            // 用实时状态，别用缓存的 lastTsStatus：设置页可能开着放了很久
-            val st = ts.status()
-            tsStatusView.visibility = View.VISIBLE
-            tsStatusView.text = tsLabel(st)
 
-            if (st.state == "NeedsLogin" || st.authUrl.isNotBlank()) {
-                say(getString(R.string.discover_need_login), true)
-                if (fromClick) ts.login()
-                return
-            }
-            if (!st.ready || ts.proxyPort <= 0) {
+            // 先判「连上了没有」。以前先判 auth_url，而 ipnlocal 登录完成后
+            // 不一定清掉它 —— 节点明明已经 Running，界面却永远停在「还没登录」，
+            // 点「发现服务端」也被挡回去。2.6.6 装完登录成功却卡住就是这个。
+            if (!(st.ready && ts.proxyPort > 0)) {
+                if (st.state == "NeedsLogin" || st.authUrl.isNotBlank()) {
+                    say(getString(R.string.discover_need_login), true)
+                    if (fromClick) ts.login()
+                    return
+                }
                 // 节点压根没起来（not-started）或启动报错：重试启动，起来后自动接着发现。
                 // 以前这里只说一句「正在连接」，节点要是没起来就永远停在那。
                 if (st.state == "not-started" || st.state == "error") {
@@ -700,8 +716,35 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         }
         btnDiscover.setOnClickListener { runDiscovery(true) }
-        // 打开设置页就试一次：已登录、还没填过地址时，省得用户对着按钮猜
-        if (prefs.expectedServerEmail.isNotBlank() && prefs.baseUrl.isBlank()) {
+
+        // 手机上看不到 logcat，日志在 app 私有目录也翻不到。一键复制整段，
+        // 用户粘过来就能定位——不用再靠截图猜。
+        btnDiag.setOnClickListener {
+            val ts = ensureEmbeddedTs()
+            val st = ts.status()
+            val ver = runCatching {
+                packageManager.getPackageInfo(packageName, 0).versionName
+            }.getOrDefault("?")
+            val sb = StringBuilder()
+            sb.append("AgentRoom ").append(ver).append('\n')
+            sb.append("state=").append(st.state)
+            sb.append("  ready=").append(st.ready)
+            sb.append("  expired=").append(st.expired)
+            sb.append("  proxy=").append(st.proxyPort).append('\n')
+            sb.append("ips=").append(st.ips.joinToString(","))
+            sb.append("  dns=").append(st.dnsName)
+            sb.append("  login=").append(st.loginName).append('\n')
+            sb.append("baseUrl=").append(prefs.baseUrl).append('\n')
+            if (st.error.isNotBlank()) sb.append("error=").append(st.error).append('\n')
+            if (st.authUrl.isNotBlank()) sb.append("auth_url=").append(st.authUrl).append('\n')
+            sb.append("--- bridge.log ---\n").append(ts.logTail(6000))
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("AgentRoom diag", sb.toString()))
+            toast(getString(R.string.ts_diag_copied))
+        }
+        // 打开设置页就试一次：还没填过地址时自动找，省得用户对着按钮猜。
+        // 邮箱不用有值——登录邮箱会在 runDiscovery 里自动取。
+        if (prefs.baseUrl.isBlank()) {
             view.post { runDiscovery(false) }
         }
         btnPair.setOnClickListener {
@@ -731,11 +774,24 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         }
 
+        var autoDiscovered = false
+        var lastDiagAt = 0L
         onTsStatus = { s ->
             tsStatusView.text = tsLabel(s)
-            // 刚才点「发现」时节点还没起来：等它 ready 了自动继续，不用再点一次
-            if (s.ready && pendingAutoDiscover) {
+            // 登录完 tailnet 把账号邮箱告诉我们了，直接回填，省得用户再去问自己邮箱
+            if (emailInput.text.isNullOrBlank() && s.loginName.isNotBlank()) {
+                emailInput.setText(s.loginName)
+            }
+            // 没连上时把日志刷新一下（限流，别每秒读文件）
+            if (!s.ready && System.currentTimeMillis() - lastDiagAt > 5000) {
+                lastDiagAt = System.currentTimeMillis()
+                refreshDiag()
+            }
+            // 刚才点「发现」时节点还没起来，或者节点刚变 ready 而地址还空着：
+            // 自动接着发现一次，不用再点。
+            if (s.ready && (pendingAutoDiscover || (!autoDiscovered && url.text.isNullOrBlank()))) {
                 pendingAutoDiscover = false
+                autoDiscovered = true
                 view.post { runDiscovery(false) }
             }
         }

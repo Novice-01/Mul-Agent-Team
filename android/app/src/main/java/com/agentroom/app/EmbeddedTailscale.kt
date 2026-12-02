@@ -30,6 +30,8 @@ class EmbeddedTailscale(private val ctx: Context) {
         val dnsName: String,
         val loginName: String,
         val error: String,
+        /** 节点密钥过期：后端仍是 Running，但所有连接会被拒，得重新登录。 */
+        val expired: Boolean,
     )
 
     data class Peer(
@@ -159,6 +161,7 @@ class EmbeddedTailscale(private val ctx: Context) {
             dnsName = o.optString("dns_name", ""),
             loginName = o.optString("login_name", ""),
             error = o.optString("error", ""),
+            expired = o.optBoolean("expired", false),
         )
         // Go 侧只知道「server 是 nil」，不知道 Kotlin 这边启动时抛了什么。
         // 把启动失败的原因补进去，界面才不是干巴巴一句 not-started。
@@ -167,7 +170,7 @@ class EmbeddedTailscale(private val ctx: Context) {
         }
         st
     } catch (e: Exception) {
-        Status("error", "", false, 0, emptyList(), "", "", e.message.orEmpty())
+        Status("error", "", false, 0, emptyList(), "", "", e.message.orEmpty(), false)
     }
 
     /** 查目标主机在 tailnet 里的登录邮箱 —— 连之前用它确认是不是自己的服务端 */
