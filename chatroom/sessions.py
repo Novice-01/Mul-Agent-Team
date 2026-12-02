@@ -531,7 +531,14 @@ class CDPSession:
                 # 驱动自己知道这次是 markdown 还是纯文本（抽取失败会退回去），
                 # 上层据此给消息打 fmt，别让前端靠猜
                 self.last_fmt = getattr(self._driver, "last_fmt", "plain")
-                return text or "(无输出)", True
+                # 空回复不再静默变成「(无输出)」：那句话看起来像 agent 在敷衍，
+                # 实际上什么都没读到。把驱动的诊断带上，用户和排查的人立刻知道
+                # 是没发出去、还是 reply 选择器圈错了区域。
+                if not text or not text.strip():
+                    diag = getattr(self._driver, "diag", None)
+                    why = diag() if callable(diag) else "驱动没有返回任何内容"
+                    return f"[没有读到回复] {why}", False
+                return text, True
             except DriverUnavailable as exc:
                 return f"[CDP 不可用] {exc}", False
             except Exception as exc:
@@ -575,7 +582,13 @@ def mode_of(agent_id: str, cfg: dict) -> str:
 def build(agent_id: str, cfg: dict):
     mode = mode_of(agent_id, cfg)
     if mode == "cdp":
-        return CDPSession(agent_id, cfg)
-    if mode == "duplex":
-        return DuplexSession(agent_id, cfg)
-    return CooperativeSession(agent_id, cfg)
+        sess = CDPSession(agent_id, cfg)
+    elif mode == "duplex":
+        sess = DuplexSession(agent_id, cfg)
+    else:
+        sess = CooperativeSession(agent_id, cfg)
+    # kind 是「派活方式」的语义（cdp 也是服务端推，所以 kind 仍是 duplex），
+    # mode 才是面板要展示的通道名。两个混用会出现「表格写双工、详情写 CDP」
+    # 这种自相矛盾的界面，排查时最容易被带偏。
+    sess.mode = mode
+    return sess

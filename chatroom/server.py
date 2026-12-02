@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import time
 from collections import deque
 
@@ -346,7 +347,7 @@ async def state(request: Request):
         "agents": db.agents(),
         "events": db.recent_events(20),
         "stats": db.stats(),
-        "sessions": {k: v.kind for k, v in SESSIONS.items()},
+        "sessions": {k: getattr(v, "mode", v.kind) for k, v in SESSIONS.items()},
     }
 
 
@@ -635,6 +636,20 @@ SCHED = dict(DEFAULT_CFG["scheduler"])
 SCHED.update(CFG.get("scheduler") or {})
 
 
+def _cdp_alive(url: str) -> bool:
+    """调试端口通不通。CDP 成员的「在线」就是这个端口的连通性。"""
+    try:
+        from urllib.parse import urlparse
+
+        u = urlparse(url)
+        host = u.hostname or "127.0.0.1"
+        port = u.port or (443 if u.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except Exception:
+        return False
+
+
 async def scheduler_tick() -> None:
     """服务端作为自动化层：判离线、催办、超时改派。
 
@@ -646,6 +661,19 @@ async def scheduler_tick() -> None:
     for a in db.agents():
         if a["status"] == "working":
             continue
+        sess = SESSIONS.get(a["id"])
+        # CDP 成员的「在线」不该看 last_seen：它们从来不主动上报心跳，
+        # 只有派活时才会刷新。空闲五分钟就被标成「未连接」，而调试端口明明
+        # 还开着 —— 面板上三个成员全灰，看着像整个链路断了。端口通就算在线。
+        if getattr(sess, "mode", "") == "cdp":
+            url = (getattr(sess, "cfg", None) or {}).get("cdp_url") or ""
+            if url and _cdp_alive(url):
+                if a["status"] == "offline":
+                    db.set_agent(a["id"], "idle", "")
+                    await broadcast({"type": "agents", "data": db.agents()})
+                else:
+                    db.set_agent(a["id"], None, None)   # 只刷新 last_seen
+                continue
         last = a["last_seen"] or 0
         if last and now - last > SCHED["offline_after"] and a["status"] != "offline":
             db.set_agent(a["id"], "offline", "")
@@ -917,7 +945,7 @@ panel_api.configure(
     live_cfg=lambda: CFG,
     tailnet_self=TS_AUTH.self_login,
     tailnet_error=lambda: TS_AUTH.last_error,
-    sessions=lambda: {k: v.kind for k, v in SESSIONS.items()},
+    sessions=lambda: {k: getattr(v, "mode", v.kind) for k, v in SESSIONS.items()},
     logs=lambda: list(RING.buf),
     started_at=STARTED,
 )

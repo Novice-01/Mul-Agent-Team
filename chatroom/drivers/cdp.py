@@ -54,6 +54,9 @@ class CDPDriver:
         # 的文字（按钮、标题栏）一起带进来。
         self.structured = bool(cfg.get("reply")) and bool(cfg.get("structured", True))
         self.last_fmt = "plain"  # 上一次 run 输出的格式，交给上层落库
+        # 上一次 ask 的关键数字。返回空串时全靠这几个数定位：是根本没发出去、
+        # 是 reply 选择器没命中、还是等太久被 deadline 截断。
+        self.last_stats: dict = {}
         # ask 自己也要互斥。上层 dispatch 有 per-agent 标记，但测试/面板可能
         # 绕过它直接调 ask；一条 WebSocket 上并发两个 ask 会串回复。
         self.ask_lock = asyncio.Lock()
@@ -235,6 +238,24 @@ class CDPDriver:
 
     def _click_js(self, sel: str) -> str:
         return f"(()=>{{const b=document.querySelector({json.dumps(sel)});if(!b)return false;b.click();return true}})()"
+
+    def diag(self) -> str:
+        """上一次 ask 为什么是空的——给用户看的一句话。"""
+        s = self.last_stats or {}
+        if not s:
+            return "驱动还没跑过"
+        parts = [f"回复区 {s.get('reply')}"
+                 f"（读前 {s.get('before', 0)} 字，读后 {s.get('cur', 0)} 字，"
+                 f"新增 {s.get('emitted', 0)} 字，用了 {s.get('seconds', 0)} 秒）"]
+        if not s.get("sent"):
+            parts.append("消息没有确认送达")
+        elif s.get("cur") == s.get("before"):
+            parts.append("页面内容一个字符都没变：要么 reply 选择器圈错了区域，"
+                         "要么这条消息根本没进对话")
+        else:
+            parts.append("页面变了但没抽出新正文：检查 reply 选择器是否把"
+                         "「执行中」这类占位壳也算了进去")
+        return "；".join(parts)
 
     async def read_markdown(self, sel: str) -> str | None:
         """把回复区读成 markdown。失败返回 None，由调用方退回 innerText。
@@ -494,6 +515,8 @@ class CDPDriver:
     async def _ask(self, text: str, on_chunk=None) -> str:
         if not self.ws:
             await self.connect()
+        started = time.time()
+        self.last_stats = {"reply": self.cfg.get("reply") or "body", "sent": False}
 
         sel_in = self.cfg["input"]
         sel_send = self.cfg.get("send", "")
@@ -522,6 +545,7 @@ class CDPDriver:
                                        precheck=attempt > 0)
             attempt += 1
             if ok:
+                self.last_stats["sent"] = True
                 break
             if time.time() >= end:
                 raise RuntimeError(
@@ -563,6 +587,10 @@ class CDPDriver:
             elif emitted and time.time() - last_change >= settle:
                 break
 
+        self.last_stats.update(
+            before=len(before), cur=len(cur), emitted=emitted,
+            seconds=round(time.time() - started, 1),
+        )
         text = self._diff(before, cur).strip()
         if not self.structured:
             self.last_fmt = "plain"

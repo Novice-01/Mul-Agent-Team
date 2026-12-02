@@ -112,7 +112,10 @@ def main() -> None:
 
         state = json.loads(urllib.request.urlopen(
             urllib.request.Request(BASE + "/api/state", headers={"x-token": TOKEN}), timeout=10).read())
-        assert state["sessions"]["antigravity"] == "duplex", state["sessions"]
+        # 面板展示的通道名要用配置里的 mode（cdp），不是运行时 kind（cdp 也是
+        # 服务端推，kind 仍是 duplex）。两者混用会出现「表格写双工、详情写
+        # CDP 直控」的自相矛盾界面，之前就是拿这个字段排查，越查越乱。
+        assert state["sessions"]["antigravity"] == "cdp", state["sessions"]
         print("[4/5] 会话模式 =", state["sessions"]["antigravity"], "（服务端直控）")
 
         # 4. 并发派活：第一条还在操控 IDE 时，第二条必须排队，不能并发点击。
