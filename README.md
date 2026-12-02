@@ -14,7 +14,7 @@
 |---|---|---|
 | Windows | `AgentRoom-<版本>-win64.zip` | 解压，双击 `AgentRoom.exe`。不用装 Python，配置和数据库在 `%LOCALAPPDATA%\AgentRoom` |
 | macOS | `AgentRoom-<版本>-mac.dmg` | 拖进「应用程序」，双击即用。自带 Python 运行时和依赖，不需要装 Python，不需要联网装依赖 |
-| 安卓 | `AgentRoom-<版本>.apk` | 拷到手机安装（允许安装未知来源）。首次启动填服务器地址和口令 |
+| 安卓 | `AgentRoom-<版本>.apk` | 拷到手机安装（允许安装未知来源）。首次启动登录 Tailscale、填服务端邮箱后自动发现服务端 |
 
 三端的包总是同一版本、同时产出（CI 一次打齐），所以文件名里的版本号永远是当前
 `VERSION`。装哪个平台都不用管别的平台跟没跟上。
@@ -55,9 +55,8 @@ macOS 有两个包，别搞混：
 `mode` 三种取值：`token`（默认，向后兼容）、`tailscale`（只认 tailnet）、
 `both`（任一种通过）。`allowed_users` 留空表示同 tailnet 任何成员都行。
 
-手机装官方 Tailscale App 登录同一账号，App 设置里勾「用 Tailscale 登录（不填口令）」，
-服务器地址填 `100.x.x.x:8090` 或 MagicDNS 主机名。链路是 WireGuard 加密的，
-不用开公网端口，也不用再复制 32 位口令。
+手机侧 App 自带 Tailscale 节点（不用装官方 App），登录同一账号后按邮箱自动发现
+服务端，不用填 IP / 域名，链路是 WireGuard 加密的，也不用开公网端口或复制口令。
 
 服务端靠 `tailscale status --json` 认人，查不到就拒绝（fail closed）——
 Tailscale 没装或没登录时不会悄悄放行。本机控制台仍然只认 127.0.0.1。
@@ -75,6 +74,14 @@ v2.0.2 起可以把客户端内嵌进 APK，体验跟 Moke 一样：App 设置�
 OkHttp（含 WebSocket）走这个代理进 tailnet。不占系统 VPN 槽位，
 登录状态存在 App 私有目录，重启不用重新认证。代价是 APK 约 21 MB（只保留 arm64-v8a 一种 ABI）。
 
+**不用填服务器地址**：设置页填服务端 tailnet 邮箱、登录 Tailscale 后点「发现服务端」，
+App 会在 tailnet 里按邮箱筛出候选设备并逐个探活 8090，找到就自动填好地址。
+手动地址收在「高级」里，只在自动发现不可用时用。
+
+**应用内检查更新**：启动和切回前台时查 GitHub 最新 Release（24 小时节流），
+有新 APK 就弹窗提示下载；设置页也能手动查。更新检查走系统网络，
+不走只通 tailnet 的内嵌代理。
+
 `android/app/libs/tsnetbridge.aar` 是构建产物，不进版本库。要重新生成：
 
 ```bash
@@ -91,8 +98,9 @@ Go 侧版本固定在 `go.mod`（tailscale.com v1.106.1）。
 1. 服务端 `config.json` 设 `auth.mode = "tailscale"`，`allowed_users` 填**你自己的登录邮箱**。
 2. 服务端本机打开控制台 → 概览 → 「设备配对」 → 点「生成配对码」（8 位，5 分钟有效，单次）。
    卡片上同时显示本机的 tailnet 邮箱。
-3. 手机设置里勾「应用内 Tailscale」，服务器地址填 `100.x:8090` 或 MagicDNS，
-   「服务端 tailnet 邮箱」填第 2 步显示的邮箱，配对码填进去，点「配对这台设备」。
+3. 手机设置里登录应用内 Tailscale，「服务端 tailnet 邮箱」填第 2 步显示的邮箱，
+   点「发现服务端」让 App 自动找到那台机器，配对码填进去，点「配对这台设备」
+   （自动发现不可用时再展开「手动指定地址」）。
 4. App 会先核对目标设备的 Tailscale 邮箱；不一致就**不发送配对码**，直接拒绝连接。
    校验通过才 exchange 出一把设备令牌，存进 Android Keystore。
 5. 之后所有请求用这把设备令牌。面板的「设备配对」卡片能列出设备并逐个撤销，

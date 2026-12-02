@@ -45,19 +45,23 @@ Gradle，为省事停在 7.4.2——自用工具不需要追版本。
 
 ## 首次使用
 
-1. 电脑上打开控制台（`server-win\AgentRoom.vbs` 或 `server-mac\start.sh`）
-2. 概览 → 访问口令 → 复制
-3. App 首次启动会让你填：
-   - **服务器地址**：`192.168.1.5:8090`（协议可省，会自动补 `http://`）
-   - **访问口令**：粘贴上一步的
-4. 保存后直接进群
+1. 电脑上打开控制台（`server-win\AgentRoom.vbs` 或 `server-mac\start.sh`），
+   确认 `config.json` 的 `auth.mode` 是 `tailscale` 或 `both`。
+2. 概览 → 设备配对 → 生成 8 位配对码，卡片上同时显示服务端 tailnet 邮箱。
+3. App 首次启动会让你：
+   - 点「登录」完成应用内 Tailscale 认证（不用装官方 App）
+   - **服务端 tailnet 邮箱**：填第 2 步显示的邮箱
+   - 点「**发现服务端**」——App 在 tailnet 里按邮箱找到那台机器并自动填好地址，
+     不用记 IP，也不需要域名或公网 IP
+   - 填配对码，点「配对这台设备」
+4. 保存后进群。设备令牌存进 Android Keystore，之后不用再配对。
 
-换地址 / 换口令：右上角齿轮。
+设置页的「手动指定地址」收在高级区，只在自动发现不可用（例如旧包）时才用。
 
-**用 Tailscale 登录**：手机装官方 Tailscale App 登录同一账号，在齿轮里勾
-「用 Tailscale 登录（不填口令）」，服务器地址填 `100.x.x.x:8090` 或 MagicDNS 主机名。
-服务端要先把 `config.json` 的 `auth.mode` 改成 `tailscale` 或 `both`，
-见仓库根目录 README。Tailscale 模式下 App 不发 `x-token`，WS 也不带 `token=` 参数。
+**检查更新**：设置页点「检查更新」手动查；App 在启动和切回前台时也会
+按 24 小时节流自动查 GitHub Release，有新 APK 会弹窗提示下载。
+
+Tailscale 模式下 App 不发 `x-token`，WS 也不带 `token=` 参数。
 
 **不装官方 App**：v2.0.2 起勾「应用内 Tailscale（不装官方 App）」，点「登录 / 重新登录」，
 App 会弹浏览器做 Tailscale 认证，自己持有节点身份。节点跑在 App 进程里，

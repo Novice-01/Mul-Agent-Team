@@ -29,6 +29,7 @@ python drivers_selftest.py    # CDP 驱动：真 Chrome 跑 mock 页面（12 项
 python antigravity_selftest.py # CDP 全链路：派活、模拟点击、回复落库、同 agent 并发排队
 python fidelity_selftest.py   # 消息保真：结构转换、markdown 渲染
 python ui_selftest.py         # 网页端：「执行中」时机、markdown、长文折叠、历史、产物卡片
+python version_selftest.py    # 版本号三段比较规则与 VERSION 格式
 python binding_selftest.py    # 会话绑定：thread id、通道切换、不可启动成员（10 项）
 ```
 

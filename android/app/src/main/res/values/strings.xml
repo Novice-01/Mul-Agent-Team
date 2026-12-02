@@ -11,14 +11,30 @@
     <string name="cancel">取消</string>
     <string name="done">好</string>
 
-    <string name="hint_url">服务器地址</string>
-    <string name="hint_url_note">例如 192.168.1.5:8090</string>
+    <string name="hint_url">服务器地址（高级）</string>
+    <string name="hint_url_note">一般不用填。自动发现失败时才需要。</string>
     <string name="hint_token">访问口令</string>
-    <string name="hint_where">口令在服务端 config.json 的 token 字段里。\n面板（概览 → 访问口令）里可以直接复制。</string>
+    <string name="hint_where">填服务端 tailnet 邮箱，登录后 App 会在同一个 Tailscale 网络里自动找到服务端。个人电脑不需要域名或公网 IP。</string>
+    <string name="advanced_toggle">手动指定地址（高级）</string>
+    <string name="discover_button">发现服务端</string>
+    <string name="discover_hint">先登录 Tailscale，再按邮箱找到服务端并连接。</string>
+    <string name="discover_no_peers">没找到同邮箱的设备。确认两端登录的是同一个 Tailscale 账号。</string>
+    <string name="discover_failed">找到了设备，但 8090 端口连不上。确认服务端正在运行。</string>
+    <string name="discover_old_aar">当前 APK 的桥接库不支持自动发现，请展开「手动指定地址」。</string>
+    <string name="discover_ok">已发现服务端：%1$s</string>
+    <!-- 应用内更新 -->
+    <string name="update_check">检查更新</string>
+    <string name="update_title">发现新版本 %1$s</string>
+    <string name="update_title_current">已是最新</string>
+    <string name="update_body">当前 %1$s，最新 %2$s。安装包在 GitHub Release 上，点下载会用浏览器打开 APK。</string>
+    <string name="update_no_new">当前版本 %1$s 已是最新。</string>
+    <string name="update_later">稍后</string>
+    <string name="update_download">下载新版本</string>
+    <string name="update_open">打开 Release</string>
     <string name="tailscale_login">用 Tailscale 登录（不填口令）</string>
-    <string name="tailscale_hint">手机装 Tailscale App 并登录同一个账号，地址填 100.x.x.x:8090 或 MagicDNS 主机名。</string>
+    <string name="tailscale_hint">App 自带 Tailscale 节点，登录同一个账号后会自动发现服务端，不用填地址。</string>
     <string name="embedded_ts_login">应用内 Tailscale（不装官方 App）</string>
-    <string name="embedded_ts_hint">App 自己带一个 Tailscale 客户端。点「登录」会打开浏览器认证，认证完这里会显示节点地址。</string>
+    <string name="embedded_ts_hint">点「登录」会打开浏览器完成 Tailscale 认证，认证完点「发现服务端」就能找到服务端。</string>
     <string name="ts_login_button">登录 / 重新登录</string>
     <string name="ts_logout">退出登录</string>
     <string name="ts_status">状态：%1$s</string>

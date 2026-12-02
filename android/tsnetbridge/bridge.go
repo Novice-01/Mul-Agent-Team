@@ -185,6 +185,70 @@ func encode(s Snapshot) string {
 	return string(b)
 }
 
+// PeerEntry 是 tailnet 里的一台设备。
+// App 拿它按服务端邮箱筛候选，再逐个探测 8090，找到服务端就不用人填地址。
+type PeerEntry struct {
+	LoginName string   `json:"login_name"`
+	DNSName   string   `json:"dns_name"`
+	IPs       []string `json:"ips"`
+	Online    bool     `json:"online"`
+}
+
+type PeerList struct {
+	Ok    bool        `json:"ok"`
+	Peers []PeerEntry `json:"peers"`
+	Error string      `json:"error,omitempty"`
+}
+
+// PeersJSON 列出 tailnet 里的所有设备（含登录邮箱和地址）。
+// 注意用 Status 而不是 StatusWithoutPeers——后者不带 peer 列表。
+func (b *Bridge) PeersJSON() string {
+	out := PeerList{Peers: []PeerEntry{}}
+	b.mu.Lock()
+	s := b.server
+	b.mu.Unlock()
+	if s == nil {
+		out.Error = "bridge not started"
+		return encodePeers(out)
+	}
+	client, err := s.LocalClient()
+	if err != nil {
+		out.Error = err.Error()
+		return encodePeers(out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	st, err := client.Status(ctx)
+	cancel()
+	if err != nil {
+		out.Error = err.Error()
+		return encodePeers(out)
+	}
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		e := PeerEntry{
+			DNSName: strings.TrimSuffix(peer.DNSName, "."),
+			Online:  peer.Online,
+			IPs:     []string{},
+		}
+		if u, ok := st.User[peer.UserID]; ok {
+			e.LoginName = u.LoginName
+		}
+		for _, ip := range peer.TailscaleIPs {
+			e.IPs = append(e.IPs, ip.String())
+		}
+		out.Peers = append(out.Peers, e)
+	}
+	out.Ok = true
+	return encodePeers(out)
+}
+
+func encodePeers(p PeerList) string {
+	b, _ := json.Marshal(p)
+	return string(b)
+}
+
 // PeerInfo is the Tailscale identity of a target host, as seen by our node.
 type PeerInfo struct {
 	Ok        bool   `json:"ok"`

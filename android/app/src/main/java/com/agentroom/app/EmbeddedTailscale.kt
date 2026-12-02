@@ -38,6 +38,49 @@ class EmbeddedTailscale(private val ctx: Context) {
         val error: String,
     )
 
+    /** tailnet 里的一台设备。自动发现服务端用。 */
+    data class TailnetPeer(
+        val loginName: String,
+        val dnsName: String,
+        val ips: List<String>,
+        val online: Boolean,
+    )
+
+    /**
+     * 列出 tailnet 里的设备。Go 侧新加的 PeersJSON() 靠反射调用：
+     * 本机没 Go，APK 用的是旧的 AAR，直接写代码会编译不过；
+     * 反射在旧 AAR 上会走 catch 返回空列表，功能降级但不崩，
+     * CI 用新 AAR 时才真正生效。
+     */
+    fun peers(): List<TailnetPeer> {
+        return try {
+            // gomobile bind 把 Go 的导出方法转成小驼峰：StatusJSON -> statusJSON。
+            // 这里大小写都试一遍，免得不同版本生成的方法名不一致。
+            val m = bridge.javaClass.methods.firstOrNull {
+                it.name.equals("peersJSON", ignoreCase = true)
+            } ?: return emptyList()
+            val o = JSONObject(m.invoke(bridge) as String)
+            val arr = o.optJSONArray("peers") ?: return emptyList()
+            val out = ArrayList<TailnetPeer>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val ips = ArrayList<String>()
+                p.optJSONArray("ips")?.let { ja ->
+                    for (j in 0 until ja.length()) ips.add(ja.optString(j))
+                }
+                out.add(TailnetPeer(
+                    loginName = p.optString("login_name", ""),
+                    dnsName = p.optString("dns_name", ""),
+                    ips = ips,
+                    online = p.optBoolean("online", false),
+                ))
+            }
+            out
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     private val bridge: Bridge = Tsnetbridge.new_(
         File(ctx.filesDir, "tsnet").absolutePath,
         "",              // 空 = 官方控制服务器

@@ -13,10 +13,25 @@
         android:paddingEnd="22dp"
         android:paddingBottom="4dp">
 
+        <!-- 只留 Tailscale 一种连法。个人电脑没有域名/公网 IP，填地址这一步没意义。
+             手动地址收进「高级」里：新版 AAR 自动发现；旧包还能手动填。 -->
+        <TextView
+            android:id="@+id/advancedToggle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="@string/advanced_toggle"
+            android:textColor="@color/brand"
+            android:textSize="13sp" />
+
         <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/urlBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="@string/hint_url"
+            android:visibility="gone"
             app:helperText="@string/hint_url_note">
 
             <com.google.android.material.textfield.TextInputEditText
@@ -26,26 +41,6 @@
                 android:inputType="textUri"
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
-
-        <CheckBox
-            android:id="@+id/cbTailscale"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:buttonTint="@color/brand"
-            android:text="@string/tailscale_login"
-            android:textColor="@color/ink"
-            android:textSize="13sp" />
-
-        <CheckBox
-            android:id="@+id/cbEmbeddedTs"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:buttonTint="@color/brand"
-            android:text="@string/embedded_ts_login"
-            android:textColor="@color/ink"
-            android:textSize="13sp" />
 
         <CheckBox
             android:id="@+id/cbKeepAlive"
@@ -81,16 +76,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:text="@string/ts_login_button"
-            android:textAllCaps="false"
-            android:visibility="gone" />
+            android:textAllCaps="false" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/serverEmailBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:hint="@string/hint_server_email"
-            android:visibility="gone">
+            android:hint="@string/hint_server_email">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/inputServerEmail"
@@ -100,13 +93,28 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <Button
+            android:id="@+id/btnDiscover"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/discover_button"
+            android:textAllCaps="false" />
+
+        <Button
+            android:id="@+id/btnUpdate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="@string/update_check"
+            android:textAllCaps="false" />
+
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/pairCodeBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:hint="@string/hint_pair_code"
-            android:visibility="gone">
+            android:hint="@string/hint_pair_code">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/inputPairCode"
@@ -123,8 +131,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:text="@string/pair_button"
-            android:textAllCaps="false"
-            android:visibility="gone" />
+            android:textAllCaps="false" />
 
         <TextView
             android:id="@+id/pairHint"
@@ -133,24 +140,7 @@
             android:layout_marginTop="6dp"
             android:text="@string/pair_hint"
             android:textColor="@color/sub"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/tokenBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:hint="@string/hint_token"
-            app:endIconMode="password_toggle">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputToken"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textPassword"
-                android:maxLines="1" />
-        </com.google.android.material.textfield.TextInputLayout>
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/helpText"

@@ -93,8 +93,19 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         })
 
+        // 老版本可能存着「官方 Tailscale」配置（useTailscale=true）：它靠系统
+        // Tailscale App 连通，新版统一走内嵌节点，就地迁移。纯口令配置保留原样，
+        // 否则没登录过 tailnet 的老用户会被强行推进浏览器认证、直接断连。
+        if (prefs.useTailscale && prefs.configured) {
+            prefs.useTailscale = false
+            prefs.useEmbeddedTs = true
+        }
         if (prefs.useEmbeddedTs) ensureEmbeddedTs()
-        if (prefs.configured) connect() else showServerDialog(force = true)
+        if (prefs.configured) {
+            connect()
+            // 一天查一次；首次配置还没完成时不弹，免得挡住配对流程
+            UpdateChecker(this).checkIfDue()
+        } else showServerDialog(force = true)
     }
 
     override fun onStart() {
@@ -111,6 +122,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
         super.onResume()
         resumed = true
         Notifier.clearTasks(this)   // 人已经看见会话了，通知栏别再留着
+        // 切回前台也查一次（内部 24 小时节流，不会每次都请求）
+        if (prefs.configured) UpdateChecker(this).checkIfDue()
     }
 
     override fun onPause() {
@@ -539,51 +552,65 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun showServerDialog(force: Boolean) {
         val view = layoutInflater.inflate(R.layout.dialog_server, null)
         val url = view.findViewById<EditText>(R.id.inputUrl)
-        val token = view.findViewById<EditText>(R.id.inputToken)
-        val cbTs = view.findViewById<android.widget.CheckBox>(R.id.cbTailscale)
-        val cbEmbedded = view.findViewById<android.widget.CheckBox>(R.id.cbEmbeddedTs)
+        val urlBox = view.findViewById<View>(R.id.urlBox)
+        val advancedToggle = view.findViewById<TextView>(R.id.advancedToggle)
         val cbKeepAlive = view.findViewById<android.widget.CheckBox>(R.id.cbKeepAlive)
-        val tokenBox = view.findViewById<View>(R.id.tokenBox)
         val help = view.findViewById<TextView>(R.id.helpText)
         val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
         val btnTsLogin = view.findViewById<android.widget.Button>(R.id.btnTsLogin)
-        val serverEmailBox = view.findViewById<View>(R.id.serverEmailBox)
+        val btnDiscover = view.findViewById<android.widget.Button>(R.id.btnDiscover)
         val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
-        val pairCodeBox = view.findViewById<View>(R.id.pairCodeBox)
         val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
         val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
-        val pairHint = view.findViewById<View>(R.id.pairHint)
+        val btnUpdate = view.findViewById<android.widget.Button>(R.id.btnUpdate)
 
         url.setText(prefs.baseUrl)
-        token.setText(prefs.token)
-        cbTs.isChecked = prefs.useTailscale
-        cbEmbedded.isChecked = prefs.useEmbeddedTs
         cbKeepAlive.isChecked = prefs.keepAlive
         // 勾上就当场要权限：等到任务跑完才要，那会儿人早就不在设置页了
         cbKeepAlive.setOnCheckedChangeListener { _, checked -> if (checked) askNotificationPermission() }
         emailInput.setText(prefs.expectedServerEmail)
+        help.text = getString(R.string.discover_hint)
+        tsStatusView.text = tsLabel(lastTsStatus)
 
-        fun syncTsUi() {
-            val embedded = cbEmbedded.isChecked
-            val official = cbTs.isChecked && !embedded
-            tokenBox.visibility = if (official || embedded) View.GONE else View.VISIBLE
-            cbTs.visibility = if (embedded) View.GONE else View.VISIBLE
-            tsStatusView.visibility = if (embedded) View.VISIBLE else View.GONE
-            btnTsLogin.visibility = if (embedded) View.VISIBLE else View.GONE
-            serverEmailBox.visibility = if (embedded) View.VISIBLE else View.GONE
-            pairCodeBox.visibility = if (embedded) View.VISIBLE else View.GONE
-            btnPair.visibility = if (embedded) View.VISIBLE else View.GONE
-            pairHint.visibility = if (embedded) View.VISIBLE else View.GONE
-            help.text = when {
-                embedded -> getString(R.string.embedded_ts_hint)
-                official -> getString(R.string.tailscale_hint)
-                else -> getString(R.string.hint_where)
-            }
-            tsStatusView.text = tsLabel(if (embedded) lastTsStatus else null)
+        // 手动地址收进高级区：默认走自动发现，只有旧包/发现失败才展开
+        advancedToggle.setOnClickListener {
+            val show = urlBox.visibility != View.VISIBLE
+            urlBox.visibility = if (show) View.VISIBLE else View.GONE
         }
-        cbTs.setOnCheckedChangeListener { _, checked -> if (checked) cbEmbedded.isChecked = false; syncTsUi() }
-        cbEmbedded.setOnCheckedChangeListener { _, checked -> if (checked) cbTs.isChecked = false; syncTsUi() }
+
         btnTsLogin.setOnClickListener { ensureEmbeddedTs().login() }
+        btnUpdate.setOnClickListener {
+            btnUpdate.isEnabled = false
+            UpdateChecker(this).check(showUpToDate = true) { msg ->
+                btnUpdate.isEnabled = true
+                toast(msg)
+            }
+        }
+        btnDiscover.setOnClickListener {
+            val email = emailInput.text.toString().trim().lowercase()
+            if (email.isBlank()) { toast(getString(R.string.pair_need_email)); return@setOnClickListener }
+            prefs.expectedServerEmail = email
+            val ts = ensureEmbeddedTs()
+            if (lastTsStatus?.ready != true || ts.proxyPort <= 0) {
+                toast(getString(R.string.ts_waiting))
+                return@setOnClickListener
+            }
+            btnDiscover.isEnabled = false
+            ServerDiscovery(ts.proxyPort).discover(ts.peers(), email) { found, err ->
+                btnDiscover.isEnabled = true
+                when {
+                    found != null -> {
+                        url.setText(found)
+                        toast(getString(R.string.discover_ok, found))
+                    }
+                    err == "no_peers" && ts.peers().isEmpty() ->
+                        toast(getString(R.string.discover_old_aar))
+                    err == "no_peers" -> toast(getString(R.string.discover_no_peers))
+                    err == "no_response" -> toast(getString(R.string.discover_failed))
+                    else -> toast(err ?: getString(R.string.discover_failed))
+                }
+            }
+        }
         btnPair.setOnClickListener {
             val u = ServerConfig.normalize(url.text.toString())
             val email = emailInput.text.toString().trim().lowercase()
@@ -612,7 +639,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
         }
 
         onTsStatus = { s -> tsStatusView.text = tsLabel(s) }
-        syncTsUi()
 
         val builder = AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
@@ -631,13 +657,18 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     url.error = getString(R.string.err_url_empty)
                     return@setOnClickListener
                 }
-                val changed = u != prefs.baseUrl ||
-                    cbTs.isChecked != prefs.useTailscale ||
-                    cbEmbedded.isChecked != prefs.useEmbeddedTs
-                prefs.save(u, token.text.toString(), cbTs.isChecked, cbEmbedded.isChecked)
+                val email = emailInput.text.toString().trim().lowercase()
+                val embedded = prefs.useEmbeddedTs || email.isNotBlank()
+                val changed = u != prefs.baseUrl || embedded != prefs.useEmbeddedTs
+                // 填了邮箱就走内嵌 Tailscale（自动发现）；老口令配置没邮箱，
+                // 保留直连，免得现有用户升级后连不上（高级区给他们留了地址栏）。
+                prefs.useEmbeddedTs = embedded
+                prefs.useTailscale = false
+                if (email.isNotBlank()) prefs.expectedServerEmail = email
+                prefs.baseUrl = u
                 prefs.keepAlive = cbKeepAlive.isChecked
                 if (cbKeepAlive.isChecked) KeepAliveService.start(this) else KeepAliveService.stop(this)
-                if (cbEmbedded.isChecked) ensureEmbeddedTs() else {
+                if (embedded) ensureEmbeddedTs() else {
                     appliedProxyPort = 0
                     embeddedTs?.stop()
                     embeddedTs = null
