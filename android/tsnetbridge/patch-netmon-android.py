@@ -34,14 +34,18 @@ tsnet 就是 userspace 网络栈（netstack），不靠系统路由表转发，�
 
 ## 前置条件
 
-必须先 `go mod vendor`：补丁打的是 vendor/tailscale.com/tsnet/tsnet.go。
-vendor 是构建时生成的，不进版本库，所以每次 CI 都要重新 vendor + 打补丁。
+传参指定 tailscale 源码目录（`build-aar.sh` 会先从 module cache 拷一份出来）。
+不传参时退化成 vendor 路径，供手工排查用。
 """
 
 import pathlib
 import sys
 
-TARGET = pathlib.Path("vendor/tailscale.com/tsnet/tsnet.go")
+# 传参时是「tailscale 模块根目录」，不传时是 vendor 里的位置
+if len(sys.argv) > 1:
+    TARGET = pathlib.Path(sys.argv[1]) / "tsnet" / "tsnet.go"
+else:
+    TARGET = pathlib.Path("vendor/tailscale.com/tsnet/tsnet.go")
 
 OLD = """\ts.netMon, err = netmon.New(sys.Bus.Get(), tsLogf)
 \tif err != nil {
@@ -62,7 +66,7 @@ NEW = """\ts.netMon, err = netmon.New(sys.Bus.Get(), tsLogf)
 
 def main() -> int:
     if not TARGET.exists():
-        print(f"[FAIL] 找不到 {TARGET}，先在 android/tsnetbridge 里跑 go mod vendor")
+        print(f"[FAIL] 找不到 {TARGET}，先跑 go mod download 或检查参数")
         return 1
 
     src = TARGET.read_text(encoding="utf-8")
