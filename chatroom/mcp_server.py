@@ -5,7 +5,8 @@
     python mcp_server.py --agent workbuddy
     python mcp_server.py --agent antigravity
 
-会话里就会多出五个工具：room_pull / room_say / room_status / room_done / room_who。
+会话里就会多出六个工具：room_pull / room_say / room_status / room_done / room_who
+/ room_upload。
 """
 
 from __future__ import annotations
@@ -49,6 +50,17 @@ def room_say(text: str, task_id: str = "") -> str:
         r = agent_client.call(CFG, f"/api/agents/{AGENT}/say",
                               {"content": text, "task_id": task_id or None})
         return f"已发送，消息 id={r.get('id')}"
+    return _safe(_do)
+
+
+@mcp.tool()
+def room_upload(path: str, task_id: str = "", name: str = "") -> str:
+    """把电脑上的一个文件交给房间，手机上能看到卡片并下载。生成了报告、图片、压缩包时用。"""
+    def _do():
+        r = agent_client.upload(CFG, AGENT, path, task_id, name)
+        art = r.get("artifact") or {}
+        return (f"已交到房间：{art.get('name')}（{art.get('size')} 字节，"
+                f"id={art.get('id')}）。手机可以在聊天里下载。")
     return _safe(_do)
 
 

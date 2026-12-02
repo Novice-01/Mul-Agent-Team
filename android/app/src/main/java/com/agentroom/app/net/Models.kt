@@ -20,10 +20,41 @@ data class Msg(
      * 一条真的没有输出的旧消息。
      */
     val live: Boolean = false,
+    /** 产物消息：文件本体不进 WS 帧，这里只有 id 和展示信息 */
+    val artifact: Artifact? = null,
 ) {
     val mine: Boolean get() = sender == "me"
     val isSystem: Boolean get() = kind == "system"
+    val isArtifact: Boolean get() = kind == "artifact"
     val isMarkdown: Boolean get() = fmt == "markdown"
+}
+
+/** 产物。文件按 id 存在服务端，手机点下载/预览时才去取。 */
+data class Artifact(
+    val id: String,
+    val name: String,
+    val mime: String,
+    val size: Long,
+    val kind: String,
+    val agentId: String,
+    val taskId: String,
+) {
+    val previewable: Boolean get() = mime in PREVIEW_TYPES
+
+    companion object {
+        private val PREVIEW_TYPES = setOf(
+            "text/plain", "application/json", "text/markdown", "text/csv")
+
+        fun from(o: JSONObject) = Artifact(
+            id = o.optString("id", ""),
+            name = o.optString("name", "附件"),
+            mime = o.optString("mime", ""),
+            size = o.optLong("size", 0),
+            kind = o.optString("kind", ""),
+            agentId = o.optString("agent_id", ""),
+            taskId = o.optString("task_id", ""),
+        )
+    }
 }
 
 /** 一步过程记录。type: command / file / reasoning / tool */
@@ -32,6 +63,8 @@ data class Step(
     val title: String,
     val detail: String,
     val exitCode: Int?,
+    val artifact: Artifact? = null,
+    val artifacts: List<Artifact> = emptyList(),
 )
 
 /** 群成员。status: online / working / idle / offline */
@@ -54,6 +87,7 @@ object Json {
         fmt = o.optString("fmt", "plain").ifEmpty { "plain" },
         steps = stepList(metaObj(o.opt("meta"))?.optJSONArray("steps")),
         live = metaObj(o.opt("meta"))?.optBoolean("stream", false) ?: false,
+        artifact = metaObj(o.opt("meta"))?.optJSONObject("artifact")?.let { Artifact.from(it) },
     )
 
     /** meta 可能是对象，也可能是服务端原样存的 JSON 字符串，两种都要认。 */
@@ -78,8 +112,20 @@ object Json {
                     title = s.optString("title", ""),
                     detail = s.optString("detail", ""),
                     exitCode = if (s.has("exit_code")) s.optInt("exit_code") else null,
+                    artifact = s.optJSONObject("artifact")?.let { Artifact.from(it) },
+                    artifacts = artList(s.optJSONArray("artifacts")),
                 )
             )
+        }
+        return out
+    }
+
+    fun artList(arr: JSONArray?): List<Artifact> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Artifact>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(Artifact.from(o))
         }
         return out
     }

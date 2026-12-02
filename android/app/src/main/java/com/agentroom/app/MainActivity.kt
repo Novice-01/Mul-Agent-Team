@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Agent
+import com.agentroom.app.net.Artifact
 import com.agentroom.app.net.Msg
 import com.agentroom.app.net.RoomClient
 import com.agentroom.app.net.RoomListener
@@ -220,7 +223,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     private fun setupList() {
-        adapter = ChatAdapter { m -> copyMessage(m) }
+        adapter = ChatAdapter({ m -> copyMessage(m) },
+                              { a, inline -> openArtifact(a, inline) })
         layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         list.layoutManager = layoutManager
         list.adapter = adapter
@@ -364,6 +368,19 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun scrollToBottom() {
         if (adapter.itemCount == 0) return
         list.post { list.scrollToPosition(adapter.itemCount - 1) }
+    }
+
+    /**
+     * 打开产物。浏览器拿不了自定义头，所以 token 和设备令牌走 query——
+     * 服务端 auth() 两种都认。inline 只给纯文本一类，HTML/SVG 一律下载。
+     */
+    private fun openArtifact(a: Artifact, inline: Boolean) {
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        var url = prefs.baseUrl.trimEnd('/') + "/api/artifacts/" + enc(a.id)
+        url += "?token=" + enc(prefs.effectiveToken)
+        if (prefs.deviceToken.isNotBlank()) url += "&device_token=" + enc(prefs.deviceToken)
+        if (inline) url += "&inline=1"
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
     /** 加载更早的历史。关键是插完之后把视点放回原来那条消息上。 */

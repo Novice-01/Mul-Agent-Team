@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from collections import deque
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
 
+import artifacts
 import db
 import panel_api
 import sessions
@@ -263,7 +265,10 @@ def auth(request: Request) -> None:
     URL 里的 token 写到请求头里，这不是多余要求。
     """
     supplied = request.query_params.get("token") or request.headers.get("x-token") or ""
-    device = request.headers.get("x-device-token") or ""
+    # 手机点产物卡片是用浏览器打开链接，带不了自定义头；设备令牌允许走 query，
+    # 和 token 一样。只在下载这类"必须点开"的场景用，普通接口仍优先走头。
+    device = (request.query_params.get("device_token")
+              or request.headers.get("x-device-token") or "")
     host = _client_host(request)
     local = host in LOOPBACK
     email = None if local or AUTH_MODE == "token" else TS_AUTH.identify(host)
@@ -362,6 +367,82 @@ async def messages(request: Request, before: int = 0, limit: int = 60):
     }
 
 
+def _size_label(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / 1048576:.1f} MB"
+
+
+@app.post("/api/artifacts")
+async def artifact_upload(request: Request):
+    """agent 把一个文件交到房间。正文走 base64，不进 WS 帧。"""
+    auth(request)
+    body = await request.json()
+    try:
+        data = base64.b64decode(body.get("content") or "", validate=True)
+    except Exception:
+        raise HTTPException(400, "content 不是合法的 base64")
+    if not data:
+        raise HTTPException(400, "空文件")
+    try:
+        art = artifacts.save(
+            data, body.get("name") or "artifact",
+            kind=body.get("kind") or "upload",
+            task_id=body.get("task_id") or None,
+            agent_id=body.get("agent") or "me",
+            mime=body.get("mime") or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(413, str(exc))
+
+    msg = db.add_message(body.get("agent") or "me", "artifact",
+                         f"{art['name']} · {_size_label(art['size'])}",
+                         art["task_id"], meta={"artifact": art})
+    await broadcast({"type": "message", "data": msg})
+    return {"ok": True, "artifact": art, "message_id": msg["id"]}
+
+
+@app.get("/api/artifacts")
+async def artifact_list(request: Request, limit: int = 50, task_id: str = ""):
+    auth(request)
+    return {"artifacts": db.list_artifacts(max(1, min(limit, 100)), task_id or None)}
+
+
+@app.get("/api/artifacts/{aid}")
+async def artifact_get(request: Request, aid: str, inline: int = 0):
+    """下载。鉴权跟其他接口一模一样；裸静态目录等于把房间公开。"""
+    auth(request)
+    meta = db.get_artifact(aid)
+    if not meta:
+        raise HTTPException(404, "产物不存在")
+    path = artifacts.file_path(aid)
+    if not path:
+        raise HTTPException(404, "产物文件已经丢失")
+    # HTML / SVG 绝不内联，只允许纯文本一类预览，其余一律下载
+    as_inline = bool(inline) and meta["mime"] in artifacts.INLINE_TYPES
+    return FileResponse(
+        path, media_type=meta["mime"], filename=meta["name"],
+        content_disposition_type="inline" if as_inline else "attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.delete("/api/artifacts/{aid}")
+async def artifact_delete(request: Request, aid: str):
+    auth(request)
+    meta = db.get_artifact(aid)
+    if not meta:
+        raise HTTPException(404, "产物不存在")
+    db.remove_artifact(aid)
+    try:
+        os.remove(os.path.join(artifacts.DIR, meta["path"]))
+    except OSError:
+        pass
+    return {"ok": True}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
     # WebSocket 的鉴权规则必须跟 HTTP 一模一样，不然 App 会出现
@@ -413,6 +494,8 @@ def _context_for(agent_id: str) -> str:
 async def run_duplex(task: dict, agent_id: str) -> None:
     tid = task["id"]
     sess = SESSIONS[agent_id]
+    # 产物要能追溯到任务；session 自己不知道 task_id，只能由派活的人塞进去。
+    sess.task_id = tid
     db.set_task(tid, "running", assignee=agent_id)
     db.set_agent(agent_id, "working", f"执行 {tid}")
     db.add_event(agent_id, tid, "task_started", {"prompt": task["prompt"]})

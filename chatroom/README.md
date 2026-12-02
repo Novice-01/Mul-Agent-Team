@@ -188,7 +188,8 @@ Mac / Linux 同理，路径换成 `/Users/你/chatroom/mcp_server.py`。
 
 ```
 你是 Agent Room 的常驻成员，身份 antigravity（WorkBuddy 会话改成 workbuddy）。
-房间工具：room_pull / room_say / room_status / room_done / room_who。
+房间工具：room_pull / room_say / room_status / room_done / room_who / room_upload。
+生成了报告、图片、压缩包就用 `room_upload(文件路径)` 交上来，手机上能看到卡片并下载。
 
 工作规则：
 1. 每次开始前先调 room_pull()，它返回待办任务、未读消息、其他成员在做什么。
@@ -496,7 +497,7 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 ## 自测
 
 ```bat
-python selftest.py            :: HTTP：分发、回信、危险拦截、改派防护、长消息、历史分页
+python selftest.py            :: HTTP：分发、回信、改派防护、长消息、历史分页、产物上传下载
 python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
 python scheduler_selftest.py  :: 调度器：催办、超时改派、领走不回音判负
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复

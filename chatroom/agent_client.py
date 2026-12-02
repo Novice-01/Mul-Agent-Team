@@ -13,6 +13,7 @@ pull 的输出是给人/模型直接读的纯文本：待办任务 + 未读消�
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -99,6 +100,22 @@ def format_pull(d: dict) -> str:
     return "\n".join(lines)
 
 
+def upload(cfg: dict, agent: str, path: str, task_id: str = "",
+           name: str = "") -> dict:
+    """把一个文件交给房间。手机上看到的是产物卡片，点一下才下载。"""
+    full = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(full):
+        raise FileNotFoundError(full)
+    with open(full, "rb") as f:
+        data = f.read()
+    return call(cfg, "/api/artifacts", {
+        "name": name or os.path.basename(full),
+        "content": base64.b64encode(data).decode("ascii"),
+        "agent": agent,
+        "task_id": task_id or None,
+    })
+
+
 def cmd_pull(cfg: dict, agent: str, as_json: bool) -> None:
     d = pull(cfg, agent)
     print(json.dumps(d, ensure_ascii=False, indent=2) if as_json else format_pull(d))
@@ -124,6 +141,9 @@ def main() -> None:
     p_status.add_argument("text")
     p_done = sub.add_parser("done", parents=[common], help="报告任务完成")
     p_done.add_argument("result")
+    p_up = sub.add_parser("upload", parents=[common], help="把一个文件交到房间")
+    p_up.add_argument("path")
+    p_up.add_argument("--name", default="", help="展示用的文件名，默认取原文件名")
 
     args = ap.parse_args()
     cfg = load_cfg()
@@ -137,6 +157,11 @@ def main() -> None:
         print(json.dumps(call(cfg, f"/api/agents/{args.agent}/status",
                               {"status": "working", "activity": args.text, "task_id": args.task}),
                          ensure_ascii=False))
+    elif args.cmd == "upload":
+        r = upload(cfg, args.agent, args.path, args.task or "", args.name)
+        art = r.get("artifact") or {}
+        print(json.dumps(r, ensure_ascii=False))
+        print(f"[已交到房间] {art.get('name')} · {art.get('id')}", file=sys.stderr)
     elif args.cmd == "done":
         r = call(cfg, f"/api/agents/{args.agent}/done",
                  {"result": args.result, "task_id": args.task})

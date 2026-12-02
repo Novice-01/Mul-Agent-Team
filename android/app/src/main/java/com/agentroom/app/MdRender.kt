@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.agentroom.app.net.Artifact
 
 /**
  * 把 markdown 拆成「文字块 + 代码块」，给安卓端用。
@@ -251,7 +252,8 @@ object MdRender {
     }
 
     /** 过程步骤：默认收起，点一下展开。 */
-    fun stepsView(ctx: Context, steps: List<com.agentroom.app.net.Step>): View {
+    fun stepsView(ctx: Context, steps: List<com.agentroom.app.net.Step>,
+                  onArtifact: (Artifact, Boolean) -> Unit): View {
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         val lp = LinearLayout.LayoutParams(
@@ -289,6 +291,19 @@ object MdRender {
             line.setTextIsSelectable(true)
             line.setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
             body.addView(line)
+
+            // 完整输出 / 变更文件落盘后，步骤里只留一个下载入口
+            val atts = listOfNotNull(s.artifact) + s.artifacts
+            for (a in atts) {
+                if (a.id.isEmpty()) continue
+                val link = TextView(ctx)
+                link.text = "↓ ${a.name}（${ChatAdapter.sizeText(a.size)}）"
+                link.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                link.setTextColor(Color.parseColor("#1A7FD4"))
+                link.setPadding(dp(ctx, 16f), dp(ctx, 2f), 0, dp(ctx, 3f))
+                link.setOnClickListener { onArtifact(a, false) }
+                body.addView(link)
+            }
         }
 
         head.setOnClickListener {

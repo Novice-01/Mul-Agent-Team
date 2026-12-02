@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import com.agentroom.app.net.Artifact
 import com.agentroom.app.net.Msg
 import com.agentroom.app.net.Step
 import java.text.SimpleDateFormat
@@ -26,6 +27,7 @@ import java.util.Locale
  */
 class ChatAdapter(
     private val onLongPress: (Msg) -> Unit,
+    private val onArtifact: (Artifact, Boolean) -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -33,6 +35,7 @@ class ChatAdapter(
         const val T_SYSTEM = 1
         const val T_ME = 2
         const val T_OTHER = 3
+        const val T_ART = 4
 
         /** 比这个间隔久才插一条时间 */
         private const val TIME_GAP = 5 * 60.0
@@ -70,6 +73,19 @@ class ChatAdapter(
 
         fun initial(name: String): String =
             name.trim().take(1).uppercase(Locale.getDefault()).ifEmpty { "?" }
+
+        fun sizeText(n: Long): String = when {
+            n < 1024 -> "$n B"
+            n < 1048576 -> "%.1f KB".format(n / 1024.0)
+            else -> "%.1f MB".format(n / 1048576.0)
+        }
+
+        fun kindLabel(ctx: android.content.Context, kind: String): String = when (kind) {
+            "command_output" -> ctx.getString(R.string.artifact_kind_command)
+            "file_change" -> ctx.getString(R.string.artifact_kind_file)
+            "tool_result" -> ctx.getString(R.string.artifact_kind_tool)
+            else -> ctx.getString(R.string.artifact_kind_upload)
+        }
 
         private val HM = SimpleDateFormat("HH:mm", Locale.getDefault())
         private val MD = SimpleDateFormat("M月d日 HH:mm", Locale.getDefault())
@@ -179,6 +195,7 @@ class ChatAdapter(
     }
 
     private fun typeFor(m: Msg): Int = when {
+        m.isArtifact -> T_ART
         m.kind == "system" -> T_SYSTEM
         m.mine -> T_ME
         else -> T_OTHER
@@ -296,6 +313,7 @@ class ChatAdapter(
             T_TIME -> TimeVH(inf.inflate(R.layout.item_time, parent, false))
             T_SYSTEM -> SystemVH(inf.inflate(R.layout.item_msg_system, parent, false))
             T_ME -> MsgVH(inf.inflate(R.layout.item_msg_me, parent, false), mine = true)
+            T_ART -> ArtVH(inf.inflate(R.layout.item_artifact, parent, false))
             else -> MsgVH(inf.inflate(R.layout.item_msg_other, parent, false), mine = false)
         }
     }
@@ -337,6 +355,28 @@ class ChatAdapter(
         when (holder) {
             is TimeVH -> holder.text.text = fmtTime(row.ts)
             is SystemVH -> holder.text.text = row.msg?.content.orEmpty()
+            is ArtVH -> {
+                val m = row.msg ?: return
+                holder.avatar.text = initial(m.sender)
+                holder.avatar.backgroundTintList = ColorStateList.valueOf(colorFor(m.sender))
+                val a = m.artifact
+                if (a == null || a.id.isEmpty()) {
+                    holder.name.text = holder.itemView.context.getString(R.string.artifact_expired)
+                    holder.meta.text = ""
+                    holder.download.visibility = View.GONE
+                    holder.preview.visibility = View.GONE
+                    return
+                }
+                holder.name.text = a.name
+                val ctx = holder.itemView.context
+                holder.meta.text = listOfNotNull(
+                    kindLabel(ctx, a.kind), sizeText(a.size),
+                    a.agentId.ifBlank { null },
+                ).joinToString(" · ")
+                holder.download.setOnClickListener { onArtifact(a, false) }
+                holder.preview.visibility = if (a.previewable) View.VISIBLE else View.GONE
+                holder.preview.setOnClickListener { onArtifact(a, true) }
+            }
             is MsgVH -> {
                 val m = row.msg ?: return
                 holder.avatar.text = initial(m.sender)
@@ -397,7 +437,7 @@ class ChatAdapter(
                 h.rich.addView(MdRender.textView(ctx, MdRender.span(body)))
             }
         }
-        if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps))
+        if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps, onArtifact))
     }
 
     /** 要不要折叠。行数和字数任一超了就算长——两种长法不一样，见 FOLD_CHARS 的注释 */
@@ -448,6 +488,14 @@ class ChatAdapter(
 
     class SystemVH(v: View) : RecyclerView.ViewHolder(v) {
         val text: TextView = v.findViewById(R.id.text)
+    }
+
+    class ArtVH(v: View) : RecyclerView.ViewHolder(v) {
+        val avatar: TextView = v.findViewById(R.id.avatar)
+        val name: TextView = v.findViewById(R.id.artName)
+        val meta: TextView = v.findViewById(R.id.artMeta)
+        val download: TextView = v.findViewById(R.id.artDownload)
+        val preview: TextView = v.findViewById(R.id.artPreview)
     }
 
     class MsgVH(v: View, mine: Boolean) : RecyclerView.ViewHolder(v) {

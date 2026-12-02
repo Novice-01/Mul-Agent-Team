@@ -110,6 +110,18 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 .md th{background:#f6f8fa;font-weight:600}
 
 /* 原文 / 过程折叠 */
+/* 产物卡片。和气泡区分开：这不是一段话，是一个能拿下来的东西。 */
+.artcard{min-width:210px;max-width:320px;background:#fff;border:1px solid #e6e8ec;
+  border-radius:12px;padding:10px 12px;box-shadow:0 0 0 1px rgba(0,0,0,.02)}
+.msg.me .artcard{background:var(--qq);border-color:transparent;color:#fff}
+.msg.me .artcard .artmeta{color:#dbeaf7}
+.msg.me .artcard a{color:#fff}
+.artcard .artname{font-size:14px;font-weight:600;word-break:break-all}
+.artcard .artmeta{font-size:11.5px;color:#8a8f99;margin-top:3px}
+.artcard .artacts{display:flex;gap:14px;margin-top:8px}
+.artcard a,.artlinks a{color:#1a7fd4;text-decoration:none;font-size:12px}
+.artlinks{margin-top:6px;display:flex;flex-wrap:wrap;gap:10px}
+
 .msg .acts{display:flex;gap:8px;margin-top:4px;padding-left:2px}
 .msg .acts button{border:0;background:transparent;color:#9aa0a8;font-size:11.5px;
   padding:2px 0;cursor:pointer}
@@ -356,12 +368,80 @@ function addTimeSep(ts, ref){
   list.insertBefore(d, ref || null);
 }
 
+/* 产物：文件本体不进 WS 帧，消息里只有 id。下载走同一套鉴权。 */
+const INLINE_MIME = ['text/plain','application/json','text/markdown','text/csv'];
+function sizeText(n){
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function artifactHref(a, inline){
+  return '/api/artifacts/' + encodeURIComponent(a.id)
+    + '?token=' + encodeURIComponent(TOKEN) + (inline ? '&inline=1' : '');
+}
+function artifactLinks(atts){
+  const box = document.createElement('div');
+  box.className = 'artlinks';
+  for (const a of (atts || [])) {
+    if (!a || !a.id) continue;
+    const l = document.createElement('a');
+    l.href = artifactHref(a, false);
+    l.textContent = '↓ ' + (a.name || '附件') + '（' + sizeText(a.size) + '）';
+    box.appendChild(l);
+  }
+  return box;
+}
+function artifactCard(a){
+  const card = document.createElement('div');
+  card.className = 'artcard';
+  if (!a || !a.id) { card.textContent = '产物已失效'; return card; }
+  const nm = document.createElement('div');
+  nm.className = 'artname';
+  nm.textContent = (a.name || '附件');
+  const meta = document.createElement('div');
+  meta.className = 'artmeta';
+  const kind = {command_output:'命令输出', file_change:'文件', tool_result:'工具结果',
+                upload:'文件'}[a.kind] || '产物';
+  meta.textContent = kind + ' · ' + sizeText(a.size)
+    + (a.agent_id ? ' · ' + a.agent_id : '');
+  const acts = document.createElement('div');
+  acts.className = 'artacts';
+  const dl = document.createElement('a');
+  dl.href = artifactHref(a, false);
+  dl.textContent = '下载';
+  acts.appendChild(dl);
+  if (INLINE_MIME.indexOf(a.mime) >= 0) {
+    const pv = document.createElement('a');
+    pv.href = artifactHref(a, true);
+    pv.target = '_blank';
+    pv.rel = 'noopener';
+    pv.textContent = '预览';
+    acts.appendChild(pv);
+  }
+  card.appendChild(nm); card.appendChild(meta); card.appendChild(acts);
+  return card;
+}
+
 /* ref 非空时插到它前面（加载更早用），否则照常追加到末尾 */
 function makeMsg(m, ref){
   if (nodes.has(m.id)) return nodes.get(m.id);
   addTimeSep(m.ts || Date.now() / 1000, ref);
 
   const el = document.createElement('div');
+
+  // 产物消息不是气泡：它代表一个能下载的东西，样式和交互都该说明这一点
+  if (m.kind === 'artifact') {
+    el.className = 'msg ' + (m.sender === 'me' ? 'me' : 'agent');
+    const col = document.createElement('div');
+    col.className = 'col';
+    col.appendChild(artifactCard((parseMeta(m) || {}).artifact));
+    el.appendChild(col);
+    list.insertBefore(el, ref || null);
+    nodes.set(m.id, el);
+    if (atBottom) stick();
+    return el;
+  }
 
   if (m.kind === 'system') {
     el.className = 'sys';
@@ -544,6 +624,9 @@ function renderSteps(steps){
       d.textContent = s.detail;
       line.appendChild(d);
     }
+    // 完整输出/变更文件落盘后，步骤里只留一个入口，不把几 MB 内容塞进消息
+    if (s.artifact) line.appendChild(artifactLinks([s.artifact]));
+    if (s.artifacts && s.artifacts.length) line.appendChild(artifactLinks(s.artifacts));
     det.appendChild(line);
   }
   return det;

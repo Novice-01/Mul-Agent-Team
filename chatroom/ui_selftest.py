@@ -291,6 +291,33 @@ async def run() -> None:
         check("视点没被带回底部", older["top"] > older["beforeTop"] + 500, True)
         check("没有更多时入口收起", older["hidden"], True)
 
+        # 7. 产物卡片：消息里只有 id，下载链接带 token；二进制不给「预览」
+        card = await page.eval("""
+        (() => {
+          makeMsg({id: 99003, ts: Date.now()/1000, sender: 'codex', kind: 'artifact',
+                   content: '报告.txt · 1 KB',
+                   meta: {artifact: {id: 'abc123', name: '报告.txt', mime: 'text/plain',
+                                     size: 1024, kind: 'upload', agent_id: 'codex'}}});
+          const el = nodes.get(99003);
+          const card = el.querySelector('.artcard');
+          const links = [...card.querySelectorAll('a')];
+          const steps = renderSteps([{type: 'command', title: '$ make', detail: 'ok',
+            artifact: {id: 's1', name: 'out.txt', size: 20}}]);
+          return {
+            card: !!card,
+            name: card && card.querySelector('.artname').textContent,
+            href: links[0] && links[0].getAttribute('href'),
+            labels: links.map(a => a.textContent),
+            stepLink: !!steps.querySelector('.artlinks a'),
+          };
+        })()
+        """)
+        check("产物渲染成卡片", card["card"], True)
+        check("卡片显示文件名", card["name"], "报告.txt")
+        check("下载地址带 token", "token=" in (card["href"] or ""), True)
+        check("纯文本给预览按钮", "预览" in card["labels"], True)
+        check("步骤里的产物也有下载入口", card["stepLink"], True)
+
 
 def main() -> None:
     if not CHROME:

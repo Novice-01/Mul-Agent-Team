@@ -18,6 +18,8 @@ import json
 import os
 import shutil
 
+import artifacts
+
 PROMPT = "{prompt}"
 SESSION = "{session}"
 DEFAULT_TPL = ["codex", "exec", PROMPT]
@@ -100,10 +102,22 @@ def _clip(s, n: int = 200) -> str:
 
 # 单条步骤最多留这么多字符。整个过程是要塞进 meta 随消息发给手机的，
 # 一条命令输出几万行会把整条消息撑到几 MB，得不偿失。
+# 超出的部分不再直接丢弃，而是落盘成产物，步骤里只留一个附件入口。
 _STEP_DETAIL_MAX = 4000
 
 
-def _step_of(item: dict) -> dict | None:
+def _keep(data: str, name: str, kind: str, ctx: dict) -> dict | None:
+    """把一段较大的内容落盘。失败就当没有附件——不能让它影响 agent 正常干活。"""
+    try:
+        art = artifacts.save(data.encode("utf-8", errors="replace"), name, kind,
+                             task_id=ctx.get("task_id"), agent_id=ctx.get("agent_id"))
+        return {"id": art["id"], "name": art["name"], "size": art["size"]}
+    except Exception:
+        return None
+
+
+def _step_of(item: dict, ctx: dict | None = None) -> dict | None:
+    ctx = ctx or {}
     """把 codex 的一个非正文 item 折成一步过程记录。
 
     codex 不同版本的字段名有过变动（command/cmd、output/aggregated_output），
@@ -119,10 +133,16 @@ def _step_of(item: dict) -> dict | None:
         if isinstance(out, list):
             out = "\n".join(str(x) for x in out)
         detail = str(out)
-        if len(detail) > _STEP_DETAIL_MAX:
-            detail = detail[:_STEP_DETAIL_MAX] + "\n…（输出过长，已截断）"
         step = {"type": "command", "title": "$ " + _clip(cmd),
                 "detail": detail, "status": str(item.get("status") or "")}
+        if len(detail) > _STEP_DETAIL_MAX:
+            attach = _keep(detail, f"命令输出-{ctx.get('task_id') or 'task'}.txt",
+                           "command_output", ctx)
+            step["detail"] = (detail[:_STEP_DETAIL_MAX]
+                              + ("\n…（完整输出见附件）" if attach
+                                 else "\n…（输出过长，已截断）"))
+            if attach:
+                step["artifact"] = attach
         code = item.get("exit_code")
         if isinstance(code, int):
             step["exit_code"] = code
@@ -130,6 +150,7 @@ def _step_of(item: dict) -> dict | None:
 
     if t == "file_change":
         lines: list[str] = []
+        paths: list[str] = []
         changes = item.get("changes") or item.get("files") or []
         if isinstance(changes, list):
             for c in changes:
@@ -137,16 +158,43 @@ def _step_of(item: dict) -> dict | None:
                     p = c.get("path") or c.get("file") or ""
                     k = str(c.get("kind") or c.get("change") or "").strip()
                     if p:
+                        paths.append(str(p))
                         lines.append((k + " " + str(p)).strip())
                 elif isinstance(c, str):
+                    paths.append(c)
                     lines.append(c)
         if not lines:
             p = item.get("path") or ""
             if p:
+                paths.append(str(p))
                 lines.append(str(p))
         if not lines:
             return None
-        return {"type": "file", "title": "修改文件", "detail": "\n".join(lines)}
+        step = {"type": "file", "title": "修改文件", "detail": "\n".join(lines)}
+
+        # 「改了哪个文件」只是描述；手机上真正有用的是能把改完的文件拿下来。
+        # 只从 workdir 里读，且必须确认路径没跑到 workdir 外面去。
+        atts: list[dict] = []
+        workdir = os.path.abspath(str(ctx.get("workdir") or ""))
+        for path in dict.fromkeys(paths):
+            try:
+                if not workdir:
+                    break
+                full = os.path.abspath(os.path.join(workdir, path))
+                if os.path.commonpath([full, workdir]) != workdir:
+                    continue
+                if not os.path.isfile(full) or os.path.getsize(full) > artifacts.MAX_BYTES:
+                    continue
+                with open(full, "rb") as f:
+                    art = artifacts.save(f.read(), os.path.basename(full), "file_change",
+                                         task_id=ctx.get("task_id"),
+                                         agent_id=ctx.get("agent_id"))
+                atts.append({"id": art["id"], "name": art["name"], "size": art["size"]})
+            except Exception:
+                continue                 # 文件被删了、正被写、读不动：不影响主流程
+        if atts:
+            step["artifacts"] = atts
+        return step
 
     if t == "reasoning":
         txt = item.get("text") or item.get("summary") or ""
@@ -170,7 +218,14 @@ def _step_of(item: dict) -> dict | None:
                 detail = json.dumps(detail, ensure_ascii=False, indent=2)
             except Exception:
                 detail = str(detail or "")
-        return {"type": "tool", "title": str(title), "detail": detail[:_STEP_DETAIL_MAX]}
+        step = {"type": "tool", "title": str(title), "detail": detail[:_STEP_DETAIL_MAX]}
+        if len(detail) > _STEP_DETAIL_MAX:
+            attach = _keep(detail, f"工具结果-{ctx.get('task_id') or 'task'}.txt",
+                           "tool_result", ctx)
+            if attach:
+                step["detail"] += "\n…（完整结果见附件）"
+                step["artifact"] = attach
+        return step
 
     return None
 
@@ -395,6 +450,13 @@ class DuplexSession:
         msgs: list[str] = []
         err = ""
         steps: list[dict] = []
+        # 产物要能追到「谁、哪条任务」，这两个值由 server 在派活前写到 session 上。
+        # 没有也不报错——测试里直接 new 一个 session 跑是很常见的事。
+        ctx = {
+            "task_id": getattr(self, "task_id", ""),
+            "agent_id": getattr(self, "agent_id", ""),
+            "workdir": (self.cfg or {}).get("workdir") or "",
+        }
         for line in raw.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -418,7 +480,7 @@ class DuplexSession:
                 elif item.get("type") == "error":
                     err = (item.get("message") or "").strip() or err
                 else:
-                    st = _step_of(item)
+                    st = _step_of(item, ctx)
                     if st:
                         steps.append(st)
             elif kind == "turn.failed":

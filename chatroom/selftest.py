@@ -1,6 +1,6 @@
 """端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"，
 外加三条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知、
-长消息往返一个字都不少、历史分页无重无漏。
+长消息往返一个字都不少、历史分页无重无漏、产物上传下载鉴权。
 
 不联网、不动真实数据。运行：
     python selftest.py
@@ -36,6 +36,23 @@ def get(path: str) -> dict:
     req = urllib.request.Request(BASE + path, headers={"x-token": TOKEN})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def meta_of(m: dict) -> dict:
+    v = m.get("meta")
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except Exception:
+            v = {}
+    return v or {}
+
+
+def raw_get(path: str, token: str | None = TOKEN):
+    h = {"x-token": token} if token is not None else {}
+    req = urllib.request.Request(BASE + path, headers=h)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read(), r.headers
 
 
 def task_by_id(tid: str) -> dict:
@@ -88,21 +105,21 @@ def main() -> None:
     )
     try:
         wait_ready(proc)
-        print("[1/10] 服务起来了")
+        print("[1/11] 服务起来了")
 
         h = get("/api/state")
         assert len(h["agents"]) == 3, h
-        print("[2/10] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
+        print("[2/11] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
         r = post("/api/send", {"content": "帮我看看数据目录"})
         assert len(r["tasks"]) == 3, r
-        print("[3/10] 一条消息分发给三个 agent，任务号：",
+        print("[3/11] 一条消息分发给三个 agent，任务号：",
               ", ".join(t["assignee"] for t in r["tasks"]))
 
         pull = post("/api/agents/workbuddy/pull", {})
         assert pull["tasks"], pull
         assert pull["messages"], "拉取应带回我的原话"
-        print("[4/10] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
+        print("[4/11] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
@@ -112,13 +129,13 @@ def main() -> None:
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
-        print("[5/10] 回信已进房间，当前消息发送者：", sorted(set(senders)))
+        print("[5/11] 回信已进房间，当前消息发送者：", sorted(set(senders)))
 
         blocked = post("/api/send", {"content": "rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
         approved = post("/api/send", {"content": "yes"})
         assert approved.get("approved"), approved
-        print("[6/10] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+        print("[6/11] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
 
         # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
         # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
@@ -135,7 +152,7 @@ def main() -> None:
         after = task_by_id(t7["id"])
         assert after["status"] == "queued" and after["assignee"] == "antigravity", after
         assert "旧执行者" not in (after["result"] or ""), after
-        print("[7/10] 改派后旧执行者的回执被拒：", late["ignored"])
+        print("[7/11] 改派后旧执行者的回执被拒：", late["ignored"])
 
         # 通知靠这一帧：气泡内容走 final，但协作式任务根本没有流式气泡，
         # 手机要知道「干完了/挂了」只能听 task_end。
@@ -161,7 +178,7 @@ def main() -> None:
         assert end.get("task") and end.get("agent"), end
         assert end.get("status") in ("done", "failed"), end
         assert isinstance(end.get("seconds"), int), end
-        print("[8/10] 任务结束单独推一帧：", end["agent"], end["status"],
+        print("[8/11] 任务结束单独推一帧：", end["agent"], end["status"],
               f'{end["seconds"]}s', (end.get("text") or "")[:18])
 
         # 长消息：存进去、取出来必须一字不差。
@@ -182,7 +199,7 @@ def main() -> None:
             "tasks": [], "peers": [], "events": [],
         })
         assert long_text not in shown and "还有" in shown and "共" in shown, shown[-300:]
-        print("[9/10] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
+        print("[9/11] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
 
         # 历史分页：游标必须是 id，不是页码——翻的时候房间还在收新消息，
         # 页码会重复/漏项。用 say 灌历史，不建任务，免得自测里起一堆进程。
@@ -209,7 +226,50 @@ def main() -> None:
         assert len(seen) >= 70, len(seen)
         # 参数要能收住，别让客户端一次把整库拉走
         assert len(get("/api/messages?limit=999")["messages"]) <= 100
-        print("[10/10] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
+        print("[10/11] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
+
+        # 产物：文件本体不进 WS 帧，走带鉴权的独立下载接口
+        import base64
+        payload = ("构建报告\n" * 40).encode("utf-8")
+        up = post("/api/artifacts", {
+            "name": "../../../报告.txt",       # 路径必须被剥掉，不让碰文件系统
+            "content": base64.b64encode(payload).decode("ascii"),
+            "agent": "workbuddy", "task_id": t7["id"],
+        })
+        art = up["artifact"]
+        assert art["name"] == "报告.txt" and art["size"] == len(payload), art
+        assert art["kind"] == "upload" and art["agent_id"] == "workbuddy", art
+        assert any(m["kind"] == "artifact" and
+                   (meta_of(m).get("artifact") or {}).get("id") == art["id"]
+                   for m in get("/api/state")["messages"]), "产物消息没进房间"
+
+        body, heads = raw_get(f"/api/artifacts/{art['id']}")
+        assert body == payload, (len(body), len(payload))
+        assert "attachment" in heads.get("Content-Disposition", ""), dict(heads)
+        body2, _ = raw_get(f"/api/artifacts/{art['id']}?inline=1")
+        assert body2 == payload
+        try:
+            raw_get(f"/api/artifacts/{art['id']}", token="wrong")
+            raise AssertionError("没带口令也能下载产物")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401, exc.code
+
+        try:
+            post("/api/artifacts", {"name": "x.txt", "content": "不是 base64!!"})
+            raise AssertionError("非法 base64 被接受了")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400, exc.code
+
+        req = urllib.request.Request(BASE + f"/api/artifacts/{art['id']}",
+                                     method="DELETE", headers={"x-token": TOKEN})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            assert r.status == 200
+        try:
+            raw_get(f"/api/artifacts/{art['id']}")
+            raise AssertionError("删除后还能下载")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 404, exc.code
+        print("[11/11] 产物上传/鉴权下载/删除都通；文件名路径已剥掉")
 
         s = get("/api/state")["stats"]
         print("\n落库统计：", s)

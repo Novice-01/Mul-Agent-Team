@@ -40,6 +40,19 @@ CREATE TABLE IF NOT EXISTS tasks (
     error    TEXT,
     updated  REAL
 );
+-- 产物只存元数据；文件本体在 artifacts/ 目录里，文件名就是 id。
+-- 消息里只带 id，不带内容，WS 帧和重连重放都不会把文件再传一遍。
+CREATE TABLE IF NOT EXISTS artifacts (
+    id       TEXT PRIMARY KEY,
+    ts       REAL NOT NULL,
+    name     TEXT NOT NULL,
+    mime     TEXT NOT NULL,
+    size     INTEGER NOT NULL,
+    kind     TEXT NOT NULL,
+    task_id  TEXT,
+    agent_id TEXT,
+    path     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     ts       REAL NOT NULL,
@@ -170,6 +183,42 @@ def recent_messages(limit: int = 60) -> list:
     with conn() as c:
         rows = c.execute("SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def add_artifact(meta: dict) -> dict:
+    with conn() as c:
+        c.execute(
+            "INSERT INTO artifacts(id,ts,name,mime,size,kind,task_id,agent_id,path) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (meta["id"], meta["ts"], meta["name"], meta["mime"], meta["size"],
+             meta["kind"], meta.get("task_id"), meta.get("agent_id"), meta["path"]),
+        )
+    return meta
+
+
+def get_artifact(aid: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone()
+    return dict(r) if r else None
+
+
+def list_artifacts(limit: int = 50, task_id: str | None = None) -> list:
+    with conn() as c:
+        if task_id:
+            rows = c.execute(
+                "SELECT * FROM artifacts WHERE task_id=? ORDER BY ts DESC LIMIT ?",
+                (task_id, limit),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM artifacts ORDER BY ts DESC LIMIT ?", (limit,)
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def remove_artifact(aid: str) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM artifacts WHERE id=?", (aid,))
 
 
 def messages_before(before_id: int, limit: int = 60) -> tuple[list, bool]:
