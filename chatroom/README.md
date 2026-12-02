@@ -486,7 +486,10 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 
 1. **Antigravity 不会自己醒**。它没有后台进程，只有你在会话里说话（或调 `room_pull`）时才动。调度器能做的只是催办和改派。
 2. **WorkBuddy 有 1 分钟级延迟**，取决于自动化周期。
-3. **不发系统推送**。锁屏收不到"完成"提醒。要的话在 `run_duplex` 结束时加一行企业微信 webhook，`wecom-bridge/` 里有现成的。
+3. **没有系统推送**。安卓端能收到「任务结束」通知，但靠的是 App 自己那条 WebSocket
+   + 前台服务，不是 FCM——服务端在家里电脑上，没有 Google 的推送通道。所以：
+   App 在后台（或锁屏）能提醒，**进程被划掉之后就收不到**。要真正的离线推送，
+   得接企业微信/钉钉的 webhook，`wecom-bridge/` 里有现成的。
 4. **公网暴露 = 公网可执行**。token 必须够长，别用弱口令。
 5. **改派会丢上下文**。任务从 Antigravity 改派给 Codex 时，Codex 拿到的只有任务描述，看不到 Antigravity 那边的中间过程。所以关键任务别指望改派。
 
@@ -495,7 +498,7 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 ```bat
 python selftest.py            :: HTTP：分发、拉取、回信、危险拦截
 python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
-python scheduler_selftest.py  :: 调度器：催办与超时改派
+python scheduler_selftest.py  :: 调度器：催办、超时改派、领走不回音判负
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
 python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验

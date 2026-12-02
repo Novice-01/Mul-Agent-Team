@@ -44,6 +44,12 @@ class ServerConfig(context: Context) {
             if (value.isBlank()) secure.remove(KEY_DEVICE_TOKEN) else secure.put(KEY_DEVICE_TOKEN, value.trim())
         }
 
+    /** 后台保持连接：前台服务挂着 WS，任务跑完才能弹通知。
+    关掉之后 App 一退到后台就断开，省电，但也收不到提醒。 */
+    var keepAlive: Boolean
+        get() = sp.getBoolean(KEY_KEEP_ALIVE, true)
+        set(value) = sp.edit().putBoolean(KEY_KEEP_ALIVE, value).apply()
+
     /** 真正发给服务端的口令。Tailscale 模式下为空，不往 URL、不往 header 里塞 */
     val effectiveToken: String get() = if (useTailscale || useEmbeddedTs) "" else token
 
@@ -64,6 +70,7 @@ class ServerConfig(context: Context) {
         private const val KEY_EMBEDDED_TS = "use_embedded_ts"
         private const val KEY_SERVER_EMAIL = "server_tailnet_email"
         private const val KEY_DEVICE_TOKEN = "device_token"
+        private const val KEY_KEEP_ALIVE = "keep_alive"
 
         /** 补协议、去尾部斜杠，让「192.168.1.5:8090」这种也能直接用 */
         fun normalize(raw: String): String {

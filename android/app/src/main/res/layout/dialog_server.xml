@@ -47,6 +47,25 @@
             android:textColor="@color/ink"
             android:textSize="13sp" />
 
+        <CheckBox
+            android:id="@+id/cbKeepAlive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:buttonTint="@color/brand"
+            android:text="@string/keepalive_label"
+            android:textColor="@color/ink"
+            android:textSize="13sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:lineSpacingExtra="3dp"
+            android:text="@string/keepalive_hint"
+            android:textColor="@color/sub"
+            android:textSize="12sp" />
+
         <TextView
             android:id="@+id/tsStatus"
             android:layout_width="match_parent"

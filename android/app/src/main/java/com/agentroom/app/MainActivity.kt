@@ -1,8 +1,11 @@
 package com.agentroom.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -56,6 +59,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private var connected = false
     private var bootstrapped = false
     private var panelOpen = false
+    private var resumed = false
+    private var askedNotif = false
 
     private var embeddedTs: EmbeddedTailscale? = null
     private var lastTsStatus: EmbeddedTailscale.Status? = null
@@ -87,18 +92,51 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     override fun onStart() {
         super.onStart()
-        if (prefs.configured) client.start()
+        if (!prefs.configured) return
+        if (prefs.keepAlive) {
+            askNotificationPermission()
+            KeepAliveService.start(this)
+        }
+        client.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        Notifier.clearTasks(this)   // 人已经看见会话了，通知栏别再留着
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
-        client.stop()
+        // 开着后台保活就不能断：断了就收不到「干完了」，前台服务也白挂。
+        // 关掉保活就照旧——退到后台即断开，省电。
+        if (!prefs.keepAlive) client.stop()
     }
 
     override fun onDestroy() {
+        // 连接归 Activity 所有：它没了就一起收掉，不能留一条「正在保持连接」
+        // 的通知挂在通知栏里，其实什么也没连着。
+        client.stop()
+        KeepAliveService.stop(this)
+        Notifier.clearTasks(this)
         embeddedTs?.stop()
         embeddedTs = null
         super.onDestroy()
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED
+        ) return
+        if (askedNotif) return
+        askedNotif = true
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
     }
 
     // ------------------------------------------------------------ 应用内 Tailscale
@@ -259,6 +297,13 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val stick = atBottom()
         adapter.finish(id, text, fmt, steps)
         if (stick) scrollToBottom()
+    }
+
+    override fun onTaskEnd(agent: String, status: String, text: String, task: String) {
+        // 正看着屏幕就不用响了：聊天窗里已经在刷，通知只会多一次打扰。
+        if (resumed) return
+        val name = agents.firstOrNull { it.id == agent }?.name ?: agent
+        Notifier.taskEnd(this, name, status, text, task)
     }
 
     override fun onAgents(agents: List<Agent>) {
@@ -434,6 +479,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val token = view.findViewById<EditText>(R.id.inputToken)
         val cbTs = view.findViewById<android.widget.CheckBox>(R.id.cbTailscale)
         val cbEmbedded = view.findViewById<android.widget.CheckBox>(R.id.cbEmbeddedTs)
+        val cbKeepAlive = view.findViewById<android.widget.CheckBox>(R.id.cbKeepAlive)
         val tokenBox = view.findViewById<View>(R.id.tokenBox)
         val help = view.findViewById<TextView>(R.id.helpText)
         val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
@@ -449,6 +495,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
         token.setText(prefs.token)
         cbTs.isChecked = prefs.useTailscale
         cbEmbedded.isChecked = prefs.useEmbeddedTs
+        cbKeepAlive.isChecked = prefs.keepAlive
+        // 勾上就当场要权限：等到任务跑完才要，那会儿人早就不在设置页了
+        cbKeepAlive.setOnCheckedChangeListener { _, checked -> if (checked) askNotificationPermission() }
         emailInput.setText(prefs.expectedServerEmail)
 
         fun syncTsUi() {
@@ -523,6 +572,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     cbTs.isChecked != prefs.useTailscale ||
                     cbEmbedded.isChecked != prefs.useEmbeddedTs
                 prefs.save(u, token.text.toString(), cbTs.isChecked, cbEmbedded.isChecked)
+                prefs.keepAlive = cbKeepAlive.isChecked
+                if (cbKeepAlive.isChecked) KeepAliveService.start(this) else KeepAliveService.stop(this)
                 if (cbEmbedded.isChecked) ensureEmbeddedTs() else {
                     appliedProxyPort = 0
                     embeddedTs?.stop()

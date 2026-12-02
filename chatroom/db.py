@@ -200,6 +200,54 @@ def get_task(tid: str) -> dict | None:
     return dict(r) if r else None
 
 
+# 这几个状态不再接受新的结果。blocked 不在里面：它是「等人批准」，批准后还会继续跑。
+_TERMINAL = ("done", "failed", "canceled")
+
+
+def finish_task(tid: str, agent_id: str, status: str,
+                result: str | None = None, error: str | None = None) -> tuple[bool, str]:
+    """交结果。只有「当前负责人」能改任务状态，返回 (是否采纳, 原因)。
+
+    为什么不能直接 set_task：任务会被改派（手动点改派、或者超时转给兜底成员），
+    而原执行者手里那一份迟早也会跑完并把结果交回来。直接覆盖的话最后写的人赢——
+    改派方拿到的是一份属于上一个人的结论，同一件事还会被通知两次。
+    所以在写之前先过这道闸：负责人对不上、或者已经在终态，就只留消息、不改状态。
+    """
+    with conn() as c:
+        r = c.execute("SELECT status, assignee FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not r:
+            return False, "no_such_task"
+        cur_status, cur_assignee = r["status"], r["assignee"]
+        if cur_status in _TERMINAL:
+            if cur_assignee == agent_id:
+                return False, f"already_{cur_status}"
+            return False, f"superseded_by_{cur_assignee}"
+        if cur_assignee and cur_assignee != agent_id:
+            return False, f"reassigned_to_{cur_assignee}"
+        c.execute(
+            "UPDATE tasks SET status=?,result=COALESCE(?,result),error=COALESCE(?,error),updated=? WHERE id=?",
+            (status, result, error, time.time(), tid),
+        )
+    return True, ""
+
+
+def stale_running(seconds: float) -> list:
+    """领走太久、又没有回音的任务。
+
+    协作式 agent 拿走任务后如果崩了、被关了、或者压根没再调 room_done，
+    状态会一直停在 running。没有这道兜底，手机上看就是永远「运行中」，
+    而且改派逻辑只处理 queued，永远不会来救它。
+    """
+    cutoff = time.time() - seconds
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM tasks WHERE status='running' AND COALESCE(updated, ts) < ? "
+            "ORDER BY ts ASC LIMIT 20",
+            (cutoff,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def queued_tasks_for(agent: str, limit: int = 5) -> list:
     """只给「还没被取走」的任务。
 

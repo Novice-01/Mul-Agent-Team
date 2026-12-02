@@ -100,7 +100,7 @@ def validate(cfg: dict) -> list[str]:
         if not isinstance(sched, dict):
             errs.append("scheduler 必须是对象")
         else:
-            for k in ("tick", "nudge_after", "reassign_after", "offline_after"):
+            for k in ("tick", "nudge_after", "reassign_after", "offline_after", "stale_after"):
                 v = sched.get(k)
                 if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
                     errs.append(f"scheduler.{k} 必须是非负整数")

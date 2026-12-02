@@ -23,6 +23,8 @@ interface RoomListener {
     fun onMessage(m: Msg)
     fun onChunk(id: Long, text: String)
     fun onFinal(id: Long, text: String, fmt: String, steps: List<Step>)
+    /** 任务结束（干完 / 失败 / 被判超时）。App 不在前台时用它发通知。 */
+    fun onTaskEnd(agent: String, status: String, text: String, task: String)
     fun onAgents(agents: List<Agent>)
     /** 连接状态文案：已连接 / 连接断开，正在重连… */
     fun onStatus(text: String, connected: Boolean)
@@ -205,6 +207,15 @@ class RoomClient(baseUrl: String, token: String,
                 // 传数组进去只会得到空列表——之前「执行过程」在安卓端一直是空的就为这个。
                 val steps = Json.stepList(o.optJSONArray("steps"))
                 post { listener?.onFinal(id, t, fmt, steps) }
+            }
+            "task_end" -> {
+                // 单独一帧，不和 final 混：协作式任务根本没有流式气泡，
+                // 只有这一帧能告诉手机「结束了，该提醒人」。
+                val agent = o.optString("agent")
+                val status = o.optString("status", "done").ifEmpty { "done" }
+                val text = o.optString("text")
+                val task = o.optString("task")
+                post { listener?.onTaskEnd(agent, status, text, task) }
             }
             "agents" -> {
                 val agents = Json.agents(o.optJSONArray("data"))

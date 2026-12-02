@@ -34,7 +34,8 @@
     "nudge_after": 180,
     "reassign_after": 900,
     "offline_after": 300,
-    "fallback": "codex"
+    "fallback": "codex",
+    "stale_after": 1800
   },
   "drivers": {
     "antigravity": {

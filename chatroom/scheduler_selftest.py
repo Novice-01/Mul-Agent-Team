@@ -1,4 +1,4 @@
-"""验证调度器：催办 → 超时改派。
+"""验证调度器：催办 → 超时改派 → 领走后不回音判负。
 
 把 nudge_after / reassign_after 调到几秒，模拟"WorkBuddy 一直不来取"的情况。
 
@@ -60,7 +60,9 @@ def main() -> None:
             "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cooperative"},
             "require_approval": False,
             "scheduler": {"enabled": True, "tick": 1, "nudge_after": 3,
-                          "reassign_after": 7, "offline_after": 300, "fallback": "codex"},
+                          "reassign_after": 7, "offline_after": 300, "fallback": "codex",
+                          # 领走之后没人回音：正常是 30 分钟，测试里压到 3 秒
+                          "stale_after": 3},
         }, f, ensure_ascii=False)
 
     env = dict(os.environ)
@@ -78,19 +80,34 @@ def main() -> None:
                 break
             except Exception:
                 time.sleep(0.3)
-        print("[1/4] 服务端就绪")
+        print("[1/5] 服务端就绪")
 
         post("/api/send", {"content": "/w 整理一下 docs 目录"})
-        print("[2/4] 已给 WorkBuddy 派活，等它来取（它不会来）")
+        print("[2/5] 已给 WorkBuddy 派活，等它来取（它不会来）")
 
         nudged = wait_for(lambda: any("等 workbuddy 领取" in m["content"] for m in messages()), 8)
         assert nudged, "没有产生催办消息"
-        print("[3/4] 超时催办已触发：", next(m["content"] for m in messages() if "等 workbuddy 领取" in m["content"]))
+        print("[3/5] 超时催办已触发：", next(m["content"] for m in messages() if "等 workbuddy 领取" in m["content"]))
 
         reassigned = wait_for(
             lambda: any("已改派给 codex" in m["content"] for m in messages()), 12)
         assert reassigned, "没有产生改派消息"
-        print("[4/4] 超时改派已触发：", next(m["content"] for m in messages() if "已改派给 codex" in m["content"]))
+        print("[4/5] 超时改派已触发：", next(m["content"] for m in messages() if "已改派给 codex" in m["content"]))
+
+        # 领走 ≠ 干完。协作式 agent 崩了/被关了，状态会永远停在 running，
+        # 改派只看 queued 救不了它——没有这道兜底，手机上看到的就是「一直在跑」。
+        r5 = post("/api/send", {"content": "/a 查一下昨天的日志"})
+        t5 = next(t for t in r5["tasks"] if t["assignee"] == "antigravity")
+        post("/api/agents/antigravity/pull", {})
+        stale = wait_for(
+            lambda: any("没有回音" in m["content"] and m["task_id"] == t5["id"]
+                        for m in messages()), 15)
+        assert stale, "领走后一直不回音，没有被判负"
+        with sqlite3.connect(db_path) as c:
+            st5 = c.execute("SELECT status, error FROM tasks WHERE id=?", (t5["id"],)).fetchone()
+        assert st5 and st5[0] == "failed" and "没有回音" in (st5[1] or ""), st5
+        print("[5/5] 领走后不回音被判负：", next(m["content"] for m in messages()
+                                          if m["task_id"] == t5["id"] and "没有回音" in m["content"]))
 
         with sqlite3.connect(db_path) as c:
             rows = c.execute("SELECT assignee, status FROM tasks").fetchall()

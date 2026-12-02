@@ -130,8 +130,13 @@ def main() -> None:
                               {"status": "working", "activity": args.text, "task_id": args.task}),
                          ensure_ascii=False))
     elif args.cmd == "done":
-        print(json.dumps(call(cfg, f"/api/agents/{args.agent}/done",
-                              {"result": args.result, "task_id": args.task}), ensure_ascii=False))
+        r = call(cfg, f"/api/agents/{args.agent}/done",
+                 {"result": args.result, "task_id": args.task})
+        print(json.dumps(r, ensure_ascii=False))
+        # ok=false 不是错误，是「这条任务已经不归你了」——退出码保持 0，
+        # 但要在 stderr 说清楚，脚本/模型才不会以为交成功了。
+        if r.get("ok") is False:
+            print(f"[没采纳] {r.get('message') or r.get('ignored')}", file=sys.stderr)
 
 
 if __name__ == "__main__":

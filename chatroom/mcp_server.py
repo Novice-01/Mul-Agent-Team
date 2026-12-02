@@ -66,8 +66,13 @@ def room_status(activity: str, task_id: str = "") -> str:
 def room_done(task_id: str, result: str) -> str:
     """报告任务完成，结果会自动发到聊天室。"""
     def _do():
-        agent_client.call(CFG, f"/api/agents/{AGENT}/done",
-                          {"task_id": task_id, "result": result})
+        r = agent_client.call(CFG, f"/api/agents/{AGENT}/done",
+                              {"task_id": task_id, "result": result})
+        if r.get("ok") is False:
+            # 任务被改派或已经结束：结果还在房间里，但状态没改。得如实告诉它，
+            # 否则模型会以为「我交完了」，下次 pull 又看到同一条会再干一遍。
+            return ("结果没被采纳：" + str(r.get("message") or r.get("ignored") or "")
+                    + "。这条任务不用再提交了。")
         return "已提交结果"
     return _safe(_do)
 

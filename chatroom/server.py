@@ -57,6 +57,8 @@ DEFAULT_CFG = {
         "nudge_after": 180,
         "reassign_after": 900,
         "offline_after": 300,
+        # 领走后多久没回音算失败。改派只救 queued，running 卡住只能靠这道兜底。
+        "stale_after": 1800,
         "fallback": "codex",
     },
 }
@@ -219,6 +221,25 @@ async def broadcast(payload: dict) -> None:
             dead.append(ws)
     for ws in dead:
         HUB.discard(ws)
+
+
+async def announce_task_end(tid: str, agent_id: str, status: str, text: str,
+                            seconds: float | None = None) -> None:
+    """单独一帧「任务结束了」，只给客户端做提醒用。
+
+    不复用 final 帧：final 是「替换气泡内容」，客户端拿它渲染 markdown；
+    通知要的是「谁、成没成、跑了多久、一句话摘要」，而且协作式任务根本没有
+    流式气泡。两件事放在一帧里，前端迟早要猜这个 final 到底是不是终点。
+    """
+    task = db.get_task(tid) or {}
+    if seconds is None:
+        seconds = max(0.0, time.time() - float(task.get("ts") or time.time()))
+    await broadcast({
+        "type": "task_end", "task": tid, "agent": agent_id, "status": status,
+        # 摘要只留一行：通知栏放不下整段，也没必要
+        "text": (text or "").strip()[:400],
+        "seconds": int(seconds),
+    })
 
 
 def _client_host(request) -> str:
@@ -398,15 +419,26 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     db.set_message_content(stream_msg["id"], text, fmt,
                            meta={"stream": False, "steps": steps} if steps
                            else {"stream": False})
-    db.set_task(tid, "done" if ok else "failed", result=text if ok else None,
-                error=None if ok else text)
+    # 跑的过程中任务可能已经被改派（面板手动改、或者被判超时），这时候结果只
+    # 作为一条普通消息留着，不该把别人正在做的任务改成「完成」。
+    accepted, why = db.finish_task(tid, agent_id, "done" if ok else "failed",
+                                   result=text if ok else None,
+                                   error=None if ok else text)
+    status = ("done" if ok else "failed") if accepted else "superseded"
     db.set_agent(agent_id, "idle", "")
-    db.add_event(agent_id, tid, "task_done" if ok else "task_failed", {"chars": len(text)})
+    if accepted:
+        db.add_event(agent_id, tid, "task_done" if ok else "task_failed", {"chars": len(text)})
+    else:
+        db.add_event(agent_id, tid, "done_ignored", {"reason": why})
+        log_note(f"{agent_id} 的 {tid} 结果没被采纳（{why}），只留了消息", "WARNING")
     if not ok:
         log_note(f"{agent_id} 执行 {tid} 失败：{text[:160]}", "WARNING")
     await broadcast({"type": "final", "id": stream_msg["id"], "text": text,
                      "fmt": fmt, "steps": steps,
-                     "task": tid, "status": "done" if ok else "failed"})
+                     "task": tid, "agent": agent_id, "status": status})
+    if accepted:
+        await announce_task_end(tid, agent_id, status, text,
+                                seconds=time.time() - float(task.get("ts") or time.time()))
     await broadcast({"type": "agents", "data": db.agents()})
 
 
@@ -457,6 +489,28 @@ async def scheduler_tick() -> None:
         if last and now - last > SCHED["offline_after"] and a["status"] != "offline":
             db.set_agent(a["id"], "offline", "")
             await broadcast({"type": "agents", "data": db.agents()})
+
+    # 领走就再没回音的。协作式 agent 崩了、被关了、或者忘了 room_done，状态会一直
+    # 停在 running；改派逻辑只看 queued，不会来救它。没有这道兜底，手机上看到的
+    # 就是永远「运行中」——远控最怕的就是这种「看着在跑，其实早死了」。
+    stale_after = float(SCHED.get("stale_after", 1800))
+    for t in db.stale_running(stale_after):
+        span = (f"{int(stale_after // 60)} 分钟" if stale_after >= 60
+                else f"{int(stale_after)} 秒")
+        why = f"领走后 {span}没有回音，判定失败"
+        accepted, _ = db.finish_task(t["id"], t.get("assignee") or "", "failed", error=why)
+        if not accepted:
+            continue
+        db.add_event(t.get("assignee"), t["id"], "task_stale", {"after": int(stale_after)})
+        note = db.add_message(
+            "me", "system",
+            f"{t.get('assignee') or '成员'} {why}。可以点重跑，或者改派给别人。",
+            t["id"],
+        )
+        await broadcast({"type": "message", "data": note})
+        await announce_task_end(t["id"], t.get("assignee") or "system", "failed", why,
+                                seconds=now - float(t.get("ts") or now))
+        log_note(f"任务 {t['id']} 超时判负（{t.get('assignee')}）", "WARNING")
 
     for t in db.queued_tasks(50):
         aid = t["assignee"]
@@ -611,14 +665,38 @@ async def done(aid: str, request: Request):
     body = await request.json()
     tid = body.get("task_id")
     result = body.get("result") or ""
-    if tid:
-        db.set_task(tid, "done", result=result, assignee=aid)
-        db.add_event(aid, tid, "task_done", {"chars": len(result)})
+
+    if not tid:
+        msg = db.add_message(aid, "agent", result or "(完成，无输出)")
+        db.set_agent(aid, "idle", "")
+        await broadcast({"type": "message", "data": msg})
+        await broadcast({"type": "agents", "data": db.agents()})
+        return {"ok": True, "id": msg["id"]}
+
+    accepted, why = db.finish_task(tid, aid, "done", result=result)
     msg = db.add_message(aid, "agent", result or "(完成，无输出)", tid)
-    db.set_agent(aid, "idle", "")
     await broadcast({"type": "message", "data": msg})
+
+    if not accepted:
+        # 任务已经不归它了（改派给别人、或者别人先交了）。结果仍然留在房间里，
+        # 看得见、能追；但状态不改，也不发「任务结束」——否则手机通知会互相打脸。
+        db.add_event(aid, tid, "done_ignored", {"reason": why})
+        note = db.add_message(
+            "me", "system",
+            f"{aid} 交回了任务 {tid} 的结果，但这条任务已不归它（{why}），"
+            f"状态没有改。",
+            tid,
+        )
+        await broadcast({"type": "message", "data": note})
+        log_note(f"{aid} 的 {tid} 完成回执被忽略：{why}", "WARNING")
+        return {"ok": False, "ignored": why, "id": msg["id"],
+                "message": "任务已改派或已结束，结果只作为消息保留，任务状态没有改"}
+
+    db.add_event(aid, tid, "task_done", {"chars": len(result)})
+    db.set_agent(aid, "idle", "")
     await broadcast({"type": "agents", "data": db.agents()})
-    return {"ok": True}
+    await announce_task_end(tid, aid, "done", result)
+    return {"ok": True, "id": msg["id"]}
 
 
 @app.post("/api/pair")

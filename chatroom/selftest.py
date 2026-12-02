@@ -1,4 +1,5 @@
-"""端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"。
+"""端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"，
+外加两条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知。
 
 不联网、不动真实数据。运行：
     python selftest.py
@@ -34,6 +35,13 @@ def get(path: str) -> dict:
     req = urllib.request.Request(BASE + path, headers={"x-token": TOKEN})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def task_by_id(tid: str) -> dict:
+    for t in get("/api/panel/tasks?limit=200")["tasks"]:
+        if t["id"] == tid:
+            return t
+    raise AssertionError(f"任务列表里没有 {tid}")
 
 
 def wait_ready(proc: subprocess.Popen, seconds: int = 20) -> None:
@@ -79,21 +87,21 @@ def main() -> None:
     )
     try:
         wait_ready(proc)
-        print("[1/6] 服务起来了")
+        print("[1/8] 服务起来了")
 
         h = get("/api/state")
         assert len(h["agents"]) == 3, h
-        print("[2/6] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
+        print("[2/8] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
         r = post("/api/send", {"content": "帮我看看数据目录"})
         assert len(r["tasks"]) == 3, r
-        print("[3/6] 一条消息分发给三个 agent，任务号：",
+        print("[3/8] 一条消息分发给三个 agent，任务号：",
               ", ".join(t["assignee"] for t in r["tasks"]))
 
         pull = post("/api/agents/workbuddy/pull", {})
         assert pull["tasks"], pull
         assert pull["messages"], "拉取应带回我的原话"
-        print("[4/6] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
+        print("[4/8] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
@@ -103,13 +111,57 @@ def main() -> None:
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
-        print("[5/6] 回信已进房间，当前消息发送者：", sorted(set(senders)))
+        print("[5/8] 回信已进房间，当前消息发送者：", sorted(set(senders)))
 
         blocked = post("/api/send", {"content": "rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
         approved = post("/api/send", {"content": "yes"})
         assert approved.get("approved"), approved
-        print("[6/6] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+        print("[6/8] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+
+        # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
+        # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
+        r7 = post("/api/send", {"content": "整理一下昨天的构建日志"})
+        t7 = next(t for t in r7["tasks"] if t["assignee"] == "workbuddy")
+        pulled7 = post("/api/agents/workbuddy/pull", {})
+        assert any(t["id"] == t7["id"] for t in pulled7["tasks"]), pulled7
+        post(f"/api/panel/tasks/{t7['id']}/action",
+             {"action": "reassign", "to": "antigravity"})
+        late = post("/api/agents/workbuddy/done",
+                    {"task_id": t7["id"], "result": "旧执行者的结论"})
+        assert late.get("ok") is False, late
+        assert "antigravity" in (late.get("ignored") or ""), late
+        after = task_by_id(t7["id"])
+        assert after["status"] == "queued" and after["assignee"] == "antigravity", after
+        assert "旧执行者" not in (after["result"] or ""), after
+        print("[7/8] 改派后旧执行者的回执被拒：", late["ignored"])
+
+        # 通知靠这一帧：气泡内容走 final，但协作式任务根本没有流式气泡，
+        # 手机要知道「干完了/挂了」只能听 task_end。
+        def scenario():
+            import asyncio
+            import websockets
+
+            async def run():
+                url = f"ws://127.0.0.1:{PORT}/ws?token={TOKEN}"
+                async with websockets.connect(url) as ws:
+                    await asyncio.wait_for(ws.recv(), timeout=5)   # bootstrap
+                    await asyncio.to_thread(post, "/api/send", {"content": "跑个短任务"})
+                    deadline = time.time() + 15
+                    while time.time() < deadline:
+                        d = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+                        if d.get("type") == "task_end":
+                            return d
+                raise AssertionError("没等到 task_end 帧")
+
+            return asyncio.run(run())
+
+        end = scenario()
+        assert end.get("task") and end.get("agent"), end
+        assert end.get("status") in ("done", "failed"), end
+        assert isinstance(end.get("seconds"), int), end
+        print("[8/8] 任务结束单独推一帧：", end["agent"], end["status"],
+              f'{end["seconds"]}s', (end.get("text") or "")[:18])
 
         s = get("/api/state")["stats"]
         print("\n落库统计：", s)

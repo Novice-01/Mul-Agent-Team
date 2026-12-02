@@ -73,4 +73,19 @@
     <string name="pair_identity_mismatch">服务端身份不匹配：对端是 %1$s，已拒绝连接</string>
     <string name="pair_need_email">先填服务端 tailnet 邮箱</string>
     <string name="pair_need_code">填入 8 位配对码</string>
+    <!-- 通知与后台保活 -->
+    <string name="keepalive_label">后台保持连接（任务结束会通知）</string>
+    <string name="keepalive_hint">Android 要求常驻一条通知才能后台收消息。关掉它省电，但 App 一退到后台就断开，干完了也不会提醒你。</string>
+    <string name="notif_ch_keep">后台连接</string>
+    <string name="notif_ch_keep_desc">保持和服务端的连接，任务跑完才能通知你</string>
+    <string name="notif_ch_task">任务结束</string>
+    <string name="notif_ch_task_desc">agent 干完、失败或超时时提醒</string>
+    <string name="notif_keep_title">Agent Room</string>
+    <string name="notif_keep_on">正在保持连接，任务跑完会通知你</string>
+    <string name="notif_keep_off">连接暂时断开，正在重连…</string>
+    <string name="notif_task_done">%1$s 完成了</string>
+    <string name="notif_task_failed">%1$s 失败了</string>
+    <string name="notif_task_other">%1$s 结束了</string>
+    <string name="notif_task_done_hint">点开看结果</string>
+    <string name="notif_task_failed_hint">没有拿到结果，点开看看卡在哪</string>
 </resources>
