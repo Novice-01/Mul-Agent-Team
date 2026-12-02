@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 连接页。
+     只有一件事要用户做：点那个主按钮。状态、密码、配对码、诊断全部让位：
+     主按钮按当前状态变成「登录 Tailscale」→「查找我的电脑」→「连接」，
+     其余东西收进下面的「高级设置」。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -13,165 +17,192 @@
         android:paddingEnd="22dp"
         android:paddingBottom="4dp">
 
-        <!-- 只留 Tailscale 一种连法。个人电脑没有域名/公网 IP，填地址这一步没意义。
-             手动地址收进「高级」里：新版 AAR 自动发现；旧包还能手动填。 -->
+        <!-- 状态卡：一句话说清现在到哪一步了 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:id="@+id/tsStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/ts_starting"
+                android:textColor="@color/ink"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/discoverStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/sub"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- 唯一的主按钮，文案随状态变（见 syncPrimary） -->
+        <Button
+            android:id="@+id/btnPrimary"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:layout_marginTop="14dp"
+            android:text="@string/btn_login_ts"
+            android:textAllCaps="false"
+            android:textSize="15sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="@string/login_page_note"
+            android:textColor="@color/sub"
+            android:textSize="12sp" />
+
+        <!-- ------------------------------------------------ 高级 -->
         <TextView
             android:id="@+id/advancedToggle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp"
+            android:layout_marginTop="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
             android:text="@string/advanced_toggle"
             android:textColor="@color/brand"
             android:textSize="13sp" />
 
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/urlBox"
+        <LinearLayout
+            android:id="@+id/advancedGroup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="@string/hint_url"
-            android:visibility="gone"
-            app:helperText="@string/hint_url_note">
+            android:orientation="vertical"
+            android:visibility="gone">
 
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputUrl"
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/urlBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textUri"
-                android:maxLines="1" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:hint="@string/hint_url"
+                app:helperText="@string/hint_url_note">
 
-        <CheckBox
-            android:id="@+id/cbKeepAlive"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:buttonTint="@color/brand"
-            android:text="@string/keepalive_label"
-            android:textColor="@color/ink"
-            android:textSize="13sp" />
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/inputUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textUri"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:lineSpacingExtra="3dp"
-            android:text="@string/keepalive_hint"
-            android:textColor="@color/sub"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/tsStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textColor="@color/sub"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnTsLogin"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/ts_login_button"
-            android:textAllCaps="false" />
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/serverEmailBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:hint="@string/hint_server_email">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputServerEmail"
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/serverEmailBox"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textEmailAddress"
-                android:maxLines="1" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:layout_marginTop="6dp"
+                android:hint="@string/hint_server_email">
 
-        <Button
-            android:id="@+id/btnDiscover"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/discover_button"
-            android:textAllCaps="false" />
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/inputServerEmail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textEmailAddress"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
 
-        <TextView
-            android:id="@+id/discoverStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:lineSpacingExtra="2dp"
-            android:textColor="@color/sub"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnUpdate"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="@string/update_check"
-            android:textAllCaps="false" />
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/pairCodeBox"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:hint="@string/hint_pair_code">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/inputPairCode"
+            <Button
+                android:id="@+id/btnDiscover"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:inputType="textCapCharacters"
-                android:maxLength="8"
-                android:maxLines="1" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:layout_marginTop="6dp"
+                android:text="@string/discover_button"
+                android:textAllCaps="false" />
 
-        <Button
-            android:id="@+id/btnPair"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/pair_button"
-            android:textAllCaps="false" />
+            <CheckBox
+                android:id="@+id/cbKeepAlive"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:buttonTint="@color/brand"
+                android:text="@string/keepalive_label"
+                android:textColor="@color/ink"
+                android:textSize="13sp" />
 
-        <TextView
-            android:id="@+id/pairHint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/pair_hint"
-            android:textColor="@color/sub"
-            android:textSize="12sp" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/keepalive_hint"
+                android:textColor="@color/sub"
+                android:textSize="12sp" />
 
-        <Button
-            android:id="@+id/btnDiag"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:minHeight="0dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp"
-            android:text="@string/ts_diag_copy"
-            android:textAllCaps="false"
-            android:textSize="12sp" />
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/pairCodeBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="@string/hint_pair_code">
 
-        <TextView
-            android:id="@+id/helpText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:lineSpacingExtra="4dp"
-            android:text="@string/hint_where"
-            android:textColor="@color/sub"
-            android:textSize="12sp" />
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/inputPairCode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textCapCharacters"
+                    android:maxLength="8"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <Button
+                android:id="@+id/btnPair"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/pair_button"
+                android:textAllCaps="false" />
+
+            <TextView
+                android:id="@+id/pairHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/pair_hint"
+                android:textColor="@color/sub"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/update_check"
+                android:textAllCaps="false" />
+
+            <Button
+                android:id="@+id/btnDiag"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:minHeight="0dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:text="@string/ts_diag_copy"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/helpText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:lineSpacingExtra="4dp"
+                android:text="@string/hint_where"
+                android:textColor="@color/sub"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

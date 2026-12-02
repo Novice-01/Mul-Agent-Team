@@ -561,12 +561,12 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun showServerDialog(force: Boolean) {
         val view = layoutInflater.inflate(R.layout.dialog_server, null)
         val url = view.findViewById<EditText>(R.id.inputUrl)
-        val urlBox = view.findViewById<View>(R.id.urlBox)
         val advancedToggle = view.findViewById<TextView>(R.id.advancedToggle)
+        val advancedGroup = view.findViewById<View>(R.id.advancedGroup)
         val cbKeepAlive = view.findViewById<android.widget.CheckBox>(R.id.cbKeepAlive)
         val help = view.findViewById<TextView>(R.id.helpText)
         val tsStatusView = view.findViewById<TextView>(R.id.tsStatus)
-        val btnTsLogin = view.findViewById<android.widget.Button>(R.id.btnTsLogin)
+        val btnPrimary = view.findViewById<android.widget.Button>(R.id.btnPrimary)
         val btnDiscover = view.findViewById<android.widget.Button>(R.id.btnDiscover)
         val discoverStatus = view.findViewById<TextView>(R.id.discoverStatus)
         val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
@@ -574,6 +574,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
         val btnUpdate = view.findViewById<android.widget.Button>(R.id.btnUpdate)
         val btnDiag = view.findViewById<android.widget.Button>(R.id.btnDiag)
+        // 主按钮要能触发「保存并连接」，而对话框是后面才建出来的，先留个引用
+        var dlgRef: AlertDialog? = null
 
         url.setText(prefs.baseUrl)
         cbKeepAlive.isChecked = prefs.keepAlive
@@ -603,6 +605,25 @@ class MainActivity : AppCompatActivity(), RoomListener {
         tsStatusView.visibility = View.VISIBLE
         tsStatusView.text = tsLabel(runCatching { ensureEmbeddedTs().status() }.getOrNull() ?: lastTsStatus)
         discoverStatus.visibility = View.GONE
+
+        // 整个页面只有这一个按钮。它的文案就是「下一步该做什么」：
+        // 没登录→登录，登录了没地址→找电脑，有地址→连接。
+        // 用户不用判断自己现在处于哪一步。
+        fun syncPrimary(s: EmbeddedTailscale.Status?) {
+            val ready = s != null && s.ready && s.proxyPort > 0
+            val hasUrl = !url.text.isNullOrBlank() || prefs.baseUrl.isNotBlank()
+            // 老配置是口令直连、没开内嵌 Tailscale：这种人不需要登录，别给他一个
+            // 「登录 Tailscale」的按钮，直接给「连接」。
+            val direct = !prefs.useEmbeddedTs && prefs.baseUrl.isNotBlank()
+            btnPrimary.text = when {
+                direct || (ready && hasUrl) -> getString(R.string.btn_connect)
+                ready -> getString(R.string.btn_find_server)
+                s?.state == "Starting" -> getString(R.string.status_connecting)
+                else -> getString(R.string.btn_login_ts)
+            }
+            btnPrimary.isEnabled = s?.state != "Starting"
+        }
+        syncPrimary(runCatching { ensureEmbeddedTs().status() }.getOrNull() ?: lastTsStatus)
 
         fun say(msg: String, warn: Boolean = false) {
             discoverStatus.visibility = View.VISIBLE
@@ -692,6 +713,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 btnDiscover.isEnabled = true
                 if (found != null) {
                     url.setText(found)
+                    syncPrimary(st)   // 地址有了，主按钮该变成「连接」
                     say(getString(R.string.discover_ok, found))
                     toast(getString(R.string.discover_ok, found))
                 } else {
@@ -705,13 +727,57 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         }
 
-        // 手动地址收进高级区：默认走自动发现，只有旧包/发现失败才展开
+        // 地址、口令、配对码、诊断全部收进「高级设置」。
+        // 默认界面上只留状态和主按钮，不再让人对着一屏输入框发呆。
         advancedToggle.setOnClickListener {
-            val show = urlBox.visibility != View.VISIBLE
-            urlBox.visibility = if (show) View.VISIBLE else View.GONE
+            val show = advancedGroup.visibility != View.VISIBLE
+            advancedGroup.visibility = if (show) View.VISIBLE else View.GONE
         }
 
-        btnTsLogin.setOnClickListener { ensureEmbeddedTs().login() }
+        fun saveAndConnect(): Boolean {
+            val u = ServerConfig.normalize(url.text.toString())
+            if (u.isEmpty()) {
+                url.error = getString(R.string.err_url_empty)
+                advancedGroup.visibility = View.VISIBLE   // 报错得让人看得见
+                return false
+            }
+            val email = emailInput.text.toString().trim().lowercase()
+            val embedded = prefs.useEmbeddedTs || email.isNotBlank()
+            val changed = u != prefs.baseUrl || embedded != prefs.useEmbeddedTs
+            // 填了邮箱就走内嵌 Tailscale（自动发现）；老口令配置没邮箱，
+            // 保留直连，免得现有用户升级后连不上（高级区给他们留了地址栏）。
+            prefs.useEmbeddedTs = embedded
+            prefs.useTailscale = false
+            if (email.isNotBlank()) prefs.expectedServerEmail = email
+            prefs.baseUrl = u
+            prefs.keepAlive = cbKeepAlive.isChecked
+            if (cbKeepAlive.isChecked) KeepAliveService.start(this) else KeepAliveService.stop(this)
+            if (embedded) ensureEmbeddedTs() else {
+                appliedProxyPort = 0
+                embeddedTs?.stop()
+                embeddedTs = null
+            }
+            dlgRef?.dismiss()
+            if (changed || !bootstrapped) connect() else client.start()
+            return true
+        }
+
+        btnPrimary.setOnClickListener {
+            val ts = ensureEmbeddedTs()
+            val st = runCatching { ts.status() }.getOrNull()
+            // 口令直连的老配置没有「登录」这一步，主按钮就是「连接」
+            if (!prefs.useEmbeddedTs && prefs.baseUrl.isNotBlank()) {
+                saveAndConnect()
+                return@setOnClickListener
+            }
+            when {
+                // 没登录 / 还没起来：同一个入口，login 内部会确保先 start
+                st == null || !st.ready -> ts.login()
+                url.text.isNullOrBlank() && prefs.baseUrl.isBlank() -> runDiscovery(true)
+                else -> saveAndConnect()
+            }
+        }
+
         btnUpdate.setOnClickListener {
             btnUpdate.isEnabled = false
             UpdateChecker(this).check(showUpToDate = true) { msg ->
@@ -783,6 +849,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         var lastDiagAt = 0L
         onTsStatus = { s ->
             tsStatusView.text = tsLabel(s)
+            syncPrimary(s)
             // 登录完 tailnet 把账号邮箱告诉我们了，直接回填，省得用户再去问自己邮箱
             if (emailInput.text.isNullOrBlank() && s.loginName.isNotBlank()) {
                 emailInput.setText(s.loginName)
@@ -808,34 +875,13 @@ class MainActivity : AppCompatActivity(), RoomListener {
         if (!force) builder.setNegativeButton(R.string.cancel, null)
 
         val dlg = builder.create()
+        dlgRef = dlg
         dlg.setCancelable(!force)
         dlg.setOnDismissListener { onTsStatus = null }
         // 自己接管「保存」：地址不合法时不能让对话框关掉
         dlg.setOnShowListener {
             dlg.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                val u = ServerConfig.normalize(url.text.toString())
-                if (u.isEmpty()) {
-                    url.error = getString(R.string.err_url_empty)
-                    return@setOnClickListener
-                }
-                val email = emailInput.text.toString().trim().lowercase()
-                val embedded = prefs.useEmbeddedTs || email.isNotBlank()
-                val changed = u != prefs.baseUrl || embedded != prefs.useEmbeddedTs
-                // 填了邮箱就走内嵌 Tailscale（自动发现）；老口令配置没邮箱，
-                // 保留直连，免得现有用户升级后连不上（高级区给他们留了地址栏）。
-                prefs.useEmbeddedTs = embedded
-                prefs.useTailscale = false
-                if (email.isNotBlank()) prefs.expectedServerEmail = email
-                prefs.baseUrl = u
-                prefs.keepAlive = cbKeepAlive.isChecked
-                if (cbKeepAlive.isChecked) KeepAliveService.start(this) else KeepAliveService.stop(this)
-                if (embedded) ensureEmbeddedTs() else {
-                    appliedProxyPort = 0
-                    embeddedTs?.stop()
-                    embeddedTs = null
-                }
-                dlg.dismiss()
-                if (changed || !bootstrapped) connect() else client.start()
+                saveAndConnect()
             }
         }
         dlg.show()

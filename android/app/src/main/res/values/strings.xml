@@ -6,7 +6,7 @@
     <string name="room_sub_offline">未连接</string>
 
     <string name="setup_title">连接到你的电脑</string>
-    <string name="settings_title">服务器设置</string>
+    <string name="settings_title">连接</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
     <string name="done">好</string>
@@ -15,7 +15,11 @@
     <string name="hint_url_note">一般不用填。自动发现失败时才需要。</string>
     <string name="hint_token">访问口令</string>
     <string name="hint_where">填服务端那台电脑登录 Tailscale 用的邮箱，App 会在同一个 Tailscale 网络（tailnet）里自动找到它。个人电脑不需要域名或公网 IP。</string>
-    <string name="advanced_toggle">手动指定地址（高级）</string>
+    <string name="advanced_toggle">高级设置</string>
+    <string name="login_page_note">登录一次就行，之后打开 App 会自动连上</string>
+    <string name="btn_login_ts">登录 Tailscale</string>
+    <string name="btn_find_server">查找我的电脑</string>
+    <string name="btn_connect">连接</string>
     <string name="discover_button">发现服务端</string>
     <string name="discover_hint">登录 Tailscale 后会自动在 tailnet 里找服务端并连接，不用填地址。</string>
     <string name="discover_no_peers">找到了设备，但 8090 端口没有响应。</string>
