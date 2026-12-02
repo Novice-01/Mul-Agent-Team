@@ -207,6 +207,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
         s.ready -> getString(R.string.ts_ready, s.ips.firstOrNull() ?: s.dnsName)
         s.expired -> getString(R.string.ts_expired)
         s.error.isNotBlank() -> s.error
+        // 卡在认证页十有八九不是「没点授权」，而是到控制平面的连接断了。
+        // 把真正的拨号错误摆出来，别让人一直以为是自己操作的问题。
+        s.authUrl.isNotBlank() && s.dialError.isNotBlank() ->
+            getString(R.string.ts_auth_no_net, s.dialError)
         s.authUrl.isNotBlank() -> getString(R.string.ts_open_browser)
         s.state == "not-started" -> getString(R.string.ts_not_started)
         s.state == "NeedsLogin" -> getString(R.string.ts_waiting)
@@ -736,6 +740,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             sb.append("  login=").append(st.loginName).append('\n')
             sb.append("baseUrl=").append(prefs.baseUrl).append('\n')
             if (st.error.isNotBlank()) sb.append("error=").append(st.error).append('\n')
+            if (st.dialError.isNotBlank()) sb.append("dial_error=").append(st.dialError).append('\n')
             if (st.authUrl.isNotBlank()) sb.append("auth_url=").append(st.authUrl).append('\n')
             sb.append("--- bridge.log ---\n").append(ts.logTail(6000))
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager

@@ -53,6 +53,10 @@ type Snapshot struct {
 	ProxyPort   int      `json:"proxy_port"`
 	Ready       bool     `json:"ready"`
 	Error       string   `json:"error,omitempty"`
+	// DialError 是最近一次宿主网络拨号失败的原因（到控制平面 / DERP）。
+	// 界面在「等待认证」时可以把它显示出来：卡在登录十有八九是网络，
+	// 不是用户没点授权。
+	DialError string `json:"dial_error,omitempty"`
 }
 
 // Bridge  tsnet  HTTP
@@ -65,11 +69,13 @@ type Bridge struct {
 	listener net.Listener
 	port     int
 
-	logMu   sync.Mutex
-	logFile *os.File
-	logBuf  []string
-	err      string
-	starting bool // s.Start() 正在跑：这段时间 server 还是 nil，但状态得报「启动中」
+	logMu       sync.Mutex
+	logFile     *os.File
+	logBuf      []string
+	err         string
+	starting    bool   // s.Start() 正在跑：这段时间 server 还是 nil，但状态得报「启动中」
+	lastDialErr string // 上一次拨号失败的文本，用来给日志去重
+	dialErr     string // 最近一次拨号失败，给界面看
 }
 
 // New dir  App Android  filesDir/tsnet
@@ -125,9 +131,18 @@ func (b *Bridge) Start() (err error) {
 		// netns.Dialer，而 Android 上 netmon 是被降级成静态快照的（没有接口
 		// 信息），构造出来的 dialer 会让所有 host 网络连接失败——连 control
 		// server 和 DERP 都连不上，节点照样起不来。这里直接用系统 dialer。
+		//
+		// 控制平面（controlplane.tailscale.com）的连接也走这个 dialer，
+		// 所以「只拨 IPv4」这件事必须落在这里，见 dialHost 的注释。
+		// 失败要落日志：下次再卡在「等待认证」，看最后几行就知道是哪一步断的。
 		SystemDial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, address)
+			c, err := b.dialHost(ctx, network, address)
+			if err != nil {
+				b.logDialFail(network, address, err)
+			} else {
+				b.clearDialErr()
+			}
+			return c, err
 		},
 	}
 	// 关键：s.Start() 会做网络和磁盘初始化，可能耗时数秒甚至卡住。
@@ -217,8 +232,11 @@ func (b *Bridge) StatusJSON() (out string) {
 	b.mu.Lock()
 	s, port, lastErr, starting := b.server, b.port, b.err, b.starting
 	b.mu.Unlock()
+	b.logMu.Lock()
+	dialErr := b.dialErr
+	b.logMu.Unlock()
 
-	snap := Snapshot{ProxyPort: port, Error: lastErr}
+	snap := Snapshot{ProxyPort: port, Error: lastErr, DialError: dialErr}
 	if s == nil {
 		// 正在 s.Start() 里：报 Starting，让界面显示「启动中」而不是 not-started
 		if starting {
@@ -376,6 +394,95 @@ func (b *Bridge) setupEnv() {
 		}
 	}
 	b.logf("env: HOME=%s TMPDIR=%s", os.Getenv("HOME"), os.Getenv("TMPDIR"))
+}
+
+// dialHost 是给 tsnet 用的宿主网络拨号器：域名只按 A 记录拨，不碰 IPv6。
+//
+// 为什么要管这件事。国内运营商到 controlplane.tailscale.com（Google Cloud）
+// 的 IPv6 大多是「SYN 能过、随后连接被 abort」，日志里就是：
+//
+//	register request: ... read tcp [2408:...]:48620->[2606:b740:49::116]:80:
+//	read: software caused connection abort
+//
+// tailscale 的 machine/register 就架在这条连接上。浏览器里点完授权显示
+// Login successful，控制平面却没法把 node key 送回来——客户端一直
+// loggedIn=false，界面永远停在「在浏览器里完成认证」。更麻烦的是连接已经
+// 建立过，Happy Eyeballs 认为这一路可用，不会主动降到 IPv4，于是一直重试
+// IPv6、一直失败。
+//
+// 所以这里自己把域名拆成 A 记录逐个拨；只有完全查不到 A 记录时才交回默认
+// 行为。IPv6 字面量降不下来，原样拨即可。
+func (b *Bridge) dialHost(ctx context.Context, network, address string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 15 * time.Second}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return d.DialContext(ctx, network, address)
+	}
+	// 已经是 IP 字面量：IPv4 直接拨，IPv6 没有对应的 A 记录可换。
+	if net.ParseIP(host) != nil {
+		return d.DialContext(ctx, network, address)
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil || len(ips) == 0 {
+		// 只有 AAAA 或者 DNS 本身就不通。这条是「为什么还连不上控制平面」
+		// 最直接的证据，只记一次，别让重试把它刷走。
+		if _, seen := dialNote.LoadOrStore(host+"/no-v4", true); !seen {
+			b.logf("dial: %s 没有可用 A 记录（%v），退回默认拨号", host, err)
+		}
+		return d.DialContext(ctx, network, address)
+	}
+	v4net := network
+	switch network {
+	case "tcp":
+		v4net = "tcp4"
+	case "udp":
+		v4net = "udp4"
+	}
+	var lastErr error
+	for _, ip := range ips {
+		c, err := d.DialContext(ctx, v4net, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			if _, seen := dialNote.LoadOrStore(host+"/v4-ok", true); !seen {
+				b.logf("dial: %s 走 IPv4 %s（已绕开 IPv6）", host, ip.String())
+			}
+			return c, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no ipv4 address")
+	}
+	return nil, lastErr
+}
+
+// dialNote 只用来给「探测结论」去重：同一台主机只在第一次成功/失败时记日志，
+// 否则 tailscale 的指数退避几秒钟就能把环形缓冲刷满。
+var dialNote sync.Map
+
+// logDialFail 把拨号失败写进日志，同样的错误只记一次。
+func (b *Bridge) logDialFail(network, address string, err error) {
+	msg := network + " " + address + ": " + err.Error()
+	b.logMu.Lock()
+	dup := msg == b.lastDialErr
+	b.lastDialErr = msg
+	b.dialErr = msg
+	b.logMu.Unlock()
+	if dup {
+		return
+	}
+	b.logf("dial 失败：%s", msg)
+}
+
+// clearDialErr 在拨号恢复后把界面上的告警撤掉。
+func (b *Bridge) clearDialErr() {
+	b.logMu.Lock()
+	had := b.dialErr != ""
+	b.dialErr = ""
+	b.lastDialErr = ""
+	b.logMu.Unlock()
+	if had {
+		b.logf("dial: 网络恢复正常")
+	}
 }
 
 // PeerEntry 是 tailnet 里的一台设备。

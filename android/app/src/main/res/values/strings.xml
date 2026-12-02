@@ -64,6 +64,7 @@
     <string name="ts_starting">Tailscale 正在启动…</string>
     <string name="ts_ready">已连接：%1$s</string>
     <string name="ts_open_browser">在浏览器里完成认证</string>
+    <string name="ts_auth_no_net">认证页已打开，但连不上 Tailscale 控制服务器（%1$s）。多半是手机网络到 controlplane.tailscale.com 不通，关掉系统代理/VPN 后点「登录 / 重新登录」再试。</string>
     <string name="ts_diag_head">Tailscale 日志（最后一段，发给我定位用）：</string>
     <string name="ts_diag_copy">复制诊断信息</string>
     <string name="ts_diag_copied">诊断信息已复制，直接粘给我就行</string>
