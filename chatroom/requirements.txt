@@ -1,3 +1,5 @@
 fastapi>=0.110
 uvicorn[standard]>=0.27
 mcp>=1.2,<2
+# 产物缩略图。没装也能跑：会退回原图预览，只是不做降采样
+Pillow>=10

@@ -27,7 +27,7 @@ cd chatroom
 python selftest.py            # 服务端：任务、调度、消息
 python drivers_selftest.py    # CDP 驱动：真 Chrome 跑 mock 页面（12 项，含占位气泡）
 python fidelity_selftest.py   # 消息保真：结构转换、markdown 渲染
-python ui_selftest.py         # 网页端：「执行中」状态的出现/收起时机
+python ui_selftest.py         # 网页端：「执行中」时机、markdown、长文折叠、历史、产物卡片
 python binding_selftest.py    # 会话绑定：thread id、通道切换、不可启动成员（10 项）
 ```
 

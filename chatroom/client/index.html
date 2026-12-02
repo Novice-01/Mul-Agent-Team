@@ -116,6 +116,8 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
 .msg.me .artcard{background:var(--qq);border-color:transparent;color:#fff}
 .msg.me .artcard .artmeta{color:#dbeaf7}
 .msg.me .artcard a{color:#fff}
+.artthumb{display:block;max-width:100%;max-height:180px;border-radius:8px;
+  object-fit:contain;cursor:zoom-in;margin-bottom:6px;background:#f2f3f5}
 .artcard .artname{font-size:14px;font-weight:600;word-break:break-all}
 .artcard .artmeta{font-size:11.5px;color:#8a8f99;margin-top:3px}
 .artcard .artacts{display:flex;gap:14px;margin-top:8px}
@@ -370,6 +372,7 @@ function addTimeSep(ts, ref){
 
 /* 产物：文件本体不进 WS 帧，消息里只有 id。下载走同一套鉴权。 */
 const INLINE_MIME = ['text/plain','application/json','text/markdown','text/csv'];
+const IMAGE_MIME = ['image/png','image/jpeg','image/gif','image/webp','image/bmp'];
 function sizeText(n){
   n = Number(n) || 0;
   if (n < 1024) return n + ' B';
@@ -396,6 +399,16 @@ function artifactCard(a){
   const card = document.createElement('div');
   card.className = 'artcard';
   if (!a || !a.id) { card.textContent = '产物已失效'; return card; }
+  if (IMAGE_MIME.indexOf(a.mime) >= 0) {
+    const im = document.createElement('img');
+    im.className = 'artthumb';
+    im.alt = a.name || '图片';
+    im.loading = 'lazy';
+    im.src = '/api/artifacts/' + encodeURIComponent(a.id)
+      + '/thumb?token=' + encodeURIComponent(TOKEN);
+    im.onclick = () => window.open(artifactHref(a, true), '_blank', 'noopener');
+    card.appendChild(im);
+  }
   const nm = document.createElement('div');
   nm.className = 'artname';
   nm.textContent = (a.name || '附件');
@@ -411,12 +424,12 @@ function artifactCard(a){
   dl.href = artifactHref(a, false);
   dl.textContent = '下载';
   acts.appendChild(dl);
-  if (INLINE_MIME.indexOf(a.mime) >= 0) {
+  if (INLINE_MIME.indexOf(a.mime) >= 0 || IMAGE_MIME.indexOf(a.mime) >= 0) {
     const pv = document.createElement('a');
     pv.href = artifactHref(a, true);
     pv.target = '_blank';
     pv.rel = 'noopener';
-    pv.textContent = '预览';
+    pv.textContent = IMAGE_MIME.indexOf(a.mime) >= 0 ? '看大图' : '预览';
     acts.appendChild(pv);
   }
   card.appendChild(nm); card.appendChild(meta); card.appendChild(acts);

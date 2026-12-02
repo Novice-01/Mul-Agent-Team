@@ -100,4 +100,6 @@
     <string name="artifact_kind_tool">工具结果</string>
     <string name="artifact_kind_upload">文件</string>
     <string name="artifact_expired">产物已失效</string>
+    <string name="artifact_thumb_desc">图片预览</string>
+    <string name="artifact_large">看大图</string>
 </resources>

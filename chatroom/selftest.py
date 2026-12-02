@@ -1,6 +1,6 @@
 """端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"，
 外加三条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知、
-长消息往返一个字都不少、历史分页无重无漏、产物上传下载鉴权。
+长消息往返一个字都不少、历史分页无重无漏、产物上传下载鉴权、图片缩略图。
 
 不联网、不动真实数据。运行：
     python selftest.py
@@ -105,21 +105,21 @@ def main() -> None:
     )
     try:
         wait_ready(proc)
-        print("[1/11] 服务起来了")
+        print("[1/12] 服务起来了")
 
         h = get("/api/state")
         assert len(h["agents"]) == 3, h
-        print("[2/11] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
+        print("[2/12] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
         r = post("/api/send", {"content": "帮我看看数据目录"})
         assert len(r["tasks"]) == 3, r
-        print("[3/11] 一条消息分发给三个 agent，任务号：",
+        print("[3/12] 一条消息分发给三个 agent，任务号：",
               ", ".join(t["assignee"] for t in r["tasks"]))
 
         pull = post("/api/agents/workbuddy/pull", {})
         assert pull["tasks"], pull
         assert pull["messages"], "拉取应带回我的原话"
-        print("[4/11] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
+        print("[4/12] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
@@ -129,13 +129,13 @@ def main() -> None:
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
-        print("[5/11] 回信已进房间，当前消息发送者：", sorted(set(senders)))
+        print("[5/12] 回信已进房间，当前消息发送者：", sorted(set(senders)))
 
         blocked = post("/api/send", {"content": "rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
         approved = post("/api/send", {"content": "yes"})
         assert approved.get("approved"), approved
-        print("[6/11] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+        print("[6/12] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
 
         # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
         # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
@@ -152,7 +152,7 @@ def main() -> None:
         after = task_by_id(t7["id"])
         assert after["status"] == "queued" and after["assignee"] == "antigravity", after
         assert "旧执行者" not in (after["result"] or ""), after
-        print("[7/11] 改派后旧执行者的回执被拒：", late["ignored"])
+        print("[7/12] 改派后旧执行者的回执被拒：", late["ignored"])
 
         # 通知靠这一帧：气泡内容走 final，但协作式任务根本没有流式气泡，
         # 手机要知道「干完了/挂了」只能听 task_end。
@@ -178,7 +178,7 @@ def main() -> None:
         assert end.get("task") and end.get("agent"), end
         assert end.get("status") in ("done", "failed"), end
         assert isinstance(end.get("seconds"), int), end
-        print("[8/11] 任务结束单独推一帧：", end["agent"], end["status"],
+        print("[8/12] 任务结束单独推一帧：", end["agent"], end["status"],
               f'{end["seconds"]}s', (end.get("text") or "")[:18])
 
         # 长消息：存进去、取出来必须一字不差。
@@ -199,7 +199,7 @@ def main() -> None:
             "tasks": [], "peers": [], "events": [],
         })
         assert long_text not in shown and "还有" in shown and "共" in shown, shown[-300:]
-        print("[9/11] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
+        print("[9/12] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
 
         # 历史分页：游标必须是 id，不是页码——翻的时候房间还在收新消息，
         # 页码会重复/漏项。用 say 灌历史，不建任务，免得自测里起一堆进程。
@@ -226,7 +226,7 @@ def main() -> None:
         assert len(seen) >= 70, len(seen)
         # 参数要能收住，别让客户端一次把整库拉走
         assert len(get("/api/messages?limit=999")["messages"]) <= 100
-        print("[10/11] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
+        print("[10/12] 历史分页：", pages, "页无重无漏，共见过", len(seen), "条")
 
         # 产物：文件本体不进 WS 帧，走带鉴权的独立下载接口
         import base64
@@ -269,7 +269,25 @@ def main() -> None:
             raise AssertionError("删除后还能下载")
         except urllib.error.HTTPError as exc:
             assert exc.code == 404, exc.code
-        print("[11/11] 产物上传/鉴权下载/删除都通；文件名路径已剥掉")
+        print("[11/12] 产物上传/鉴权下载/删除都通；文件名路径已剥掉")
+
+        # 图片：没有扩展名也要靠魔数认出来；缩略图按 id 缓存、返回 JPEG
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4"
+            "nGO8o2HDgA0wYRUdtBIA/ygBUI2ZtV0AAAAASUVORK5CYII=")
+        img = post("/api/artifacts", {
+            "name": "screenshot_no_ext", "content": base64.b64encode(png).decode("ascii"),
+            "agent": "codex",
+        })["artifact"]
+        assert img["mime"] == "image/png", img
+        thumb, th = raw_get(f"/api/artifacts/{img['id']}/thumb")
+        assert th.get("Content-Type", "").startswith("image/jpeg"), dict(th)
+        assert thumb[:2] == b"\xff\xd8", thumb[:8]
+        thumb2, _ = raw_get(f"/api/artifacts/{img['id']}/thumb")
+        assert thumb2 == thumb, "缩略图缓存不稳定"
+        body3, _ = raw_get(f"/api/artifacts/{img['id']}?inline=1")
+        assert body3 == png
+        print("[12/12] 图片靠魔数识别；缩略图返回 JPEG 且缓存稳定")
 
         s = get("/api/state")["stats"]
         print("\n落库统计：", s)

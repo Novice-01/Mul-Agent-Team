@@ -318,6 +318,26 @@ async def run() -> None:
         check("纯文本给预览按钮", "预览" in card["labels"], True)
         check("步骤里的产物也有下载入口", card["stepLink"], True)
 
+        pic = await page.eval("""
+        (() => {
+          makeMsg({id: 99004, ts: Date.now()/1000, sender: 'codex', kind: 'artifact',
+                   content: 'shot.png',
+                   meta: {artifact: {id: 'img1', name: 'shot.png', mime: 'image/png',
+                                     size: 2048, kind: 'upload'}}});
+          const card = nodes.get(99004).querySelector('.artcard');
+          const im = card.querySelector('.artthumb');
+          const links = [...card.querySelectorAll('a')];
+          return {
+            thumb: !!im,
+            src: im && im.getAttribute('src'),
+            labels: links.map(a => a.textContent),
+          };
+        })()
+        """)
+        check("图片产物显示缩略图", pic["thumb"], True)
+        check("缩略图走带 token 的 thumb 接口", "/thumb?token=" in (pic["src"] or ""), True)
+        check("图片的预览按钮写「看大图」", "看大图" in pic["labels"], True)
+
 
 def main() -> None:
     if not CHROME:

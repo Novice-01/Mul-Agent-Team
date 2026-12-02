@@ -1,5 +1,6 @@
 package com.agentroom.app.net
 
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -283,6 +284,25 @@ class RoomClient(baseUrl: String, token: String,
                     } catch (e: Exception) {
                         post { onFail("返回内容解析失败") }
                     }
+                }
+            }
+        })
+    }
+
+    /** 取缩略图。服务端按 id 缓存；这里只负责异步解码，不占主线程。 */
+    fun loadThumb(id: String, onBitmap: (android.graphics.Bitmap) -> Unit) {
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        var url = "$base/api/artifacts/${enc(id)}/thumb?token=${enc(token)}"
+        if (deviceToken.isNotBlank()) url += "&device_token=${enc(deviceToken)}"
+        val req = Request.Builder().url(url).build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = Unit
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (!it.isSuccessful) return
+                    val bytes = it.body?.bytes() ?: return
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+                    onBitmap(bmp)
                 }
             }
         })

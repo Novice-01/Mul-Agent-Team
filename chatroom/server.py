@@ -21,7 +21,7 @@ import time
 from collections import deque
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 import artifacts
 import db
@@ -429,6 +429,22 @@ async def artifact_get(request: Request, aid: str, inline: int = 0):
     )
 
 
+@app.get("/api/artifacts/{aid}/thumb")
+async def artifact_thumb(request: Request, aid: str, side: int = 480):
+    """图片缩略图。按 id 缓存，没装 Pillow 时退回原图内联。"""
+    auth(request)
+    if not db.get_artifact(aid):
+        raise HTTPException(404, "产物不存在")
+    t = artifacts.thumbnail(aid, max(64, min(side, 1024)))
+    if t is None:
+        return await artifact_get(request, aid, inline=1)
+    return Response(
+        content=t[0], media_type=t[1],
+        headers={"Cache-Control": "public, max-age=86400",
+                 "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.delete("/api/artifacts/{aid}")
 async def artifact_delete(request: Request, aid: str):
     auth(request)
@@ -440,6 +456,12 @@ async def artifact_delete(request: Request, aid: str):
         os.remove(os.path.join(artifacts.DIR, meta["path"]))
     except OSError:
         pass
+    import glob
+    for t in glob.glob(os.path.join(artifacts.THUMB_DIR, aid + "-*.jpg")):
+        try:
+            os.remove(t)
+        except OSError:
+            pass
     return {"ok": True}
 
 

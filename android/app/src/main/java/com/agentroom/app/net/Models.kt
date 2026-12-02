@@ -39,11 +39,14 @@ data class Artifact(
     val agentId: String,
     val taskId: String,
 ) {
-    val previewable: Boolean get() = mime in PREVIEW_TYPES
+    val isImage: Boolean get() = mime in IMAGE_TYPES
+    val previewable: Boolean get() = mime in PREVIEW_TYPES || isImage
 
     companion object {
         private val PREVIEW_TYPES = setOf(
             "text/plain", "application/json", "text/markdown", "text/csv")
+        private val IMAGE_TYPES = setOf(
+            "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp")
 
         fun from(o: JSONObject) = Artifact(
             id = o.optString("id", ""),

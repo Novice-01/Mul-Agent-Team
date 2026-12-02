@@ -223,8 +223,13 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     private fun setupList() {
-        adapter = ChatAdapter({ m -> copyMessage(m) },
-                              { a, inline -> openArtifact(a, inline) })
+        adapter = ChatAdapter(
+            { m -> copyMessage(m) },
+            { a, inline -> openArtifact(a, inline) },
+            { a, iv -> client.loadThumb(a.id) { bmp ->
+                iv.post { if (iv.tag == a.id) iv.setImageBitmap(bmp) }
+            } },
+        )
         layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         list.layoutManager = layoutManager
         list.adapter = adapter

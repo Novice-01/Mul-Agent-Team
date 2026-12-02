@@ -7,6 +7,7 @@ import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
@@ -28,6 +29,7 @@ import java.util.Locale
 class ChatAdapter(
     private val onLongPress: (Msg) -> Unit,
     private val onArtifact: (Artifact, Boolean) -> Unit,
+    private val onThumb: (Artifact, ImageView) -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -363,6 +365,7 @@ class ChatAdapter(
                 if (a == null || a.id.isEmpty()) {
                     holder.name.text = holder.itemView.context.getString(R.string.artifact_expired)
                     holder.meta.text = ""
+                    holder.thumb.visibility = View.GONE
                     holder.download.visibility = View.GONE
                     holder.preview.visibility = View.GONE
                     return
@@ -375,7 +378,19 @@ class ChatAdapter(
                 ).joinToString(" · ")
                 holder.download.setOnClickListener { onArtifact(a, false) }
                 holder.preview.visibility = if (a.previewable) View.VISIBLE else View.GONE
+                holder.preview.text = ctx.getString(
+                    if (a.isImage) R.string.artifact_large else R.string.artifact_preview)
                 holder.preview.setOnClickListener { onArtifact(a, true) }
+
+                if (a.isImage) {
+                    holder.thumb.visibility = View.VISIBLE
+                    holder.thumb.setImageDrawable(null)
+                    holder.thumb.tag = a.id       // 防止复用的行拿到上一张图
+                    onThumb(a, holder.thumb)
+                    holder.thumb.setOnClickListener { onArtifact(a, true) }
+                } else {
+                    holder.thumb.visibility = View.GONE
+                }
             }
             is MsgVH -> {
                 val m = row.msg ?: return
@@ -492,6 +507,7 @@ class ChatAdapter(
 
     class ArtVH(v: View) : RecyclerView.ViewHolder(v) {
         val avatar: TextView = v.findViewById(R.id.avatar)
+        val thumb: ImageView = v.findViewById(R.id.artThumb)
         val name: TextView = v.findViewById(R.id.artName)
         val meta: TextView = v.findViewById(R.id.artMeta)
         val download: TextView = v.findViewById(R.id.artDownload)

@@ -497,7 +497,7 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 ## 自测
 
 ```bat
-python selftest.py            :: HTTP：分发、回信、改派防护、长消息、历史分页、产物上传下载
+python selftest.py            :: HTTP：分发、回信、改派防护、长消息、历史分页、产物与缩略图
 python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
 python scheduler_selftest.py  :: 调度器：催办、超时改派、领走不回音判负
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
