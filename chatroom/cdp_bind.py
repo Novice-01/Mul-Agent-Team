@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 
 from drivers.cdp import CDPDriver, list_targets  # noqa: E402
 from drivers.probe import COLLECT_JS, suggest  # noqa: E402
+from drivers.profiles import sanitize_draft  # noqa: E402
 
 CFG_PATH = os.path.join(HERE, "config.json")
 
@@ -282,6 +283,11 @@ def write_config(draft: dict, path: str | None = None, agent: str = "workbuddy")
 
     drivers = dict(cfg.get("drivers") or {})
     cur = dict(drivers.get(agent) or {})
+    # 探测拿不准时会退回整页容器或空值，这类值绝不能覆盖能用的选择器：
+    # reply 变成整页、user_msg 变空 = 整页差分 = 问 A 答 B。
+    draft, dropped = sanitize_draft(draft)
+    if dropped:
+        print(f"  [takeover] 丢掉不可用的探测值：{'、'.join(dropped)}")
     cur.update(draft)
     drivers[agent] = cur
     cfg["drivers"] = drivers

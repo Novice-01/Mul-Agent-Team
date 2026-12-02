@@ -26,6 +26,9 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
+from drivers.autodiscover import merge_driver
+from drivers.profiles import sanitize_draft
+
 router = APIRouter(prefix="/api/panel")
 
 _ctx: dict = {}
@@ -568,7 +571,10 @@ async def discover(request: Request):
         aid = d.get("_agent")
         if not aid:
             continue
-        drivers[aid] = {k: v for k, v in d.items() if not k.startswith("_")}
+        # 只补空位，且绝不把整页容器/空选择器写进去——猜出来的值覆盖掉
+        # 手调的那份，整页差分就会把上一轮答复当本轮答案（2.6.14 的事故）。
+        draft, _dropped = sanitize_draft({k: v for k, v in d.items() if not k.startswith("_")})
+        drivers[aid], _kept = merge_driver(drivers.get(aid) or {}, draft)
         modes[aid] = "cdp"
         written.append(aid)
     if written:

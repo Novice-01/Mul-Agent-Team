@@ -4,6 +4,30 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.15] - 2026-12-03
+
+### Fixed
+
+- **配置又被「写入」那条路改坏了（同一症状的第三条路）**：2.6.14 只堵了
+  `autodiscover --write`，但 `/api/panel/discover` 的写入分支和
+  `cdp_bind.write_config()`（面板「一键接管」）同样是「探测结果直接盖上去」。
+  对话页还没渲染出回复时，探测会退回整页容器 `div.conversation-page-chrome`
+  和空 `user_msg`，一盖就把刚修好的配置打回原形——01:28 点一次「扫描并写入」
+  即可复现（配置文件被改回整页容器，运行中的进程靠内存里的自愈才没出错）。
+  - 新增 `profiles.sanitize_draft()`：写回前拦掉整页容器与空选择器，其余
+    值原样放行，并打印被丢掉的键。
+  - 面板 `discover` 与 `takeover.write_config` 改走 `sanitize_draft` +
+    `merge_driver`，只补空位、不再整段替换。
+  - 自愈结果现在会**写回配置文件**：只替换 `drivers` 段，先备份
+    `config.json.bak-<时间戳>` 再原子替换。只修内存不管文件，配置文件会继续
+    骗人——面板上显示整页容器，下次自动发现又照着它覆盖一遍。
+  - `merge_driver` 从 `drivers/autodiscover.py` 挪到 `drivers/profiles.py`，
+    面板不必为一个十几行的合并函数去 import 整个 CDP 驱动。
+
+### Added
+
+- `chatroom/config_selftest.py` 加到 5 项，新增 `sanitize_draft` 的用例。
+
 ## [2.6.14] - 2026-12-03
 
 ### Fixed

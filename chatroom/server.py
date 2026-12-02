@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
 import time
 from collections import deque
@@ -94,10 +95,38 @@ def heal_drivers(cfg: dict) -> list[str]:
 
 
 _HEALED = heal_drivers(CFG)
+
+
+def persist_drivers(cfg: dict) -> bool:
+    """把自愈结果写回配置文件：只换 drivers 段，其它键原样保留。
+
+    只修内存不管文件，等于让配置文件继续骗人——面板上显示整页容器，手上
+    再跑一次自动发现又照着它覆盖一遍。写之前先备份，写完原子替换。
+    """
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            disk = json.load(f)
+        disk["drivers"] = cfg.get("drivers") or {}
+        bak = CFG_PATH + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(CFG_PATH, bak)
+        tmp = CFG_PATH + ".heal.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(disk, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CFG_PATH)
+        return True
+    except Exception as exc:  # 修不好也得能起来，只是下次还得再修一遍
+        logging.getLogger("chatroom").warning("自愈结果没能写回配置：%s", exc)
+        return False
+
+
 if _HEALED:
     logging.getLogger("chatroom").warning(
         "驱动配置自愈：%s —— 原值像整页容器，整页差分会把上一轮的答复当成本轮的。",
         "、".join(_HEALED))
+    if persist_drivers(CFG):
+        logging.getLogger("chatroom").warning("自愈结果已写回 %s（原文件有备份）", CFG_PATH)
 
 TOKEN = CFG.get("token") or ""
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}

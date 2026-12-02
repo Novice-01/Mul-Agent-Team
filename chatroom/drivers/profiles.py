@@ -39,6 +39,30 @@ def is_page_wide(sel: str | None) -> bool:
     return (sel or "").strip().lower() in PAGE_WIDE
 
 
+def sanitize_draft(draft: dict) -> tuple[dict, list[str]]:
+    """探测结果写回配置前先消毒：整页容器、空选择器一律不写。
+
+    探测脚本（probe.suggest / cdp_bind.takeover / 面板「扫描并写入」）拿不准时
+    会退回页面级容器或空字符串。这两个值一旦落进 `drivers.<agent>`：
+    `reply` 是整页 → 差分读到的是页面重排；`user_msg` 是空 → 不走位置锚定，
+    退回整页差分。合起来就是「问 A 答 B」。
+
+    所以这里不判断「谁更准」，只拦「一定不能用」：把这类值丢掉，让原来的
+    好值留着。返回（消毒后的 draft，被丢掉的键说明）。
+    """
+    out: dict = {}
+    dropped: list[str] = []
+    for k, v in (draft or {}).items():
+        if k == "reply" and is_page_wide(v):
+            dropped.append(f"{k}（整页容器：{v or '空'}）")
+            continue
+        if k in ("reply", "user_msg", "input", "send") and not str(v or "").strip():
+            dropped.append(f"{k}（空值）")
+            continue
+        out[k] = v
+    return out, dropped
+
+
 def heal(agent_id: str, cfg: dict) -> tuple[dict, list[str]]:
     """返回（修正后的驱动配置，改了哪些键）。不动手调过的非空值。"""
     prof = PROFILES.get(agent_id)
@@ -60,3 +84,24 @@ def heal(agent_id: str, cfg: dict) -> tuple[dict, list[str]]:
             cur[k] = v
             changed.append(k)
     return cur, changed
+def merge_driver(old: dict, new: dict, force: bool = False) -> tuple[dict, list[str]]:
+    """把探测结果并进已有配置：只补空位，不覆盖调好的值。
+
+    整段替换是事故源头——跑一次 --write，手调过的 reply / user_msg 就被
+    猜出来的「页面容器」冲掉，之后整页差分把上一轮的答复当成本轮的
+    （2026-12-03 的问 A 答 B）。猜出来的东西只在原来的键是空的时候才写，
+    除非显式 --force。整页容器连空位都不填：填了比空着更糟。
+    """
+    out = dict(old or {})
+    kept: list[str] = []
+    for k, v in new.items():
+        if k == "reply" and is_page_wide(v):
+            kept.append(f"{k}（整页容器，忽略）")
+            continue
+        if force or out.get(k) in (None, "", [], {}):
+            out[k] = v
+        else:
+            kept.append(k)
+    return out, kept
+
+

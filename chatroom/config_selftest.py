@@ -30,7 +30,7 @@ def t1() -> None:
     assert fixed["user_msg"] == "div.cr-self-message", fixed["user_msg"]
     assert fixed["settle"] == 3, "手调过的 settle 被覆盖了"
     assert "reply" in changed and "user_msg" in changed, changed
-    print(f"{OK} [1/4] 整页容器 + 空 user_msg 被换回正文选择器，其它值不动")
+    print(f"{OK} [1/5] 整页容器 + 空 user_msg 被换回正文选择器，其它值不动")
 
 
 def t2() -> None:
@@ -40,7 +40,7 @@ def t2() -> None:
     assert all(fixed[k] == v for k, v in good.items()), fixed
     again, changed = profiles.heal("workbuddy", fixed)
     assert again == fixed and changed == [], (again, changed)
-    print(f"{OK} [2/4] 已有值一个不改；再跑一次什么都不动（自愈必须幂等）")
+    print(f"{OK} [2/5] 已有值一个不改；再跑一次什么都不动（自愈必须幂等）")
 
 
 def t3() -> None:
@@ -51,7 +51,7 @@ def t3() -> None:
     assert merged["reply"] == "[data-assistant-content]", merged["reply"]
     assert merged["input"].startswith("div[contenteditable"), "空位应该被补上"
     assert any(k.startswith("reply") for k in kept), kept
-    print(f"{OK} [3/4] 自动发现只补空位：手调的 reply 保住，缺的 input 补上")
+    print(f"{OK} [3/5] 自动发现只补空位：手调的 reply 保住，缺的 input 补上")
 
 
 def t4() -> None:
@@ -61,10 +61,23 @@ def t4() -> None:
     assert forced["reply"] == "y", forced
     assert profiles.is_page_wide("") and profiles.is_page_wide("div.conversation-page-chrome")
     assert not profiles.is_page_wide("[data-assistant-content]")
-    print(f"{OK} [4/4] --force 才会覆盖；整页容器的判定名单对得上")
+    print(f"{OK} [4/5] --force 才会覆盖；整页容器的判定名单对得上")
+
+
+def t5() -> None:
+    draft = {"reply": "div.conversation-page-chrome", "user_msg": "", "input": "#i",
+             "send": "#s", "settle": 1.5}
+    clean, dropped = profiles.sanitize_draft(draft)
+    assert "reply" not in clean and "user_msg" not in clean, clean
+    assert clean["input"] == "#i" and clean["settle"] == 1.5, clean
+    assert len(dropped) == 2, dropped
+    ok, dropped2 = profiles.sanitize_draft(
+        {"reply": "[data-assistant-content]", "user_msg": "div.cr-self-message"})
+    assert not dropped2 and ok["user_msg"] == "div.cr-self-message", (ok, dropped2)
+    print(f"{OK} [5/5] 探测值写回前消毒：整页容器与空选择器被拦下，好值原样放行")
 
 
 if __name__ == "__main__":
-    for fn in (t1, t2, t3, t4):
+    for fn in (t1, t2, t3, t4, t5):
         fn()
     print("\n配置自愈验证通过。")
