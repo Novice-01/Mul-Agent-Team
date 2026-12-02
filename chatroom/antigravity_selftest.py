@@ -94,10 +94,10 @@ def main() -> None:
                 break
             except Exception:
                 time.sleep(0.3)
-        print("[1/4] 服务端与模拟面板就绪")
+        print("[1/5] 服务端与模拟面板就绪")
 
         post("/api/send", {"content": "/a 你好，报一下当前进度"})
-        print("[2/4] 已发送给 Antigravity（走 CDP 操控）")
+        print("[2/5] 已发送给 Antigravity（走 CDP 操控）")
 
         deadline = time.time() + 30
         hit = None
@@ -108,12 +108,44 @@ def main() -> None:
                 break
             time.sleep(0.4)
         assert hit, "没有收到 IDE 面板的回复"
-        print("[3/4] 回复已进房间：", hit["content"][:40])
+        print("[3/5] 回复已进房间：", hit["content"][:40])
 
         state = json.loads(urllib.request.urlopen(
             urllib.request.Request(BASE + "/api/state", headers={"x-token": TOKEN}), timeout=10).read())
         assert state["sessions"]["antigravity"] == "duplex", state["sessions"]
-        print("[4/4] 会话模式 =", state["sessions"]["antigravity"], "（服务端直控）")
+        print("[4/5] 会话模式 =", state["sessions"]["antigravity"], "（服务端直控）")
+
+        # 4. 并发派活：第一条还在操控 IDE 时，第二条必须排队，不能并发点击。
+        # 模拟点击共用输入框和一条 WebSocket，两条并发会互相打断、结果串线。
+        r1 = post("/api/send", {"content": "/a 第一条并发任务"})
+        r2 = post("/api/send", {"content": "/a 第二条并发任务"})
+        t1, t2 = r1["tasks"][0]["id"], r2["tasks"][0]["id"]
+
+        def task_status(tid: str) -> str:
+            req = urllib.request.Request(
+                BASE + "/api/panel/tasks?limit=200", headers={"x-token": TOKEN})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                rows = json.loads(resp.read().decode("utf-8"))["tasks"]
+            return next(t["status"] for t in rows if t["id"] == tid)
+
+        assert task_status(t1) in ("queued", "running"), task_status(t1)
+        # 第二条要么还在排队，要么第一条已经极快地跑完了；但必须出现过排队提示
+        texts = [m["content"] or "" for m in messages()]
+        assert any("正在忙，任务已排队" in t for t in texts), texts[-10:]
+
+        # 等两条都落地。第一条的答复必须完整（Echo + done），不能被第二条截断。
+        deadline = time.time() + 40
+        reply1 = None
+        while time.time() < deadline:
+            reply1 = next((m for m in messages()
+                           if m["sender"] == "antigravity"
+                           and "第一条并发任务" in (m["content"] or "")), None)
+            if reply1 and "(done)" in reply1["content"] and task_status(t1) == "done":
+                break
+            time.sleep(0.4)
+        assert reply1 and "(done)" in reply1["content"], reply1
+        assert task_status(t2) in ("done", "running", "queued"), task_status(t2)
+        print("[5/5] 并发派活：第二条排队，第一条回复完整（含 done）")
         print("\n整条链路验证通过。")
     finally:
         server.terminate()

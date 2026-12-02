@@ -116,6 +116,11 @@ app = FastAPI(title="Agent Room")
 HUB: set[WebSocket] = set()
 db.init()
 SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
+# 双工/CDP 的会话共用输入框和一条 WebSocket：两条任务同时 ask() 会互相打断、
+# 结果串线。每个 agent 一个「正在跑」标记，串行执行；协作式不走这里。
+# 用同步 bool 而不是 asyncio.Lock：检查和占位之间不能有 await，否则两条
+# 并发请求会在任务真正持锁前都通过检查，锁就白设了。
+BUSY: set[str] = set()
 WARNED: dict[str, float] = {}
 STARTED = time.time()
 LOG = logging.getLogger("room")
@@ -588,10 +593,41 @@ async def dispatch(task: dict, agent_id: str) -> None:
             await broadcast({"type": "task", "data": task})
             return
     if sess and sess.kind == "duplex":
-        asyncio.create_task(run_duplex(task, agent_id))
+        if agent_id in BUSY:
+            # 忙的时候不能硬塞第二条：模拟点击会打断第一条的回复，
+            # 两条 ask() 还会共用一条 WebSocket 把结果串了。
+            # 任务仍是 queued，跑完上一条再回来接着派。
+            note = db.add_message(
+                "me", "system",
+                f"{agent_id} 正在忙，任务已排队，等它这条干完会自动开始。",
+                task["id"],
+            )
+            await broadcast({"type": "message", "data": note})
+            await broadcast({"type": "task", "data": task})
+            return
+        BUSY.add(agent_id)          # 同步占位，和上面的检查之间没有 await
+        asyncio.create_task(_run_serial(task, agent_id))
     else:
         # 协作式：任务留在队列里，等它自己来取
         await broadcast({"type": "task", "data": task})
+
+
+async def _run_serial(task: dict, agent_id: str) -> None:
+    """占着 agent 跑完一条双工任务，然后看看队列里有没有排队的接着跑。"""
+    try:
+        await run_duplex(task, agent_id)
+    finally:
+        BUSY.discard(agent_id)
+        # 排队期间调度器会跳过 duplex（它不当催办对象），所以得自己接手。
+        # 只接一条：下一条 run 结束时会再接，保持严格串行。
+        queued = db.queued_tasks_for(agent_id)
+        if queued:
+            nxt = queued[0]
+            note = db.add_message(
+                "me", "system", f"{agent_id} 空闲了，开始排队的任务。", nxt["id"]
+            )
+            await broadcast({"type": "message", "data": note})
+            await dispatch(nxt, agent_id)
 
 
 # ---------------------------------------------------------------- 调度器

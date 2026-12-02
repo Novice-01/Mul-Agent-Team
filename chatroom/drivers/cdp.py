@@ -54,6 +54,9 @@ class CDPDriver:
         # 的文字（按钮、标题栏）一起带进来。
         self.structured = bool(cfg.get("reply")) and bool(cfg.get("structured", True))
         self.last_fmt = "plain"  # 上一次 run 输出的格式，交给上层落库
+        # ask 自己也要互斥。上层 dispatch 有 per-agent 标记，但测试/面板可能
+        # 绕过它直接调 ask；一条 WebSocket 上并发两个 ask 会串回复。
+        self.ask_lock = asyncio.Lock()
 
     # ---------------------------------------------------------- 连接
     async def connect(self) -> "CDPDriver":
@@ -483,6 +486,12 @@ class CDPDriver:
         return False
 
     async def ask(self, text: str, on_chunk=None) -> str:
+        # 整段（写入 → 点击 → 等回复 → 抽取）都得独占：中间任何一次并发
+        # 输入都会打断生成，或者把别人的回复算进自己的结果。
+        async with self.ask_lock:
+            return await self._ask(text, on_chunk)
+
+    async def _ask(self, text: str, on_chunk=None) -> str:
         if not self.ws:
             await self.connect()
 

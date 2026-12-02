@@ -484,6 +484,9 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 
 危险指令拦截只对显式派活生效：普通发言里提到 `rm -rf` 不会被拦，因为它根本不会执行。
 
+同一个 agent 同时只跑一条：模拟点击的通道（codex / CDP 直控）共用输入框和调试连接，
+第二条会排队等第一条跑完，房间里有「正在忙，已排队」提示。协作式的成员不在此列。
+
 ## 数据
 
 `chatroom.db`：`messages` / `tasks` / `events` / `agent_state`。重启不丢。
