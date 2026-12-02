@@ -665,10 +665,15 @@ async def pair_start(request: Request):
     db = _ctx["db"]
     code, expires = db.create_pair_code()
     getter = _ctx.get("tailnet_self")
+    err_getter = _ctx.get("tailnet_error")
     return {
         "code": code,
         "expires": expires,
         "server_email": getter() if callable(getter) else "",
+        # 面板原来只会显示「Tailscale 未登录」，可实际上更常见的是找不到
+        # tailscale 命令（打包后 PATH 里没有 /usr/local/bin）。把真实原因带上，
+        # 否则每次都得猜是没登录还是没装。
+        "server_error": err_getter() if callable(err_getter) else "",
     }
 
 

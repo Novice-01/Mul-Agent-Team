@@ -89,6 +89,34 @@ def test_cache_and_reconfigure() -> None:
     assert r.calls == 2
 
 
+def test_binary_fallback() -> None:
+    """打包成 App 后 PATH 里没有 /usr/local/bin，命令名必须还能解析出来。
+
+    真实故障：Finder 启动的进程 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，
+    `tailscale` 在 /usr/local/bin 下，于是永远找不到 —— 面板显示「未登录」、
+    tailnet 身份恒为空，手机端只能 401。这里把候选路径指向一个临时文件，
+    确认按绝对路径兜底这条路是通的。
+    """
+    import os
+    import tailscale_auth as mod
+
+    tmp = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".selftest-tailscale")
+    with open(tmp, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(tmp, 0o755)
+    old = mod._BIN_CANDIDATES
+    try:
+        mod._BIN_CANDIDATES = (tmp,)
+        a = TailscaleAuth(cmd="tailscale-does-not-exist")
+        assert a._binary() == tmp, f"应该兜底到候选路径，实际 {a._binary()}"
+        # 绝对路径原样返回，不再去找
+        b = TailscaleAuth(cmd=tmp)
+        assert b._binary() == tmp
+    finally:
+        mod._BIN_CANDIDATES = old
+        os.unlink(tmp)
+
+
 def main() -> None:
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

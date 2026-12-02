@@ -830,7 +830,8 @@ async function genPairCode(){
   try {
     const d = await api('/pair/start', {method:'POST'});
     document.getElementById('pairCodeOut').value = d.code;
-    document.getElementById('pairServerEmail').textContent = d.server_email || '（Tailscale 未登录）';
+    document.getElementById('pairServerEmail').textContent = d.server_email
+      || ('（未识别到 Tailscale 身份' + (d.server_error ? '：' + d.server_error : '，可能是未登录）'));
     toast('配对码已生成，5 分钟内有效');
   } catch(e){ toast('生成失败：' + e.message); }
 }

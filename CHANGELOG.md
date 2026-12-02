@@ -4,6 +4,23 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.10] - 2026-12-03
+
+### Fixed
+
+- **打包后的服务端找不到 `tailscale` 命令**：Finder 启动的 App 里 PATH 只有
+  `/usr/bin:/bin:/usr/sbin:/sbin`，而 CLI 装在 `/usr/local/bin`。结果面板一直显示
+  「Tailscale 未登录」、tailnet 身份恒为空，手机走 tailnet 的鉴权分支从来没生效过，
+  没填口令就是 401。现在按 `/usr/local/bin`、`/opt/homebrew/bin`、
+  `/Applications/Tailscale.app/Contents/MacOS/Tailscale` 逐个兜底。
+- 面板生成配对码时把真实失败原因一起显示，不再用「未登录」概括所有情况。
+
+### Added
+
+- 安卓「高级设置」补回**访问口令**输入框。之前口令没有任何入口能写，服务端是
+  token 模式时手机只能靠 tailnet 身份，身份解析失败就彻底没救。
+- 连接失败的提示补一条：401 / 403 说明服务端没认出设备，该填口令或配对。
+
 ## [2.6.9] - 2026-12-02
 
 ### Changed

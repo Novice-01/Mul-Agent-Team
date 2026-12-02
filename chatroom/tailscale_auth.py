@@ -12,10 +12,19 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
+import shutil
 import subprocess
 import threading
 import time
 from typing import Callable, Iterable
+
+# Tailscale 的常见安装位置：CLI 包 / Homebrew / 独立 App（App Store 版只有这个）
+_BIN_CANDIDATES = (
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+)
 
 
 class TailscaleAuth:
@@ -38,6 +47,7 @@ class TailscaleAuth:
         self._self = ""
         self._fetched = 0.0
         self._last_error = ""
+        self._resolved = ""  # 解析到的 tailscale 绝对值，见 _binary()
 
     # ------------------------------------------------------------ 配置
     def configure(self, cmd: str, allowed_users: Iterable[str], cache_seconds: float) -> None:
@@ -52,7 +62,37 @@ class TailscaleAuth:
         return self._last_error
 
     # ------------------------------------------------------------ 查询
+    def _binary(self) -> str:
+        """把配置里的命令名解析成绝对路径。
+
+        PyInstaller 打包后由 Finder 启动，进程 PATH 只有
+        /usr/bin:/bin:/usr/sbin:/sbin —— Tailscale 装在 /usr/local/bin
+        就永远找不到。症状很隐蔽：面板一直显示「Tailscale 未登录」、
+        tailnet 身份恒为空，手机端只能回落到口令，没填口令就是 401。
+        这里按常见安装位置兜底，解析结果缓存；文件被移走就重新找。
+        """
+        cmd = self.cmd or "tailscale"
+        if os.path.isabs(cmd):
+            return cmd
+        # 注意不能用 self._lock：identify()/self_login() 是持锁调 _refresh() 的，
+        # 这里再取同一把非重入锁会直接把进程卡死（自测时被 SIGTERM 掉才发现）。
+        # 单字符串的读写本身是原子的，最坏情况是并发各解析一次，无所谓。
+        cached = self._resolved
+        if cached and os.path.exists(cached):
+            return cached
+        found = shutil.which(cmd)
+        if not found:
+            for cand in _BIN_CANDIDATES:
+                if os.path.exists(cand):
+                    found = cand
+                    break
+        if found:
+            self._resolved = found
+            return found
+        return cmd
+
     def _real_runner(self, args: list[str]) -> str:
+        args = [self._binary(), *args[1:]]
         proc = subprocess.run(
             args,
             capture_output=True,

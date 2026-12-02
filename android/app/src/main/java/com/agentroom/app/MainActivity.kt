@@ -570,6 +570,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val btnDiscover = view.findViewById<android.widget.Button>(R.id.btnDiscover)
         val discoverStatus = view.findViewById<TextView>(R.id.discoverStatus)
         val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
+        val tokenInput = view.findViewById<EditText>(R.id.inputToken)
         val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
         val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
         val btnUpdate = view.findViewById<android.widget.Button>(R.id.btnUpdate)
@@ -582,6 +583,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         // 勾上就当场要权限：等到任务跑完才要，那会儿人早就不在设置页了
         cbKeepAlive.setOnCheckedChangeListener { _, checked -> if (checked) askNotificationPermission() }
         emailInput.setText(prefs.expectedServerEmail)
+        tokenInput.setText(prefs.token)
         help.setTextIsSelectable(true)   // 崩溃日志要能选中复制
         help.text = getString(R.string.discover_hint)
 
@@ -743,13 +745,17 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
             val email = emailInput.text.toString().trim().lowercase()
             val embedded = prefs.useEmbeddedTs || email.isNotBlank()
-            val changed = u != prefs.baseUrl || embedded != prefs.useEmbeddedTs
+            val newToken = tokenInput.text.toString().trim()
+            val changed = u != prefs.baseUrl || embedded != prefs.useEmbeddedTs || newToken != prefs.token
             // 填了邮箱就走内嵌 Tailscale（自动发现）；老口令配置没邮箱，
             // 保留直连，免得现有用户升级后连不上（高级区给他们留了地址栏）。
             prefs.useEmbeddedTs = embedded
             prefs.useTailscale = false
             if (email.isNotBlank()) prefs.expectedServerEmail = email
             prefs.baseUrl = u
+            // 口令以前没有任何入口能写，服务端又是默认 token 模式：手机只能靠
+            // tailnet 身份，一旦身份解析不出来就 401，用户还找不到地方补。
+            prefs.token = newToken
             prefs.keepAlive = cbKeepAlive.isChecked
             if (cbKeepAlive.isChecked) KeepAliveService.start(this) else KeepAliveService.stop(this)
             if (embedded) ensureEmbeddedTs() else {

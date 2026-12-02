@@ -916,6 +916,7 @@ panel_api.configure(
     broadcast=broadcast,
     live_cfg=lambda: CFG,
     tailnet_self=TS_AUTH.self_login,
+    tailnet_error=lambda: TS_AUTH.last_error,
     sessions=lambda: {k: v.kind for k, v in SESSIONS.items()},
     logs=lambda: list(RING.buf),
     started_at=STARTED,
