@@ -179,8 +179,8 @@ __PLACEHOLDER__
     flush();
   }
 
-  const nodes=document.querySelectorAll(SEL);
-  if(!nodes.length) return '';
+  const nodes=__NODES__;
+  if(!nodes||!nodes.length) return '';
   const out=[];
   for(let i=0;i<nodes.length;i++){
     const nd=nodes[i];
@@ -194,13 +194,21 @@ __PLACEHOLDER__
 })()"""
 
 
-def read_js(selector: str, skip: list[str] | str | None = None) -> str:
+def read_js(selector: str, skip: list[str] | str | None = None,
+            nodes_expr: str = "") -> str:
     """生成注入页面的读取脚本。选择器用 JSON 编码，避免引号注入。
 
     skip 是额外的占位选择器，由驱动配置传入；内置的通用结构信号始终生效。
+
+    nodes_expr 用来换掉「取哪些节点」这一步。默认是 `querySelectorAll(选择器)`，
+    但虚拟列表 + 连续对话的场景下（同一个选择器命中历史每一条回复），整段读出来
+    再差分是不可靠的——必须让驱动决定「只读这一轮」。表达式由调用方给，这里只
+    做字符串替换，不解析。
     """
-    return (READ_JS.replace("__SEL__", json.dumps(selector, ensure_ascii=False))
-            .replace("__PLACEHOLDER__", placeholder_js(skip)))
+    body = READ_JS.replace("__PLACEHOLDER__", placeholder_js(skip))
+    nodes = nodes_expr.strip() or "document.querySelectorAll(SEL)"
+    return (body.replace("__SEL__", json.dumps(selector, ensure_ascii=False))
+                .replace("__NODES__", nodes))
 
 
 # ---------------------------------------------------------------- Python 侧

@@ -83,20 +83,20 @@ async def run() -> None:
     }
     driver = CDPDriver(cfg)
     await driver.connect()
-    print("[1/12] 已连上页面")
+    print("[1/14] 已连上页面")
 
     chunks = []
     r1 = await driver.ask("你好，介绍一下自己", on_chunk=lambda d: chunks.append(d))
     assert "Echo: 你好，介绍一下自己" in r1, r1
     assert "done" in r1, r1
-    print("[2/12] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
+    print("[2/14] 第一轮注入+读取成功：", r1.strip().replace("\n", " ")[:40])
 
     r2 = await driver.ask("第二轮")
     assert "Echo: 第二轮" in r2, r2
     assert "你好" not in r2, f"第二轮不该重复上一轮内容：{r2}"
-    print("[3/12] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
+    print("[3/14] 增量读取正确，只返回新回复：", r2.strip().replace("\n", " ")[:40])
 
-    print(f"[4/12] 流式回调收到 {len(chunks)} 段")
+    print(f"[4/14] 流式回调收到 {len(chunks)} 段")
 
     # 写入要兼容各种输入框。真实踩过的坑：WorkBuddy 的聊天框是
     # div[contenteditable]，老代码直接拿 HTMLInputElement 的 value setter
@@ -115,7 +115,7 @@ async def run() -> None:
         assert st == "ok", f"{sel} 写入返回 {st}"
         assert (got or "").strip() == "hello", f"{sel} 内容不对：{got!r}"
     assert await driver.type_text("#not-here", "x") == "missing"
-    print("[5/12] textarea / input / contenteditable 写入均正常，缺失时返回 missing")
+    print("[5/14] textarea / input / contenteditable 写入均正常，缺失时返回 missing")
 
     # 受控编辑器（mock 页面里那段：非可信 input 一律不理）。
     # 这是「字看得见、发送键却一直禁用、手动也发不出去」那个 bug 的回归测试：
@@ -126,7 +126,7 @@ async def run() -> None:
     assert await dce.send_disabled("#ce-send") is True, "一开始发送键应该是禁用的"
     r4 = await dce.ask("受控编辑器也要能发")
     assert "Echo: 受控编辑器也要能发" in r4, r4
-    print("[6/12] 受控编辑器（拒绝非可信输入）也能正常发送并读回")
+    print("[6/14] 受控编辑器（拒绝非可信输入）也能正常发送并读回")
     await dce.close()
 
     # 虚拟滚动列表：用户气泡总数恒为 1，「条数 +1」这个判据永远不成立。
@@ -140,7 +140,7 @@ async def run() -> None:
     assert "Echo: 虚拟列表也要认得出已发送" in rv, rv
     sent = int(await dv.eval("window.__v_sent") or 0)
     assert sent == 1, f"同一条消息被发送了 {sent} 次（虚拟列表导致误判重发）"
-    print("[7/12] 虚拟滚动列表只发送一次，没有误判重发")
+    print("[7/14] 虚拟滚动列表只发送一次，没有误判重发")
     await dv.close()
 
     # 没配 reply 时退化成整页差分，也要能用
@@ -149,7 +149,7 @@ async def run() -> None:
     await d2.connect()
     r3 = await d2.ask("无回复区也能读")
     assert "Echo: 无回复区也能读" in r3, r3
-    print("[8/12] 无 reply 配置时，整页差分同样可用")
+    print("[8/14] 无 reply 配置时，整页差分同样可用")
     await d2.close()
 
     # reply 选择器会同时命中历史回复：老代码 querySelector 只读第一个节点，
@@ -159,7 +159,7 @@ async def run() -> None:
     await dm.connect()
     rm = await dm.ask("多段回复要读到最新那条")
     assert "Echo: 多段回复要读到最新那条" in rm, f"没读到最新回复，只拿到：{rm!r}"
-    print("[9/12] reply 命中多个节点时能读到最新一条")
+    print("[9/14] reply 命中多个节点时能读到最新一条")
     await dm.close()
 
     # 富文本回复：innerText 会把代码块、表格、链接拍平成断行的字，
@@ -186,7 +186,7 @@ async def run() -> None:
     # 抽取必须原样带出来（丢掉就是篡改）。安全性由渲染层负责：
     # 渲染前先整体转义，见 client/md.js 的用例。
     assert "<script>alert(1)</script>" in rich, f"原文被改动了：{rich!r}"
-    print("[10/12] 富文本抽成 markdown：代码块/表格/链接/列表/标题都在")
+    print("[10/14] 富文本抽成 markdown：代码块/表格/链接/列表/标题都在")
     await dr.close()
 
     # 空占位气泡：真实聊天窗收到任务后先挂一个空壳（思考中/准备中），
@@ -201,7 +201,7 @@ async def run() -> None:
     rp = await dp.ask("占位气泡也要等到真答复")
     assert "Echo: 占位气泡也要等到真答复" in rp, f"占位气泡被当成答复了：{rp!r}"
     assert time.time() - t0 >= 3.0, f"占位期就收工了（只用了 {time.time() - t0:.1f}s）"
-    print("[11/12] 空占位气泡不算答复，等到真输出才算完")
+    print("[11/14] 空占位气泡不算答复，等到真输出才算完")
     await dp.close()
 
     # 带字的占位壳：壳里写着「执行中」，而且真答复出来后壳还留在 DOM 里。
@@ -215,8 +215,40 @@ async def run() -> None:
     assert "Echo: 带字占位壳也要等到真答复" in rt, f"没读到真答复：{rt!r}"
     assert "执行中" not in rt, f"占位文字被抽进答复了：{rt!r}"
     assert dt.last_fmt == "markdown", f"应当走结构化抽取，实际 {dt.last_fmt}"
-    print("[12/12] 带字的占位壳被跳过，不混进 markdown 答复")
+    print("[12/14] 带字的占位壳被跳过，不混进 markdown 答复")
     await dt.close()
+
+    # 串台：上一轮回复还在往同一个节点里吐字，这时候又来一条新消息。
+    # 整段 innerText 做差分看到的是「上一轮剩下的那截」，于是问 A 答 B——
+    # 真机上表现为「/w 测试」等了 12 分钟，最后把上一轮的长回复当成答复。
+    # 正确做法是按 DOM 位置锚定：只读最后一条用户气泡之后的助手节点。
+    cfg_x = dict(cfg, input="#x-prompt", send="#x-send", reply=".x-asst",
+                 user_msg=".x-user", settle=0.8, timeout=30, busy="", poll=0.2)
+    dx = CDPDriver(cfg_x)
+    await dx.connect()
+    rx = await dx.ask("串台测试")
+    assert "Echo: 串台测试" in rx, f"没拿到本次答复：{rx!r}"
+    assert "旧节点被刷新" not in rx, f"上一轮的残留内容串进来了：{rx!r}"
+    assert dx.last_stats.get("scoped") is True, f"没走位置锚定：{dx.last_stats}"
+    print("[13/14] 上一轮还在吐字时，读到的仍是本次答复（按位置锚定，不串台）")
+    await dx.close()
+
+    # 生成中不硬发：消息会进队列，气泡立刻出现但答复要等上一轮跑完，
+    # 中间任何一次读取都可能抓到上一轮的内容。先等它空下来再发。
+    cfg_b = dict(cfg_x, busy="#x-stop", busy_wait=15)
+    db = CDPDriver(cfg_b)
+    await db.connect()
+    task = asyncio.create_task(db.ask("等空闲再发"))
+    await asyncio.sleep(1.2)
+    assert not task.done(), "页面还在生成就抢先发出去了"
+    await db.eval("(()=>{const e=document.getElementById('x-stop');"
+                  "e.style.display='none';return 1})()")
+    rb = await task
+    assert "Echo: 等空闲再发" in rb, f"答复不对：{rb!r}"
+    assert db.last_stats.get("waited_idle", 0) >= 0.5, \
+        f"没等到空闲就发了：{db.last_stats}"
+    print("[14/14] 生成中先等空闲再发，不把消息排进队列")
+    await db.close()
 
     await driver.close()
     print("\n驱动验证通过。")

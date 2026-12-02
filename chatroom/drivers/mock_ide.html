@@ -40,6 +40,15 @@
 <textarea id="r-prompt" rows="2" cols="50"></textarea>
 <button id="r-send">Send</button>
 
+<h3>串台场景（上一轮还在吐字，同时又来一条消息）</h3>
+<div id="x-log">
+  <div class="x-user">旧提问</div>
+  <div class="x-asst">旧回复</div>
+</div>
+<div id="x-stop">生成中</div>
+<textarea id="x-prompt" rows="2" cols="50"></textarea>
+<button id="x-send">Send</button>
+
 <script>
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('prompt').value.trim();
@@ -197,6 +206,36 @@ document.getElementById('send').onclick = () => {
     d.textContent = 'Echo: ' + t + ' (done)';
     document.body.appendChild(d);
     p.value = '';
+  };
+})();
+</script>
+<script>
+/* 串台场景：上一轮回复还在往同一个节点里吐字，这时候又来了一条新消息。
+   整段 innerText 做差分看到的是「上一轮剩下的那截」，于是问 A 答 B。
+   正确做法是按 DOM 位置锚定：只读最后一条用户气泡之后的助手节点。
+   #x-stop 模拟「正在生成」的状态位，测试里手动关掉它来验证先等空闲再发。 */
+(function () {
+  var p = document.getElementById('x-prompt');
+  var log = document.getElementById('x-log');
+  var old = log.querySelector('.x-asst');
+  document.getElementById('x-send').onclick = function () {
+    var t = p.value.trim();
+    if (!t) return;
+    var u = document.createElement('div');
+    u.className = 'x-user';
+    u.textContent = t;
+    log.appendChild(u);
+    p.value = '';
+
+    // 上一轮还在吐字：往旧节点继续追加（这段绝不能被当成这次的答复）
+    setTimeout(function () { old.textContent = '旧回复 ……旧节点被刷新'; }, 300);
+    setTimeout(function () { old.textContent = '旧回复 ……旧节点被刷新完了'; }, 900);
+
+    var a = document.createElement('div');
+    a.className = 'x-asst';
+    log.appendChild(a);
+    setTimeout(function () { a.textContent = 'Echo: ' + t; }, 1600);
+    setTimeout(function () { a.textContent = 'Echo: ' + t + ' (done)'; }, 2200);
   };
 })();
 </script>

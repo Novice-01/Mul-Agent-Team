@@ -23,6 +23,11 @@ import websockets
 
 from md_extract import blocks_to_markdown, placeholder_js, read_js
 
+# 结构化抽取用的临时标记：先让 _read_js 圈出「这一轮」的节点，再按标记读。
+# 用属性而不是再写一遍筛选逻辑——两份口径一旦漂移，markdown 和流式文本就会
+# 说的是两段不同的话。
+_PICK_MARK = "data-agentroom-pick"
+
 
 def list_targets(cdp_url: str) -> list:
     with urllib.request.urlopen(cdp_url.rstrip("/") + "/json", timeout=5) as r:
@@ -173,14 +178,25 @@ class CDPDriver:
             i += 1
         return cur[i:]
 
-    def _read_js(self, sel: str) -> str:
-        """读选择器命中的全部节点并拼接。
+    def _read_js(self, sel: str, scope_user: str = "", exclude=None,
+                 mark: str = "") -> str:
+        """读回复节点并拼接。
 
-        原来用 querySelector 只取第一个——reply 选择器形如
-        `[data-assistant-content="true"]`，对话里每条助手回复都命中它，
-        于是**永远读到最早的那条**：新回复出现后文本不变，diff 为空，
-        ask() 一路等到 timeout（300 s）才返回「无输出」。
-        改成拼接全部命中节点，新内容就落在末尾，diff 才看得见。
+        三件事必须同时成立，缺一个就会读到别人的话：
+
+        1. **拼接全部命中节点**，不能只取 querySelector 的第一个。
+           reply 形如 `[data-assistant-content="true"]`，每条回复都命中它；
+           只取第一个等于永远读最早那条，新回复出现后文本不变、diff 为空，
+           ask() 一路等到 timeout 才返回「无输出」。
+
+        2. **按位置锚定到「最后一条用户气泡之后」**（scope_user）。
+           整段差分在真实对话里会串台：消息发出去时上一轮还在吐字，差分看到
+           的「新增文字」其实是上一轮的答复，于是问 A 答 B。
+
+        3. **锚不住时按「发送前就存在的节点」排除**（exclude）。
+           虚拟列表会把滚出视口的消息卸载，锚点气泡可能中途消失——这时候
+           退回「整列节点 - 发送前的那些」，仍然只留下这一轮新冒出来的节点。
+           注意 exclude 只在锚点失效时生效，否则内容恰好相同的答复会被误杀。
 
         空节点必须剔掉。聊天窗收到任务后会先挂一个空壳（执行中/准备中的
         气泡），正文还是空字符串；拼接时它只贡献一个换行符，diff 于是有了
@@ -193,30 +209,68 @@ class CDPDriver:
         流式显示和最终落库就对不上了。
         """
         skip = self.cfg.get("skip_reply")
-        return f"""(()=>{{const ns=document.querySelectorAll({json.dumps(sel)});
+        sel_j = json.dumps(sel, ensure_ascii=False)
+        user_j = json.dumps(scope_user or "", ensure_ascii=False)
+        ex = json.dumps([str(x).strip() for x in (exclude or [])], ensure_ascii=False)
+        mark_j = json.dumps(mark or "", ensure_ascii=False)
+        return f"""(()=>{{const U={user_j},R={sel_j},EX={ex},MARK={mark_j};
   {placeholder_js(skip)}
-  if(!ns.length) return '';
+  if(MARK) document.querySelectorAll('['+MARK+']').forEach(e=>e.removeAttribute(MARK));
+  let all=null, start=0, anchored=false;
+  if(U){{
+    all=document.querySelectorAll(U+','+R);
+    let last=-1;
+    for(let i=0;i<all.length;i++){{
+      try{{if(all[i].matches(U))last=i;}}catch(e){{}}
+    }}
+    if(last>=0){{start=last+1;anchored=true;}}
+  }}
+  if(!anchored){{ all=document.querySelectorAll(R); start=0; }}
+  if(!all||!all.length) return '';
   // 只判断根节点不够：reply 选择器命中的常是容器，占位壳是它的子节点，
   // 子节点的文字会通过父节点的 innerText 混进来。先把占位子树藏起来再读。
   const out=[];
   const PHSEL='[data-placeholder],[data-skeleton],[data-loading],[data-thinking],[data-busy]';
-  for(let i=0;i<ns.length;i++){{
-    if(isPlaceholder(ns[i])) continue;
-    const found=new Set(ns[i].querySelectorAll(PHSEL));
+  for(let i=start;i<all.length;i++){{
+    const nd=all[i];
+    let isR=true;
+    try{{ isR = nd.matches(R); }}catch(e){{}}
+    if(!isR) continue;
+    if(isPlaceholder(nd)) continue;
+    // 黑名单比对用「没藏过子节点」的原始文本，和 _node_texts_js 的口径一致；
+    // 交出去的 t 才是藏掉占位/过程面板之后的正文。
+    const rawv=(nd.innerText||'').trim();
+    if(!anchored && rawv && EX.indexOf(rawv)>=0) continue;
+    const found=new Set(nd.querySelectorAll(PHSEL));
     for(let j=0;j<SKIPSEL.length;j++){{
       try{{
-        const more=ns[i].querySelectorAll(SKIPSEL[j]);
+        const more=nd.querySelectorAll(SKIPSEL[j]);
         for(let k=0;k<more.length;k++) found.add(more[k]);
       }}catch(e){{}}
     }}
     // 藏之前记下原值：还原时不能一律设成 ''，那会覆盖样式表里的 display
     const saved=[];
     found.forEach(el=>{{ saved.push([el, el.style.display]); el.style.display='none'; }});
-    const t=ns[i].innerText||'';
+    const t=nd.innerText||'';
     saved.forEach(p=>{{ p[0].style.display=p[1]; }});
-    if(t.trim()) out.push(t);
+    const v=t.trim();
+    if(!v) continue;
+    if(MARK) nd.setAttribute(MARK,'1');
+    out.push(t);
   }}
   return out.join('\\n');}})()"""
+
+    @staticmethod
+    def _node_texts_js(sel: str) -> str:
+        """列出每个命中节点的原始正文，用来做「发送前快照」。
+
+        和 _read_js 里的黑名单比对必须是同一口径（都是未加工的 innerText），
+        否则历史节点一个都对不上，黑名单等于没写。
+        """
+        return ("(()=>{const ns=document.querySelectorAll("
+                + json.dumps(sel, ensure_ascii=False)
+                + ");const out=[];for(let i=0;i<ns.length;i++){"
+                  "const t=(ns[i].innerText||'').trim();if(t)out.push(t);}return out;})()")
 
     def _read_input_js(self, sel: str) -> str:
         """读输入框里的内容：textarea/input 用 value，contenteditable 用 innerText。
@@ -257,7 +311,8 @@ class CDPDriver:
                          "「执行中」这类占位壳也算了进去")
         return "；".join(parts)
 
-    async def read_markdown(self, sel: str) -> str | None:
+    async def read_markdown(self, sel: str, scope_user: str = "",
+                            exclude=None) -> str | None:
         """把回复区读成 markdown。失败返回 None，由调用方退回 innerText。
 
         为什么单独一次求值、而不是在流式循环里一直读：
@@ -265,8 +320,14 @@ class CDPDriver:
         遍历整棵子树，每 0.4 秒做一次纯属浪费。更重要的是，流式过程中页面
         还没定稿（表格在重排、代码高亮在补 span），这时候拼出来的 markdown
         会闪、会重复。所以只在开头和结尾各抽一次。
+
+        取哪些节点必须和 _read_js 完全一致（同锚点、同黑名单），否则结构化
+        抽取会把整列历史回复都拼进来。做法是先让 _read_js 把这批节点打上
+        临时标记，再按标记读——两边的筛选逻辑只写一份。
         """
-        raw = await self.eval(read_js(sel, self.cfg.get("skip_reply")))
+        await self.eval(self._read_js(sel, scope_user, exclude, mark=_PICK_MARK))
+        raw = await self.eval(read_js("[" + _PICK_MARK + '="1"]',
+                                      self.cfg.get("skip_reply")))
         if not isinstance(raw, str) or not raw.strip():
             return None
         try:
@@ -506,6 +567,38 @@ class CDPDriver:
         # 用户等半天拿到的是上一轮的答复。宁可重试，也不能静默丢消息。
         return False
 
+    async def _busy(self) -> bool:
+        """页面是不是正在生成回复。没配 busy 选择器就一律当空闲。"""
+        sel = (self.cfg.get("busy") or "").strip()
+        if not sel:
+            return False
+        return bool(await self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(sel)});
+  if(!e) return false;
+  const r=e.getBoundingClientRect(); const cs=getComputedStyle(e);
+  return r.width>0 && r.height>0 && cs.display!=='none' && cs.visibility!=='hidden';}})()"""))
+
+    async def _wait_idle(self) -> None:
+        """等到页面不再生成回复。超时就抛错，别把消息排进队列里干等。
+
+        排队比报错更糟：气泡会立刻出现在列表里，看起来「发出去了」，实际
+        答复要等上一轮跑完，而这期间的任何读取都可能抓到上一轮的内容。
+        """
+        if not (self.cfg.get("busy") or "").strip():
+            return
+        if not await self._busy():
+            return
+        limit = float(self.cfg.get("busy_wait", self.cfg.get("send_wait", 90)))
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            await asyncio.sleep(1.0)
+            if not await self._busy():
+                self.last_stats["waited_idle"] = round(time.time() - (deadline - limit), 1)
+                return
+        raise RuntimeError(
+            f"对话正在生成回复，已经等了 {limit:.0f} 秒还没停。这条消息没发出去——"
+            f"硬发会被排到队列里，等上一轮跑完才轮到它，中间读到的是上一轮的答复。"
+            f"等它跑完再发，或者调大 busy_wait。")
+
     async def ask(self, text: str, on_chunk=None) -> str:
         # 整段（写入 → 点击 → 等回复 → 抽取）都得独占：中间任何一次并发
         # 输入都会打断生成，或者把别人的回复算进自己的结果。
@@ -527,12 +620,32 @@ class CDPDriver:
         if not await self.wait_for(sel_in, float(self.cfg.get("ready_timeout", 20))):
             raise RuntimeError(self._missing or f"输入框一直没出现：{sel_in}")
 
-        before = await self.eval(self._read_js(sel_reply)) or ""
+        sel_user = self.cfg.get("user_msg") or ""
+
+        # 有用户气泡选择器就按位置锚定读取：只认「我这条消息之后」的回复。
+        # 锚不上（选择器没命中，或者页面结构不认识）就退回整段差分。
+        scoped = False
+        before_texts: list[str] = []
+        if sel_user:
+            scoped = (await self._count(sel_user)) > 0
+
+        before = "" if scoped else (await self.eval(self._read_js(sel_reply)) or "")
         # 结构化读取的基线。要和结尾那次抽取用同一个口径（都是 markdown），
         # 否则拿 innerText 的基线和 markdown 的结果做差分，前缀对不上，
-        # 会把上一轮的整段答复当成新内容再推一遍。
-        before_md = await self.read_markdown(sel_reply) if self.structured else None
-        sel_user = self.cfg.get("user_msg") or ""
+        # 会把上一轮的整段答复当成新内容再推一遍。锚定模式下不需要基线。
+        before_md = (None if scoped else
+                     (await self.read_markdown(sel_reply) if self.structured else None))
+
+        # 锚定模式下顺手记一份「发送前就存在的回复」。虚拟列表会把滚出视口的
+        # 用户气泡卸载，锚点可能中途消失——那时靠这份黑名单把历史回复排掉。
+        if scoped:
+            before_texts = [t.strip() for t in
+                            (await self.eval(self._node_texts_js(sel_reply)) or []) if t.strip()]
+
+        # 生成中发消息会被塞进队列：气泡虽然立刻出现，答复却要等上一轮结束，
+        # 中间还夹着上一轮的长回复。先等它空下来再发，比事后补救可靠得多。
+        # 没有配置 busy 选择器就跳过这一步（别的驱动未必有这个状态位）。
+        await self._wait_idle()
 
         # 对话正在生成回复时，输入会被吃掉：框清空了，列表里什么都没多。
         # 这时候硬发只会白等。所以「写→发→确认进了列表」放进重试循环，
@@ -566,10 +679,15 @@ class CDPDriver:
         cur = ""
         last_change = time.time()
 
+        scope = sel_user if scoped else ""
+        exclude = before_texts if scoped else None
+        best = ""      # 到目前为止读到的最长正文，锚点失效时靠它兜底
         while time.time() < deadline:
             await asyncio.sleep(float(self.cfg.get("poll", 0.4)))
-            cur = await self.eval(self._read_js(sel_reply)) or ""
-            new = self._diff(before, cur)
+            cur = await self.eval(self._read_js(sel_reply, scope, exclude)) or ""
+            if scoped and cur.strip():
+                best = cur
+            new = cur if scoped else self._diff(before, cur)
             if new.strip() and len(new) > emitted:
                 delta = new[emitted:]
                 emitted = len(new)
@@ -580,6 +698,8 @@ class CDPDriver:
                     if asyncio.iscoroutine(ret):
                         await ret
             elif not new.strip():
+                # 锚点气泡被虚拟列表卸载时会读回空：别拿空串覆盖已经收到的
+                # 正文，否则收尾那一步会把整段答复清掉。
                 if emitted and not empty_since:
                     empty_since = time.time()
                 if emitted and empty_since and time.time() - empty_since >= empty_grace:
@@ -588,10 +708,10 @@ class CDPDriver:
                 break
 
         self.last_stats.update(
-            before=len(before), cur=len(cur), emitted=emitted,
+            before=len(before), cur=len(cur), emitted=emitted, scoped=scoped,
             seconds=round(time.time() - started, 1),
         )
-        text = self._diff(before, cur).strip()
+        text = (best if scoped else self._diff(before, cur)).strip()
         if not self.structured:
             self.last_fmt = "plain"
             return text
@@ -599,10 +719,12 @@ class CDPDriver:
         # 结尾再抽一次结构化文本：这次才是「原样」的答复。
         # 抽取失败（页面改版、脚本报错）就退回 innerText——宁可少格式，
         # 也不能因为我的规则不认识新版 DOM 就交白卷。
-        after_md = await self.read_markdown(sel_reply)
+        after_md = await self.read_markdown(sel_reply, scope, exclude)
         if after_md is not None:
-            final = self._diff(before_md or "", after_md).strip()
-            if final:
+            final = (after_md if scoped else self._diff(before_md or "", after_md)).strip()
+            # 结构化结果长度必须和正文量级相当：锚点中途失效、或者标记被页面
+            # 重渲染清掉时，抽取可能把整列历史回复一起拼进来。宁可用纯文本。
+            if final and (not text or 0.4 * len(text) <= len(final) <= 2.5 * len(text)):
                 self.last_fmt = "markdown"
                 return final
         self.last_fmt = "plain"
