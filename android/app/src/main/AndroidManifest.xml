@@ -6,6 +6,9 @@
     <!-- 后台保持连接、任务结束提醒。没有 FCM，只能靠前台服务续命 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 应用内更新：下载完 APK 后唤起系统安装器。Android 8+ 还要用户在
+         「安装未知应用」里给本应用授权，代码里会检测并跳过去 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -38,5 +41,17 @@
         <service
             android:name=".KeepAliveService"
             android:exported="false" />
+
+        <!-- 应用内更新：把 cache/updates 里的 APK 以 content:// 交给系统安装器。
+             file:// 从 Android 7 起会抛 FileUriExposedException，必须走 provider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

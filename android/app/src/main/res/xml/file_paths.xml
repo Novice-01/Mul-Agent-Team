@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只把 cache/updates 这一处交给 FileProvider：安装器要读这个 APK，
+  但没必要把整个 cache 或 filesDir 暴露出去。
+-->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
