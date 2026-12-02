@@ -4,6 +4,22 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.4] - 2026-12-02
+
+### Fixed
+
+- **应用内更新被系统拒绝，要求先卸载已安装版本**：CI 每次都在临时 runner 上现生成
+  debug keystore，导致每个 Release 的 APK 签名都不一样，覆盖安装必然报
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。现在固定一把签名密钥：本地放
+  `android/agentroom.jks`（不进仓库），CI 从 `ANDROID_KEYSTORE_BASE64` /
+  `ANDROID_KEYSTORE_PASSWORD` 两个 Secrets 还原，debug 和 release 都签同一把 key。
+- **签名不一致时给出可操作提示**：下载完先比对已装版本的签名，不一致就说明
+  「旧版是临时密钥签的，需要卸载一次」，并给「打开应用信息」和「用浏览器打开」
+  两个入口，不再让系统弹一句「应用未安装」了事。
+
+> 升级到 2.6.4 需要**卸载一次**旧版本（签名换了，系统不允许覆盖），之后更新都能直接装。
+> 卸载会清掉 App 内的 Tailscale 登录状态，房间消息都在服务端不受影响。
+
 ## [2.6.3] - 2026-12-02
 
 ### Fixed

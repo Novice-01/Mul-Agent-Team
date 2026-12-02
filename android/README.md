@@ -66,6 +66,20 @@ App 自己把 APK 下到 `cache/updates`（带进度条、可取消），下完�
 
 Tailscale 模式下 App 不发 `x-token`，WS 也不带 `token=` 参数。
 
+## 签名密钥
+
+所有安装包必须用同一把 key 签名，否则手机覆盖安装会被系统拒绝
+（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`，表现就是「请先卸载已安装版本」）。
+
+- 本地：`android/agentroom.jks` + `android/keystore.properties`（都在 .gitignore 里，
+  不进仓库）。`build.gradle.kts` 检测到就用它签 debug 和 release，没检测到才退回默认
+  debug keystore。
+- CI：从 `ANDROID_KEYSTORE_BASE64`（keystore 的 base64）和
+  `ANDROID_KEYSTORE_PASSWORD` 两个 Secrets 还原；打出来的 APK 会校验证书指纹
+  `66:3D:B8:2A:BD:B7:B0:BC:E2:B2:62:70:59:D6:E4:78:46:BD:0A:30:4B:E7:04:AF:95:44:05:92:78:53:F7:A5`，
+  不对就直接失败。
+- 换机器构建时把这两个文件拷过去，否则本地包和 CI 包互相盖不上。
+
 **不装官方 App**：v2.0.2 起勾「应用内 Tailscale（不装官方 App）」，点「登录 / 重新登录」，
 App 会弹浏览器做 Tailscale 认证，自己持有节点身份。节点跑在 App 进程里，
 本地 127.0.0.1 代理接住 OkHttp 的 HTTP / WebSocket 流量。不占系统 VPN 槽位，

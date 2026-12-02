@@ -2,6 +2,7 @@ package com.agentroom.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -305,7 +306,49 @@ class UpdateChecker(private val ctx: Context) {
             failed(rel, ctx.getString(R.string.update_bad_file))
             return
         }
+        // 签名不一致时系统只会弹「应用未安装」，用户根本不知道为什么。
+        // 这里提前判断，直接说清楚「要先卸载一次」。
+        if (!sameSignature(apk)) {
+            showSignatureMismatch(rel)
+            return
+        }
         install(apk, rel)
+    }
+
+    /** 已装版本和下载包的签名是否一致。判断不了就当一致，交给系统。 */
+    private fun sameSignature(apk: File): Boolean = try {
+        val pm = ctx.packageManager
+        @Suppress("DEPRECATION")
+        val a = pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
+        @Suppress("DEPRECATION")
+        val b = pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES)?.signatures
+        if (a == null || b == null) {
+            true
+        } else {
+            a.size == b.size && a.indices.all { i ->
+                a[i].toByteArray().contentEquals(b[i].toByteArray())
+            }
+        }
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun showSignatureMismatch(rel: Release) {
+        AlertDialog.Builder(ctx)
+            .setTitle(R.string.update_sig_title)
+            .setMessage(R.string.update_sig_body)
+            .setPositiveButton(R.string.update_open_settings) { _, _ ->
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${ctx.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+            .setNeutralButton(R.string.update_browser) { _, _ -> openInBrowser(rel.apkUrl) }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
     }
 
     private fun install(apk: File, rel: Release) {

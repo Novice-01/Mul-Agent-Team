@@ -20,6 +20,9 @@ android/build/
 android/app/build/
 android/local.properties
 android/.idea/
+# 签名密钥：同一个 key 才能覆盖安装，绝不进仓库（CI 用 Secrets 还原）
+android/agentroom.jks
+android/keystore.properties
 
 # 房间工作区：agent 在这里干活，内容随机器而异，不进仓库
 /work/
