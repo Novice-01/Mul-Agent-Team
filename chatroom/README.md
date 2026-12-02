@@ -496,12 +496,13 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 ## 自测
 
 ```bat
-python selftest.py            :: HTTP：分发、拉取、回信、危险拦截
+python selftest.py            :: HTTP：分发、拉取、回信、危险拦截、改派防护、长消息原样往返
 python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
 python scheduler_selftest.py  :: 调度器：催办、超时改派、领走不回音判负
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
 python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验
 python panel_selftest.py      :: 桌面面板：权限隔离、配置读写、绑定、任务
+python ui_selftest.py         :: 真浏览器：执行中时机、markdown 渲染、长消息折叠
 python drivers/probe.py --cdp-url http://127.0.0.1:9223 --json   :: 探测选择器
 ```

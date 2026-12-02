@@ -73,7 +73,15 @@ def format_pull(d: dict) -> str:
     if msgs:
         for m in msgs:
             who = "我" if m["sender"] == "me" else m["sender"]
-            lines.append(f"[{who}] {m['content'][:500]}")
+            body = m["content"] or ""
+            # 命令行里一条几万字会把终端刷没，所以这里只给开头——但必须说清楚
+            # 「被截了、原文多长、去哪看全文」。无声截断是最坏的一种：看的人
+            # 以为它就说这么多，可能整段结论都漏了。
+            if len(body) > 500:
+                body = (body[:500]
+                        + f"\n  …（还有 {len(m['content']) - 500} 字，共 {len(m['content'])} 字；"
+                          f"这条的全文用 --json 看，或到网页/手机上展开）")
+            lines.append(f"[{who}] {body}")
     else:
         lines.append("(无)")
 

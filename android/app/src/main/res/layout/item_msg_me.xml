@@ -48,6 +48,18 @@
             android:textColor="#D8E3F8"
             android:textSize="13sp"
             android:visibility="gone" />
+
+        <!-- 长消息的「展开全文」。粘贴一整段日志给自己看的时候也会超长，
+             所以自己这边也要有。颜色按蓝底调浅，不能用 @color/brand。 -->
+        <TextView
+            android:id="@+id/fold"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingTop="6dp"
+            android:paddingBottom="1dp"
+            android:textColor="#D8E3F8"
+            android:textSize="12sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView

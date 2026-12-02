@@ -3,6 +3,7 @@ package com.agentroom.app
 import android.content.res.ColorStateList
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -49,6 +50,15 @@ class ChatAdapter(
         /** 点点的呼吸间隔 */
         private const val THINK_TICK = 450L
 
+        /**
+         * 折叠阈值，和网页端 index.html 的 FOLD_CHARS / FOLD_LINES 保持同一组数。
+         *
+         * 为什么两把尺子：代码类长文本行多字少（一行 20 字也占一行），
+         * 散文类行少字多（一个自然段能上千字），只按一种算总有一种折叠得很怪。
+         */
+        private const val FOLD_CHARS = 1200
+        private const val FOLD_LINES = 24
+
         /** 头像底色，按名字散列，同一个人永远是同一个颜色 */
         private val PALETTE = intArrayOf(
             0xFF5B8DEF.toInt(), 0xFF00C29A.toInt(), 0xFFF5A623.toInt(),
@@ -94,6 +104,13 @@ class ChatAdapter(
 
     /** 每条消息的沉默计时器，chunk 一来就要能取消掉 */
     private val thinkTimers = HashMap<Long, Runnable>()
+
+    /**
+     * 被用户点开的长消息。
+     * 特意不在 replaceAll 里清空：重连或切后台回来会把列表整个换掉，
+     * 这时候把你正在读的那段长文重新收起来，是最烦人的一种「自作主张」。
+     */
+    private val expanded = HashSet<Long>()
 
     private var dots = 0
     private var ticker: Runnable? = null
@@ -262,6 +279,12 @@ class ChatAdapter(
             // 边收边渲染会让整块样式反复横跳。
             holder.rich.visibility = View.GONE
             holder.bubble.visibility = View.VISIBLE
+            // 流式阶段不折叠：用户看的就是结尾那几行，收起来等于看不到它在干活。
+            // 但必须显式复位——ViewHolder 是从上一条折起来的长消息复用来的，
+            // 不复位就会继承那个 maxLines，正在输出的内容只露出前 24 行。
+            holder.bubble.maxLines = Int.MAX_VALUE
+            holder.bubble.ellipsize = null
+            holder.fold.visibility = View.GONE
             holder.bubble.text = display(m)
             applyThink(holder, m)
             return
@@ -287,6 +310,7 @@ class ChatAdapter(
                     onLongPress(m)
                     true
                 }
+                holder.fold.setOnClickListener { toggleFold(m) }
                 render(holder, m)
             }
         }
@@ -297,12 +321,21 @@ class ChatAdapter(
      *
      * fmt=markdown 的走富文本：文字块一个 TextView，代码块一个可横滚的等宽视图。
      * 其余一律原样贴纯文本——包括流式中的占位消息（它还没有 fmt）。
+     *
+     * 长消息在这里折叠。折叠态是「按预算渲染前一段」，不是改数据：
+     * m.content 和数据库里始终是全文，点「展开全文」重绑一次就把剩下的补上。
      */
     private fun render(h: MsgVH, m: Msg) {
+        val folded = shouldFold(m) && m.id !in expanded
+        applyFoldRow(h, m, folded)
+
         if (!m.isMarkdown) {
             h.rich.visibility = View.GONE
             h.rich.removeAllViews()
             h.bubble.visibility = View.VISIBLE
+            // 必须两只分支都显式设：ViewHolder 会被复用，上一任的 maxLines 会留下来
+            h.bubble.maxLines = if (folded) FOLD_LINES else Int.MAX_VALUE
+            h.bubble.ellipsize = if (folded) TextUtils.TruncateAt.END else null
             h.bubble.text = display(m)
             applyThink(h, m)
             return
@@ -314,14 +347,43 @@ class ChatAdapter(
         h.rich.removeAllViews()
 
         val ctx = h.itemView.context
+        // 折叠时按字数给预算，用完就停。代码块可能一上来就顶满，take() 截一半没关系：
+        // 这只是一次预览，展开会从全文重新渲染。
+        var budget = if (folded) FOLD_CHARS else Int.MAX_VALUE
         for (b in MdRender.split(m.content)) {
+            if (budget <= 0) break
+            val body = if (b.text.length > budget) b.text.take(budget) else b.text
+            budget -= b.text.length
             if (b.code) {
-                h.rich.addView(MdRender.codeView(ctx, b.lang, b.text))
-            } else if (b.text.isNotBlank()) {
-                h.rich.addView(MdRender.textView(ctx, MdRender.span(b.text)))
+                h.rich.addView(MdRender.codeView(ctx, b.lang, body))
+            } else if (body.isNotBlank()) {
+                h.rich.addView(MdRender.textView(ctx, MdRender.span(body)))
             }
         }
         if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps))
+    }
+
+    /** 要不要折叠。行数和字数任一超了就算长——两种长法不一样，见 FOLD_CHARS 的注释 */
+    private fun shouldFold(m: Msg): Boolean {
+        val t = m.content
+        if (t.length > FOLD_CHARS) return true
+        var n = 0
+        for (c in t) if (c == '\n' && ++n >= FOLD_LINES) return true
+        return false
+    }
+
+    /** 折叠行的显示与文案。和正文分开，切展开/收起时只改这一行，不用重算别的 */
+    private fun applyFoldRow(h: MsgVH, m: Msg, folded: Boolean) {
+        val long = shouldFold(m)
+        h.fold.visibility = if (long) View.VISIBLE else View.GONE
+        if (!long) return
+        h.fold.text =
+            if (folded) "展开全文（${"%,d".format(m.content.length)} 字）" else "收起"
+    }
+
+    private fun toggleFold(m: Msg) {
+        if (!expanded.remove(m.id)) expanded.add(m.id)
+        index[m.id]?.let { notifyItemChanged(it) }
     }
 
     /**
@@ -357,6 +419,7 @@ class ChatAdapter(
         val bubble: TextView = v.findViewById(R.id.bubble)
         val rich: LinearLayout = v.findViewById(R.id.rich)
         val think: TextView = v.findViewById(R.id.think)
+        val fold: TextView = v.findViewById(R.id.fold)
         val avatar: TextView = v.findViewById(R.id.avatar)
         val name: TextView? = if (mine) null else v.findViewById(R.id.name)
     }

@@ -78,6 +78,18 @@
                 android:textColor="@color/sub"
                 android:textSize="13sp"
                 android:visibility="gone" />
+
+            <!-- 长消息的「展开全文」。必须放在被裁切的那个视图（bubble / rich）
+                 之外，否则自己也会被一起切掉。 -->
+            <TextView
+                android:id="@+id/fold"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp"
+                android:paddingBottom="1dp"
+                android:textColor="@color/brand"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

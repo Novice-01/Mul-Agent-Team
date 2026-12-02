@@ -202,6 +202,51 @@ async def run() -> None:
         check("markdown 真的渲染了", await page.eval(
             "!!document.querySelector('.msg .bubble.md h2')"), True)
 
+        # 5. 超长消息：默认折叠只是视觉裁切，内容必须一个字不少。
+        #    这里必须验 textContent 的长度，而不是只看有没有「展开」按钮——
+        #    按钮配上被截掉的正文，是最容易骗过人的一种坏实现。
+        state = await page.eval("""
+        (() => {
+          const line = '第 ' + 'x'.repeat(80) + '\\n';
+          const text = line.repeat(40);          // 字数和行数都过阈值
+          makeMsg({id: 99002, ts: Date.now()/1000, sender: 'codex', kind: 'agent',
+                   content: text, fmt: 'plain', meta: {}});
+          const el = nodes.get(99002);
+          const bub = el.querySelector('.bubble');
+          const btn = [...el.querySelectorAll('.acts button')]
+                        .find(b => b.textContent.startsWith('展开全文'));
+          window.__foldBtn = btn;
+          return {
+            folded: bub.classList.contains('fold'),
+            chars: bub.textContent.length,
+            want: text.length,
+            height: Math.round(bub.getBoundingClientRect().height),
+            hasBtn: !!btn,
+          };
+        })()
+        """)
+        check("长消息默认折叠", state["folded"], True)
+        check("折叠时全文仍在 DOM 里", state["chars"], state["want"])
+        check("折叠时出现了展开按钮", state["hasBtn"], True)
+        check("折叠高度被裁到 540px", state["height"], 540)
+
+        await page.eval("window.__foldBtn.click()")
+        opened = await page.eval("""
+        (() => {
+          const bub = nodes.get(99002).querySelector('.bubble');
+          return {
+            folded: bub.classList.contains('fold'),
+            height: Math.round(bub.getBoundingClientRect().height),
+            label: window.__foldBtn.textContent,
+            chars: bub.textContent.length,
+          };
+        })()
+        """)
+        check("展开后不再裁高度", opened["folded"], False)
+        check("展开后真的是全文", opened["height"] > 540, True)
+        check("展开后按钮变成收起", opened["label"], "收起")
+        check("展开没换掉正文", opened["chars"], state["want"])
+
 
 def main() -> None:
     if not CHROME:

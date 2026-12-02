@@ -1,5 +1,6 @@
 """端到端自测：起一个临时服务，模拟"我发消息 → 三个 agent 收到 → 回信 → 互相可见 → 落库"，
-外加两条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知。
+外加三条「远控」最要紧的保证：改派后旧执行者改不动任务、任务结束能单独推一帧通知、
+长消息往返一个字都不少。
 
 不联网、不动真实数据。运行：
     python selftest.py
@@ -87,21 +88,21 @@ def main() -> None:
     )
     try:
         wait_ready(proc)
-        print("[1/8] 服务起来了")
+        print("[1/9] 服务起来了")
 
         h = get("/api/state")
         assert len(h["agents"]) == 3, h
-        print("[2/8] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
+        print("[2/9] 三个 agent 已注册：", ", ".join(a["name"] for a in h["agents"]))
 
         r = post("/api/send", {"content": "帮我看看数据目录"})
         assert len(r["tasks"]) == 3, r
-        print("[3/8] 一条消息分发给三个 agent，任务号：",
+        print("[3/9] 一条消息分发给三个 agent，任务号：",
               ", ".join(t["assignee"] for t in r["tasks"]))
 
         pull = post("/api/agents/workbuddy/pull", {})
         assert pull["tasks"], pull
         assert pull["messages"], "拉取应带回我的原话"
-        print("[4/8] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
+        print("[4/9] WorkBuddy 拉到待办：", pull["tasks"][0]["prompt"][:24])
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
@@ -111,13 +112,13 @@ def main() -> None:
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
-        print("[5/8] 回信已进房间，当前消息发送者：", sorted(set(senders)))
+        print("[5/9] 回信已进房间，当前消息发送者：", sorted(set(senders)))
 
         blocked = post("/api/send", {"content": "rm -rf /tmp/xxx"})
         assert "blocked" in blocked, blocked
         approved = post("/api/send", {"content": "yes"})
         assert approved.get("approved"), approved
-        print("[6/8] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
+        print("[6/9] 危险指令被拦截，回复 yes 后放行：", approved["approved"])
 
         # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
         # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
@@ -134,7 +135,7 @@ def main() -> None:
         after = task_by_id(t7["id"])
         assert after["status"] == "queued" and after["assignee"] == "antigravity", after
         assert "旧执行者" not in (after["result"] or ""), after
-        print("[7/8] 改派后旧执行者的回执被拒：", late["ignored"])
+        print("[7/9] 改派后旧执行者的回执被拒：", late["ignored"])
 
         # 通知靠这一帧：气泡内容走 final，但协作式任务根本没有流式气泡，
         # 手机要知道「干完了/挂了」只能听 task_end。
@@ -160,8 +161,28 @@ def main() -> None:
         assert end.get("task") and end.get("agent"), end
         assert end.get("status") in ("done", "failed"), end
         assert isinstance(end.get("seconds"), int), end
-        print("[8/8] 任务结束单独推一帧：", end["agent"], end["status"],
+        print("[8/9] 任务结束单独推一帧：", end["agent"], end["status"],
               f'{end["seconds"]}s', (end.get("text") or "")[:18])
+
+        # 长消息：存进去、取出来必须一字不差。
+        # 展示层可以折叠（那是视觉），数据层一个字都不能少——否则「展开全文」
+        # 展开出来的还是残的，而且没人会发现少了什么。
+        long_text = "\n".join(f"第 {i:03d} 行 " + "日志内容" * 20 for i in range(60))
+        assert len(long_text) > 3000, len(long_text)
+        post("/api/send", {"content": long_text})
+        got = [m for m in get("/api/state")["messages"] if m["content"] == long_text]
+        assert got, "长消息没能原样取回，长度 = " + str(
+            max((len(m["content"]) for m in get("/api/state")["messages"]), default=0))
+
+        # 同一份内容走命令行摘要时会截断，但必须标明还有多少——无声截断最坏，
+        # 读的人会以为它就说这么多。
+        import agent_client
+        shown = agent_client.format_pull({
+            "messages": [{"sender": "codex", "content": long_text}],
+            "tasks": [], "peers": [], "events": [],
+        })
+        assert long_text not in shown and "还有" in shown and "共" in shown, shown[-300:]
+        print("[9/9] 长消息原样往返：", len(long_text), "字；命令行摘要标明截断")
 
         s = get("/api/state")["stats"]
         print("\n落库统计：", s)

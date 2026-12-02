@@ -79,6 +79,9 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
    只有 fmt=markdown 的气泡才会挂 .md 类；纯文本仍然走 pre-wrap，
    不会因为渲染器把空格吃掉而变形。 */
 .bubble.md{white-space:normal}
+/* 超长消息默认只裁可视高度：DOM 里是全文，展开是纯本地行为，不重新拉数据。
+   540px 约等于 24 行（15px 字号），和安卓端的 maxLines 阈值对齐。 */
+.msg .bubble.fold{max-height:540px;overflow:hidden}
 .md p{margin:0 0 8px}
 .md p:last-child{margin-bottom:0}
 .md h1,.md h2,.md h3,.md h4,.md h5,.md h6{margin:10px 0 6px;line-height:1.35;font-weight:600}
@@ -251,6 +254,29 @@ const NAMES = { codex:'Codex', workbuddy:'WorkBuddy', antigravity:'Antigravity',
 const INITIAL = { codex:'C', workbuddy:'W', antigravity:'A', me:'我' };
 const AT_MAP = { Codex:'/c', WorkBuddy:'/w', Antigravity:'/a' };
 
+/* 折叠阈值。安卓端用的是同一组数，两边看到的分界才一致。
+   为什么要两把尺子：代码类长文本行多字少（一行 20 字也占一行），
+   散文类行少字多（一个自然段能上千字），只按一种算总有一种折叠得很怪。 */
+const FOLD_CHARS = 1200;
+const FOLD_LINES = 24;
+
+/* 这条要不要折叠。注意这只是「默认收起来」，内容一个字都没删。 */
+function shouldFold(text){
+  if (!text) return false;
+  if (text.length > FOLD_CHARS) return true;
+  let n = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && ++n >= FOLD_LINES) return true;
+  return false;
+}
+
+/* 折叠只看视觉：给气泡加个高度上限。切「查看原文」时要能重新算一遍，
+   所以放在 paint() 末尾统一处理，而不是只在这里加一次 class。 */
+function applyFold(bub, m){
+  const text = m.content || '';
+  const raw = bub.dataset.look === 'raw';     // 原文视图有自己的滚动条，不再叠一层
+  bub.classList.toggle('fold', !raw && bub.dataset.open !== '1' && shouldFold(text));
+}
+
 const nodes = new Map();
 let ws = null, retry = 0, atBottom = true, lastTs = 0, unread = 0, dividerShown = false;
 let members = [];
@@ -359,17 +385,44 @@ function paint(bub, m){
   if (fmt !== 'markdown') {
     bub.className = 'bubble';
     bub.textContent = text;
+    applyFold(bub, m);
     return;
   }
   // 「查看原文」：给一个不经过任何转换的版本，方便核对到底是哪边丢了东西
   if (bub.dataset.look === 'raw') {
     bub.className = 'bubble raw';
     bub.textContent = text;
+    applyFold(bub, m);
     return;
   }
   bub.className = 'bubble md';
   if (window.MD) bub.innerHTML = window.MD.render(text);
   else bub.textContent = text;
+  applyFold(bub, m);
+}
+
+/* 长消息的「展开全文」。
+   为什么是折叠而不是截断：截断就意味着「服务端到底发全了没有」要靠猜，
+   而这条消息可能是一段构建日志、一份 diff、一个报错的完整堆栈——
+   少看一行就可能判断错。所以默认只裁可视高度，DOM 里始终是全文，
+   展开是纯本地的，不重新请求，也就不存在「展开后和刚才不是同一份」的问题。 */
+function foldBtn(col, m){
+  const b = document.createElement('button');
+  const bub = col.querySelector('.bubble');
+  const total = (m.content || '').length;
+  const sync = () => {
+    const open = bub && bub.dataset.open === '1';
+    b.textContent = open ? '收起' : `展开全文（${total.toLocaleString()} 字）`;
+    if (bub) applyFold(bub, m);
+  };
+  b.onclick = () => {
+    if (!bub) return;
+    if (bub.dataset.open === '1') delete bub.dataset.open;
+    else bub.dataset.open = '1';
+    sync();
+  };
+  sync();
+  return b;
 }
 
 /* 「查看原文」和「执行过程」。原文是为了「它到底说了什么」有据可查：
@@ -378,10 +431,12 @@ function addActs(col, m){
   const fmt = m.fmt || 'plain';
   const meta = parseMeta(m);
   const steps = (meta && meta.steps) || [];
+  const long = shouldFold(m.content || '');
 
-  if (fmt === 'markdown' || steps.length) {
+  if (fmt === 'markdown' || steps.length || long) {
     const box = document.createElement('div');
     box.className = 'acts';
+    if (long) box.appendChild(foldBtn(col, m));
     if (fmt === 'markdown') {
       const b = document.createElement('button');
       b.textContent = '查看原文';
