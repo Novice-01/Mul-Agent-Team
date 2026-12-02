@@ -65,7 +65,7 @@
             android:textColor="@color/sub"
             android:textSize="12sp" />
 
-        <!-- ------------------------------------------------ 高级 -->
+        <!-- 高级设置：默认收起 -->
         <TextView
             android:id="@+id/advancedToggle"
             android:layout_width="match_parent"
