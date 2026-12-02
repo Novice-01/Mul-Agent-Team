@@ -4,7 +4,7 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
-## [Unreleased]
+## [2.6.0] - 2026-12-02
 
 ### Added
 
