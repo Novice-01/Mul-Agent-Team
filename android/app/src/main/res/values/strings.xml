@@ -108,18 +108,13 @@
     <string name="empty_title">还没有消息</string>
     <string name="empty_body">在下面说一句，家里那台电脑上的 agent 会收到。\n想指定谁来做，点左边的「+」用快捷指令。</string>
 
-    <string name="error_body">连不上服务端\n\n%1$s\n\n检查这几件事：\n1. 手机和电脑在同一个 Wi-Fi 或同一个 tailnet\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）\n4. 提示 401 / 403：服务端没认出这台设备 —— 在「高级设置」填访问口令，或让服务端面板生成配对码配对一次</string>
+    <string name="error_body">连不上服务端\n\n%1$s\n\n检查这几件事：\n1. 手机和电脑在同一个 Wi-Fi 或同一个 tailnet\n2. 电脑上的 Agent Room 正在运行\n3. 地址和端口没写错（端口默认 8090）\n4. 提示 401 / 403：服务端没认出这台设备 —— 在「高级设置」填访问口令；用 Tailscale 连的话，确认两边登录的是同一个账号</string>
     <string name="error_unknown">未知错误</string>
 
     <string name="hint_server_email">服务端 Tailscale 账号邮箱（可留空，自动用本机登录账号）</string>
     <string name="hint_token">访问口令（走 Tailscale 身份时可留空）</string>
-    <string name="hint_pair_code">面板给的 8 位配对码</string>
-    <string name="pair_button">配对这台设备</string>
-    <string name="pair_hint">只需配一次：成功后 App 把设备令牌存进系统密钥库，之后每次自动带上，不用再填。只有服务端撤销了这台设备、或者点了「清空所有设备并重置配对」，才需要重新生成一个码。</string>
-    <string name="pair_ok">配对成功，已保存设备令牌</string>
-    <string name="pair_identity_mismatch">服务端身份不匹配：对端是 %1$s，已拒绝连接</string>
-    <string name="pair_need_email">Tailscale 还没登录，登录后会自动用本机账号邮箱</string>
-    <string name="pair_need_code">填入 8 位配对码</string>
+    <string name="ts_server_identity_mismatch">服务端身份不匹配：对端是 %1$s，已拒绝连接</string>
+    <string name="ts_need_email">Tailscale 还没登录，登录后会自动用本机账号邮箱</string>
     <!-- 通知与后台保活 -->
     <string name="keepalive_label">后台保持连接（任务结束会通知）</string>
     <string name="keepalive_hint">Android 要求常驻一条通知才能后台收消息。关掉它省电，但 App 一退到后台就断开，干完了也不会提醒你。</string>

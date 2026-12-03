@@ -306,8 +306,15 @@ class CDPDriver:
         parts = [f"回复区 {s.get('reply')}"
                  f"（读前 {s.get('before', 0)} 字，读后 {s.get('cur', 0)} 字，"
                  f"新增 {s.get('emitted', 0)} 字，用了 {s.get('seconds', 0)} 秒）"]
+        limit = float(self.cfg.get("timeout") or 180)
         if not s.get("sent"):
             parts.append("消息没有确认送达")
+        elif s.get("emitted", 0) == 0 and s.get("seconds", 0) >= limit * 0.9:
+            # 常见于「这一轮本来就慢」：等了 300 秒没读到正文，不代表消息丢了。
+            # 说清楚是超时，并给出下一步，别让人以为是选择器配错了。
+            parts.append(f"等满 {limit:.0f} 秒仍没读到正文（超时）：这一轮可能还在跑，"
+                         f"把 timeout 调大（现在 {limit:.0f} 秒）再看；如果确实没进对话，"
+                         f"就查发送键和输入框选择器")
         elif s.get("cur") == s.get("before"):
             parts.append("页面内容一个字符都没变：要么 reply 选择器圈错了区域，"
                          "要么这条消息根本没进对话")

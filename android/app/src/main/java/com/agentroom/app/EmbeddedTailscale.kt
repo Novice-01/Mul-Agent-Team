@@ -263,6 +263,14 @@ class EmbeddedTailscale(private val ctx: Context) {
         }
     }
 
+    // 看门狗：tsnet 自己会「假装还在跑」。控制平面断开、切网卡、DERP 换路之后，
+    // 本地状态照样报 Running，可 tailnet 里的其他设备已经看不到这台手机了
+    // （2026-12-03 就是这样：手机界面还在转「正在重连」，Mac 那边显示节点 offline）。
+    // 连续两分钟没就绪就自己重启一次，最多三次，间隔不短于五分钟。
+    private var lastReadyAt = 0L
+    private var lastRestartAt = 0L
+    private var restarts = 0
+
     private val poll = object : Runnable {
         override fun run() {
             if (!running) return
@@ -281,6 +289,7 @@ class EmbeddedTailscale(private val ctx: Context) {
                 if (!ok) Log.w(TAG, "打不开认证页：${s.authUrl}")
             }
             onUpdate?.invoke(s)
+            watchdog(s)
             ui.postDelayed(this, 1000)
         }
     }
@@ -316,6 +325,36 @@ class EmbeddedTailscale(private val ctx: Context) {
                 }
             }
         }
+    }
+
+    private fun watchdog(s: Status) {
+        val now = System.currentTimeMillis()
+        if (s.ready) {
+            lastReadyAt = now
+            restarts = 0
+            return
+        }
+        // 等待认证时重启没用，只会把用户刚打开的那次授权流程打断。
+        if (s.authUrl.isNotBlank() || s.expired) return
+        if (lastReadyAt == 0L) return
+        if (now - lastReadyAt < 120_000) return
+        if (restarts >= 3 || now - lastRestartAt < 300_000) return
+        restarts += 1
+        lastRestartAt = now
+        Log.w(TAG, "tsnet 连续 ${(now - lastReadyAt) / 1000}s 没就绪，重启第 $restarts 次")
+        restart("长时间未就绪")
+    }
+
+    /** 关掉再起一次。用于「本地看着在跑、外面已经看不见这台机器」的情况。 */
+    fun restart(reason: String = "") {
+        if (!running && !starting) return
+        Log.w(TAG, "重启 tsnet：$reason")
+        runCatching { bridge.close() }
+        running = false
+        starting = false
+        authOpened = false
+        lastReadyAt = 0L
+        start(manual = true)
     }
 
     fun logout() {

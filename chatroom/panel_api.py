@@ -663,50 +663,19 @@ async def backup(request: Request):
     return {"ok": True, "path": dest, "size": _size(dest), "human": _human(_size(dest))}
 
 
-# ---------------------------------------------------------------- 设备配对
-@router.post("/pair/start")
-async def pair_start(request: Request):
-    """本机面板生成一次性配对码（5 分钟、单次使用）。"""
+# ---------------------------------------------------------------- 访问控制
+@router.get("/tailnet")
+async def tailnet(request: Request):
+    """面板顶部的「服务端 Tailscale 邮箱」：手机端要填它来校验服务端身份。
+
+    配对码下线后这里只留身份信息，不再发码、不再管设备表。
+    """
     guard(request)
-    db = _ctx["db"]
-    code, expires = db.create_pair_code()
     getter = _ctx.get("tailnet_self")
     err_getter = _ctx.get("tailnet_error")
     return {
-        "code": code,
-        "expires": expires,
-        "server_email": getter() if callable(getter) else "",
-        # 面板原来只会显示「Tailscale 未登录」，可实际上更常见的是找不到
-        # tailscale 命令（打包后 PATH 里没有 /usr/local/bin）。把真实原因带上，
-        # 否则每次都得猜是没登录还是没装。
-        "server_error": err_getter() if callable(err_getter) else "",
+        "email": getter() if callable(getter) else "",
+        # 找不到 tailscale 命令时（打包后 PATH 里没有 /usr/local/bin）比
+        # 「未登录」更常见，把真实原因带上，省得每次靠猜。
+        "error": err_getter() if callable(err_getter) else "",
     }
-
-
-@router.get("/devices")
-async def devices(request: Request):
-    guard(request)
-    db = _ctx["db"]
-    return {"devices": db.list_devices(), "enforced": db.pairing_required()}
-
-
-@router.post("/devices/{did}/revoke")
-async def device_revoke(request: Request, did: str):
-    guard(request)
-    _ctx["db"].revoke_device(did)
-    return {"ok": True}
-
-
-@router.post("/pair/reset")
-async def pair_reset(request: Request):
-    """清空所有设备与配对标记，回到「还没配过对」的状态。
-
-    这是解除强制配对的唯一入口，必须本机面板显式点。撤销单台设备
-    **不会**解除强制配对，否则「把设备全撤销」就等于把门打开。
-    """
-    guard(request)
-    _ctx["db"].reset_pairing()
-    note = _ctx.get("log_note")
-    if callable(note):
-        note("配对已重置：所有设备令牌失效")
-    return {"ok": True}

@@ -30,7 +30,7 @@ PROFILES = {
         "skip_reply": [".cr-collapse"],
         "settle": 1.5,
         "poll": 0.4,
-        "timeout": 300,
+        "timeout": 1800,
     },
 }
 

@@ -434,34 +434,12 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
       </div>
 
       <div class="card">
-        <header><h2>设备配对</h2><span class="hint">Tailscale 身份 + 一次性码</span></header>
+        <header><h2>访问控制</h2><span class="hint">Tailscale 身份 / 访问口令</span></header>
         <div class="pad">
-          <div class="field">
-            <label>服务端 Tailscale 账号邮箱（手机端要填这个）</label>
-            <div id="pairServerEmail" class="tip">读取中…</div>
-          </div>
-          <div class="field">
-            <label>配对状态</label>
-            <div id="pairMode" class="tip">读取中…</div>
-          </div>
-          <div class="field">
-            <label>一次性配对码</label>
-            <div class="row">
-              <input type="text" id="pairCodeOut" readonly value="—">
-              <button class="btn" onclick="genPairCode()">生成配对码</button>
-            </div>
-            <span class="tip">码本身 5 分钟有效、只能用一次。配对成功后手机拿到的是长期设备令牌，之后不用再填码。</span>
-          </div>
           <div class="field" style="margin-bottom:0">
-            <label>已配对设备</label>
-            <table>
-              <thead><tr><th>设备</th><th>邮箱</th><th>最近活动</th><th style="width:90px"></th></tr></thead>
-              <tbody id="deviceRows"></tbody>
-            </table>
-            <div class="row" style="margin-top:10px">
-              <button class="btn danger" onclick="resetPairing()">清空所有设备并重置配对</button>
-            </div>
-            <span class="tip">撤销单台设备<strong>不会</strong>解除强制配对；只有这里的重置会回到「谁都能进」的初始状态。</span>
+            <label>服务端 Tailscale 账号邮箱（手机端要填这个）</label>
+            <div id="tailnetEmail" class="tip">读取中…</div>
+            <span class="tip">手机端用它校验服务端身份：填错就直接拒绝连接，避免连到别人的机器。同一个 tailnet 下的设备凭 Tailscale 身份就能进，不用配对码。</span>
           </div>
         </div>
       </div>
@@ -829,54 +807,22 @@ window.addEventListener('hashchange', () => {
 });
 
 
-/* ---------------------------------------------------------------- 设备配对 */
-async function genPairCode(){
+/* ---------------------------------------------------------------- 访问控制 */
+async function loadTailnet(){
   try {
-    const d = await api('/pair/start', {method:'POST'});
-    document.getElementById('pairCodeOut').value = d.code;
-    document.getElementById('pairServerEmail').textContent = d.server_email
-      || ('（未识别到 Tailscale 身份' + (d.server_error ? '：' + d.server_error : '，可能是未登录）'));
-    toast('配对码已生成，5 分钟内有效');
-  } catch(e){ toast('生成失败：' + e.message); }
-}
-
-async function loadDevices(){
-  try {
-    const d = await api('/devices');
-    const rows = (d.devices || []).map(x => {
-      const when = x.last_seen ? new Date(x.last_seen * 1000).toLocaleString() : '从未';
-      const flag = x.revoked ? ' <span class="pill bad">已撤销</span>' : '';
-      const btn = x.revoked ? '' :
-        '<button class="btn danger" onclick="revokeDevice(\'' + x.id + '\')">撤销</button>';
-      return '<tr><td>' + esc(x.label) + flag + '</td><td>' + esc(x.email) +
-             '</td><td>' + when + '</td><td>' + btn + '</td></tr>';
-    }).join('');
-    document.getElementById('deviceRows').innerHTML = rows || '<tr><td colspan="4" class="hint">还没有设备</td></tr>';
-    // 说清楚现在到底是哪种门禁：没配过对时只认 tailnet 身份，配过之后
-    // 就永久只认设备令牌（撤销单台也不会退回去）。
-    document.getElementById('pairMode').textContent = d.enforced
-      ? '已开启强制配对：只有下面登记过的设备能连，新设备必须用配对码换令牌。'
-      : '未开启强制配对：同 tailnet 下的设备凭 Tailscale 身份就能连。想只认这一台手机，就生成码配一次（之后一直有效）。';
-  } catch(e){}
-}
-
-async function revokeDevice(id){
-  if (!confirm('撤销这台设备？它马上就不能再控制了。')) return;
-  try { await api('/devices/' + encodeURIComponent(id) + '/revoke', {method:'POST'}); toast('已撤销'); loadDevices(); }
-  catch(e){ toast(e.message); }
-}
-
-async function resetPairing(){
-  if (!confirm('清空所有设备并重置配对？\n\n所有手机/电脑的设备令牌立刻失效，需要重新扫码配对。')) return;
-  if (!confirm('再确认一次：重置后，白名单内的 tailnet 成员无需配对即可连接。')) return;
-  try { await api('/pair/reset', {method:'POST'}); toast('已重置'); loadDevices(); }
-  catch(e){ toast(e.message); }
+    const d = await api('/tailnet');
+    document.getElementById('tailnetEmail').textContent = d.email
+      || ('（未识别到 Tailscale 身份' + (d.error ? '：' + d.error : '，可能是未登录）'));
+  } catch(e){
+    const el = document.getElementById('tailnetEmail');
+    if (el) el.textContent = '读取失败：' + e.message;
+  }
 }
 
 /* ---------------------------------------------------------------- 概览 */
 async function loadOverview(){
   OV = await api('/overview');
-  loadDevices();
+  loadTailnet();
   const s = OV.server;
 
   document.getElementById('statusPill').className = 'pill';

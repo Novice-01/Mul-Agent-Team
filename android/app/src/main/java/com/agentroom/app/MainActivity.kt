@@ -103,7 +103,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         if (prefs.useEmbeddedTs) ensureEmbeddedTs()
         if (prefs.configured) {
             connect()
-            // 一天查一次；首次配置还没完成时不弹，免得挡住配对流程
+            // 一天查一次；首次配置还没完成时不弹，免得挡住配置流程
             UpdateChecker(this).checkIfDue()
         } else showServerDialog(force = true)
     }
@@ -181,7 +181,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     /**
      * 连之前先问内嵌 tsnet：目标 IP / MagicDNS 对应的 tailnet 登录邮箱是不是我配置的那个。
-     * 不匹配就根本不发请求，配对码和令牌都不会交出去。
+     * 不匹配就根本不发请求，口令和令牌都不会交出去。
      */
     private fun verifyServerIdentity(): Boolean {
         if (!prefs.useEmbeddedTs || prefs.expectedServerEmail.isBlank()) return true
@@ -194,7 +194,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         if (peer?.ok != true ||
             !peer.loginName.equals(prefs.expectedServerEmail, ignoreCase = true)
         ) {
-            toast(getString(R.string.pair_identity_mismatch, peer?.loginName ?: "未知"))
+            toast(getString(R.string.ts_server_identity_mismatch, peer?.loginName ?: "未知"))
             return false
         }
         return true
@@ -358,8 +358,20 @@ class MainActivity : AppCompatActivity(), RoomListener {
     override fun onStatus(text: String, connected: Boolean) {
         this.connected = connected
         banner.visibility = if (connected) View.GONE else View.VISIBLE
-        banner.text = getString(R.string.status_lost) + "\n" + getString(R.string.status_tap)
+        // 断线要说清是「服务端没起」还是「手机这条隧道不通」——只写「连接断开」
+        // 的话，用户只能反复点重试，看不到到底是 tailnet 掉了还是 Mac 没开。
+        val why = if (connected) "" else tsTrouble()
+        banner.text = (if (why.isNotBlank()) why else getString(R.string.status_lost)) +
+            "\n" + getString(R.string.status_tap)
         renderSubtitle()
+    }
+
+    /** 隧道没就绪时返回原因（密钥过期 / 拨号失败 / 还没登录），就绪则返回空。 */
+    private fun tsTrouble(): String {
+        if (!prefs.useEmbeddedTs) return ""
+        val s = lastTsStatus ?: return getString(R.string.ts_waiting)
+        if (s.ready) return ""
+        return tsLabel(s)
     }
 
     override fun onError(text: String) {
@@ -571,8 +583,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val discoverStatus = view.findViewById<TextView>(R.id.discoverStatus)
         val emailInput = view.findViewById<EditText>(R.id.inputServerEmail)
         val tokenInput = view.findViewById<EditText>(R.id.inputToken)
-        val pairCodeInput = view.findViewById<EditText>(R.id.inputPairCode)
-        val btnPair = view.findViewById<android.widget.Button>(R.id.btnPair)
         val btnUpdate = view.findViewById<android.widget.Button>(R.id.btnUpdate)
         val btnDiag = view.findViewById<android.widget.Button>(R.id.btnDiag)
         // 主按钮要能触发「保存并连接」，而对话框是后面才建出来的，先留个引用
@@ -650,8 +660,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
             if (email.isBlank()) email = st.loginName.trim().lowercase()
             if (email.isBlank()) {
                 if (fromClick) {
-                    toast(getString(R.string.pair_need_email))
-                    say(getString(R.string.pair_need_email), true)
+                    toast(getString(R.string.ts_need_email))
+                    say(getString(R.string.ts_need_email), true)
                 }
                 return
             }
@@ -729,7 +739,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }
         }
 
-        // 地址、口令、配对码、诊断全部收进「高级设置」。
+        // 地址、口令、诊断全部收进「高级设置」。
         // 默认界面上只留状态和主按钮，不再让人对着一屏输入框发呆。
         advancedToggle.setOnClickListener {
             val show = advancedGroup.visibility != View.VISIBLE
@@ -824,32 +834,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
         if (prefs.baseUrl.isBlank()) {
             view.post { runDiscovery(false) }
         }
-        btnPair.setOnClickListener {
-            val u = ServerConfig.normalize(url.text.toString())
-            val email = emailInput.text.toString().trim().lowercase()
-            val code = pairCodeInput.text.toString().trim().uppercase()
-            if (email.isBlank()) { toast(getString(R.string.pair_need_email)); return@setOnClickListener }
-            if (code.length != 8) { toast(getString(R.string.pair_need_code)); return@setOnClickListener }
-            prefs.expectedServerEmail = email
-
-            val ts = ensureEmbeddedTs()
-            val host = runCatching { android.net.Uri.parse(u).host }.getOrNull()
-            val peer = if (host.isNullOrBlank()) null else ts.peerIdentity(host)
-            if (peer?.ok != true || !peer.loginName.equals(email, ignoreCase = true)) {
-                toast(getString(R.string.pair_identity_mismatch, peer?.loginName ?: "未知"))
-                return@setOnClickListener
-            }
-            PairingClient(u, "127.0.0.1", ts.proxyPort).pair(code) { token, err ->
-                if (token == null) {
-                    toast(err ?: "配对失败")
-                } else {
-                    prefs.deviceToken = token
-                    toast(getString(R.string.pair_ok))
-                    client.reconfigure(u, prefs.effectiveToken, "127.0.0.1", ts.proxyPort, token)
-                    client.start()
-                }
-            }
-        }
+        // 配对码已下线：同 tailnet 的设备凭 Tailscale 身份直接连，服务端不再
+        // 发码也不再看设备令牌（2026-12-03，码从来没被核销过，纯属多一项要填）。
 
         var autoDiscovered = false
         var lastDiagAt = 0L

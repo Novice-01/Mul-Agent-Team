@@ -57,7 +57,7 @@ class RoomClient(baseUrl: String, token: String,
                 if (!host.isNullOrBlank() && port > 0) {
                     proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
                 }
-                // 配对成功后每台设备有自己的令牌，服务端可逐个撤销
+                // 配对码已下线，这个令牌留着只为兼容旧装机；服务端现在不看它
                 addInterceptor { chain ->
                     val req = if (this@RoomClient.deviceToken.isBlank()) chain.request() else
                         chain.request().newBuilder()
@@ -158,7 +158,7 @@ class RoomClient(baseUrl: String, token: String,
                 // 这两种重连一万次也没用，说清楚原因就停手。
                 val why = when (code) {
                     4401 -> "口令不对，检查访问口令"
-                    4403 -> "服务端拒绝：身份/设备配对未通过（可能被撤销）"
+                    4403 -> "服务端拒绝：身份未通过（tailnet 账号不对，或服务端开了白名单）"
                     else -> null
                 }
                 if (why != null) {

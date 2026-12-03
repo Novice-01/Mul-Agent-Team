@@ -329,35 +329,22 @@ def auth(request: Request) -> None:
     URL 里的 token 写到请求头里，这不是多余要求。
     """
     supplied = request.query_params.get("token") or request.headers.get("x-token") or ""
-    # 手机点产物卡片是用浏览器打开链接，带不了自定义头；设备令牌允许走 query，
-    # 和 token 一样。只在下载这类"必须点开"的场景用，普通接口仍优先走头。
-    device = (request.query_params.get("device_token")
-              or request.headers.get("x-device-token") or "")
     host = _client_host(request)
     local = host in LOOPBACK
     email = None if local or AUTH_MODE == "token" else TS_AUTH.identify(host)
 
-    def paired() -> bool:
-        """设备令牌必须和这个 tailnet 身份属于同一个邮箱。"""
-        if not email:
-            return False
-        return db.verify_device_token(device) == email
-
+    # 配对码已下线（2026-12-03）：同一 tailnet 的设备凭身份就能进，码从来没被
+    # 核销过，留着只是让手机端多填一项、让面板多一块看不懂的区域。要收紧就
+    # 收在 tailnet 账号和 token 上——那两道才是真正在拦人的。
     if AUTH_MODE == "tailscale":
-        if local:
+        if local or email:
             return
-        if not email:
-            raise HTTPException(status_code=403, detail="tailnet 身份未通过")
-        if db.pairing_required() and not paired():
-            raise HTTPException(status_code=403, detail="设备未配对或已被撤销")
-        return
+        raise HTTPException(status_code=403, detail="tailnet 身份未通过")
 
     if TOKEN:
         if secrets.compare_digest(str(supplied), str(TOKEN)):
             return
         if AUTH_MODE == "both" and email:
-            if db.pairing_required() and not paired():
-                raise HTTPException(status_code=403, detail="设备未配对或已被撤销")
             return
         raise HTTPException(status_code=401, detail="bad token")
 
@@ -535,19 +522,15 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
     # 「HTTP 通了但收不到推送」这种最难查的半通状态。
     host = _client_host(ws)
     local = host in LOOPBACK
-    device = ws.headers.get("x-device-token") or ""
     email = None if local or AUTH_MODE == "token" else TS_AUTH.identify(host)
-    paired = bool(email) and db.verify_device_token(device) == email
-    ok = False
 
+    # 和 HTTP 侧同一套规则：本机、token、tailnet 身份，三选一即可。
     if AUTH_MODE == "tailscale":
-        ok = local or (bool(email) and not (db.pairing_required() and not paired))
+        ok = local or bool(email)
     elif TOKEN:
-        ok = secrets.compare_digest(str(token), str(TOKEN)) or (
-            bool(email) and not (db.pairing_required() and not paired)
-        )
+        ok = secrets.compare_digest(str(token), str(TOKEN)) or bool(email)
     else:
-        ok = local or (bool(email) and not (db.pairing_required() and not paired))
+        ok = local or bool(email)
 
     if not ok:
         await ws.close(code=4401 if TOKEN and AUTH_MODE != "tailscale" else 4403)
@@ -960,30 +943,6 @@ async def done(aid: str, request: Request):
     await broadcast({"type": "agents", "data": db.agents()})
     await announce_task_end(tid, aid, "done", result)
     return {"ok": True, "id": msg["id"]}
-
-
-@app.post("/api/pair")
-async def pair(request: Request, payload: dict):
-    """手机用 Tailscale 身份 + 面板生成的一次性码换取设备令牌。
-
-    服务端从对端 IP 自己推身份，不接收客户端声称的邮箱 —— 声称的邮箱谁都能编。
-    """
-    host = _client_host(request)
-    if host in LOOPBACK:
-        raise HTTPException(status_code=403, detail="配对必须从 tailnet 设备发起")
-    if AUTH_MODE == "token":
-        raise HTTPException(status_code=403, detail="当前是 token 模式，不需要配对")
-    email = TS_AUTH.identify(host)
-    if not email:
-        raise HTTPException(status_code=403, detail="tailnet 身份未通过")
-    code = str((payload or {}).get("code") or "")
-    if not db.consume_pair_code(code):
-        raise HTTPException(status_code=400, detail="配对码无效、已用或已过期")
-    token = secrets.token_urlsafe(32)
-    label = str((payload or {}).get("label") or "手机")
-    did = db.add_device(email, label, token)
-    log_note(f"新设备已配对：{label} ({email})")
-    return {"token": token, "email": email, "device_id": did}
 
 
 @app.get("/api/health")

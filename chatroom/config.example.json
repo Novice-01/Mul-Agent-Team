@@ -51,7 +51,7 @@
       "reply": "body",
       "settle": 1.5,
       "poll": 0.4,
-      "timeout": 300
+      "timeout": 1800
     },
     "codex": {
       "cdp_url": "http://127.0.0.1:9224",
@@ -61,7 +61,7 @@
       "reply": "body",
       "settle": 1.5,
       "poll": 0.4,
-      "timeout": 300,
+      "timeout": 1800,
       "skip_reply": "[data-placeholder='true'], .thinking"
     }
   },

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 连接页。
-     只有一件事要用户做：点那个主按钮。状态、密码、配对码、诊断全部让位：
+     只有一件事要用户做：点那个主按钮。状态、密码、诊断全部让位：
      主按钮按当前状态变成「登录 Tailscale」→「查找我的电脑」→「连接」，
      其余东西收进下面的「高级设置」。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
@@ -153,39 +153,6 @@
                 android:layout_marginTop="2dp"
                 android:lineSpacingExtra="3dp"
                 android:text="@string/keepalive_hint"
-                android:textColor="@color/sub"
-                android:textSize="12sp" />
-
-            <com.google.android.material.textfield.TextInputLayout
-                android:id="@+id/pairCodeBox"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:hint="@string/hint_pair_code">
-
-                <com.google.android.material.textfield.TextInputEditText
-                    android:id="@+id/inputPairCode"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:inputType="textCapCharacters"
-                    android:maxLength="8"
-                    android:maxLines="1" />
-            </com.google.android.material.textfield.TextInputLayout>
-
-            <Button
-                android:id="@+id/btnPair"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="@string/pair_button"
-                android:textAllCaps="false" />
-
-            <TextView
-                android:id="@+id/pairHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="@string/pair_hint"
                 android:textColor="@color/sub"
                 android:textSize="12sp" />
 
