@@ -52,6 +52,12 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private lateinit var subtitle: TextView
     private lateinit var input: EditText
     private lateinit var btnSend: TextView
+
+    /**
+     * 已经画在屏幕上、但服务端还没回执的自己那条消息（本地 id 是负数）。
+     * 收到服务端广播的同内容消息时按它对掉，免得同一句话出现两遍。
+     */
+    private val pending = ArrayList<Pair<Long, String>>()
     private lateinit var btnMore: ImageButton
     private lateinit var quickRow: View
     private lateinit var panel: View
@@ -298,6 +304,14 @@ class MainActivity : AppCompatActivity(), RoomListener {
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
         if (!verifyServerIdentity()) return
+        // 链路检查连续失败时把 tsnet 重启一次（详见 RoomClient.markDead）。
+        client.tunnelRestart = {
+            ui.post {
+                if (prefs.useEmbeddedTs) {
+                    runCatching { ensureEmbeddedTs().restart("链路检查连续失败") }
+                }
+            }
+        }
         val proxyHost = if (prefs.useEmbeddedTs && appliedProxyPort > 0) "127.0.0.1" else null
         client.reconfigure(prefs.baseUrl, prefs.effectiveToken, proxyHost, appliedProxyPort,
             prefs.deviceToken)
@@ -324,6 +338,18 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     override fun onMessage(m: Msg) {
+        // 自己刚发的那条：先撤掉本地占位气泡，再按服务端这条渲染。
+        if (m.mine) {
+            val hit = pending.firstOrNull { it.second == m.content }
+            if (hit != null) {
+                pending.remove(hit)
+                adapter.remove(hit.first)
+                adapter.append(m)
+                syncEmpty()
+                scrollToBottom()
+                return
+            }
+        }
         val stick = atBottom()
         adapter.append(m)
         syncEmpty()
@@ -552,8 +578,22 @@ class MainActivity : AppCompatActivity(), RoomListener {
         input.setText("")
         quickRow.visibility = View.GONE
 
+        // 先落一个本地气泡：网络慢或者隧道半死的时候，界面至少立刻有反应，
+        // 不用等到服务端广播回来才看见自己说的话（以前是「点了没效果」）。
+        val localId = -System.nanoTime()
+        pending.add(localId to text)
+        adapter.append(Msg(localId, System.currentTimeMillis() / 1000.0, "me", "user", text))
+        syncEmpty()
+        scrollToBottom()
+
         client.send(text) { err ->
-            // 发失败要把话放回输入框。上一版是静默丢掉的，用户以为发出去了
+            // 发失败要把话放回输入框，并把占位气泡撤掉。上一版是静默丢掉的，
+            // 用户以为发出去了，其实一条都没到。
+            pending.firstOrNull { it.second == text }?.let {
+                pending.remove(it)
+                adapter.remove(it.first)
+                syncEmpty()
+            }
             if (input.text.isNullOrBlank()) {
                 input.setText(text)
                 input.setSelection(input.text.length)

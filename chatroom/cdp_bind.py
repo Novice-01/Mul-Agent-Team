@@ -29,7 +29,7 @@ sys.path.insert(0, HERE)
 
 from drivers.cdp import CDPDriver, list_targets  # noqa: E402
 from drivers.probe import COLLECT_JS, suggest  # noqa: E402
-from drivers.profiles import sanitize_draft  # noqa: E402
+from drivers.profiles import merge_driver, sanitize_draft  # noqa: E402
 
 CFG_PATH = os.path.join(HERE, "config.json")
 
@@ -288,7 +288,11 @@ def write_config(draft: dict, path: str | None = None, agent: str = "workbuddy")
     draft, dropped = sanitize_draft(draft)
     if dropped:
         print(f"  [takeover] 丢掉不可用的探测值：{'、'.join(dropped)}")
-    cur.update(draft)
+    # 只补空位：cur.update(draft) 会把探测自带的 timeout=300 和猜歪的
+    # reply（div.conversation-show-more-row）一起盖上去，正好把调好的配置打回原形。
+    cur, kept = merge_driver(cur, draft)
+    if kept:
+        print(f"  [takeover] 保留原值，不覆盖：{'、'.join(kept)}")
     drivers[agent] = cur
     cfg["drivers"] = drivers
 

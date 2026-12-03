@@ -35,8 +35,17 @@ PROFILES = {
 }
 
 
+# 探测脚本最爱挑中的几类「长得像正文」的容器：整页外壳、折叠条、
+# 「查看更多」行。它们有文字、也在会话列里，但里面装的是按钮和时间戳，
+# 拿它做差分只会读到 0 字或者半截旧文。
+NOT_CONTENT = ("conversation-page-chrome", "show-more", "collapse", "toolbar", "loading")
+
+
 def is_page_wide(sel: str | None) -> bool:
-    return (sel or "").strip().lower() in PAGE_WIDE
+    s = (sel or "").strip().lower()
+    if s in PAGE_WIDE:
+        return True
+    return any(tag in s for tag in NOT_CONTENT)
 
 
 def sanitize_draft(draft: dict) -> tuple[dict, list[str]]:
@@ -83,6 +92,16 @@ def heal(agent_id: str, cfg: dict) -> tuple[dict, list[str]]:
         if cur.get(k) in (None, "", [], {}):
             cur[k] = v
             changed.append(k)
+    # 探测脚本把自己那份 300 秒默认值一起写回来过，长任务（发版、跑测试）
+    # 常常十分钟起步，300 秒一到就落库成「没有读到回复」。低于 10 分钟一律
+    # 当成事故值抬回去，用户真想调小可以在面板里改成更大的数再自己降。
+    try:
+        t = float(cur.get("timeout") or 0)
+    except (TypeError, ValueError):
+        t = 0.0
+    if 0 < t < 600:
+        cur["timeout"] = prof.get("timeout", 1800)
+        changed.append("timeout")
     return cur, changed
 def merge_driver(old: dict, new: dict, force: bool = False) -> tuple[dict, list[str]]:
     """把探测结果并进已有配置：只补空位，不覆盖调好的值。

@@ -161,6 +161,14 @@ class ChatAdapter(
         if (thinking.isNotEmpty()) startTicker()
     }
 
+    /** 撤掉一条本地占位消息（还没拿到服务端 id 的那种）。 */
+    fun remove(id: Long) {
+        val at = index[id] ?: return
+        rows.removeAt(at)
+        rebuildIndex()
+        notifyDataSetChanged()
+    }
+
     /** 在列表头部插入更早的历史。展开态不能跟着丢，所以 rebuildIndex 不动 expanded。 */
     fun prependOlder(list: List<Msg>) {
         val fresh = list.filter { it.id !in index }.sortedBy { it.id }

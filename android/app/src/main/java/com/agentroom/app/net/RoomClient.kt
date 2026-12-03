@@ -80,6 +80,24 @@ class RoomClient(baseUrl: String, token: String,
     private var retry = 0
     private var stopped = false
 
+    /**
+     * 隧道看起来还连着、其实已经不通时，交给界面决定要不要重启内嵌 tsnet。
+     * 12-03 22:50 那次就是这样：手机本地 socket 全 ESTABLISHED，界面显示「已连接」，
+     * 但 Mac 侧节点早就 offline，发出去的话全积在系统发送缓冲里（每条卡 514 字节）。
+     */
+    var tunnelRestart: (() -> Unit)? = null
+
+    private var healthFails = 0
+    private var lastRestartAt = 0L
+
+    private val healthTick = object : Runnable {
+        override fun run() {
+            if (stopped || ws == null) return
+            probeHealth()
+            main.postDelayed(this, 15_000)
+        }
+    }
+
     var listener: RoomListener? = null
 
     val connected: Boolean get() = ws != null
@@ -110,6 +128,7 @@ class RoomClient(baseUrl: String, token: String,
 
     fun stop() {
         stopped = true
+        main.removeCallbacks(healthTick)
         ws?.close(1000, "bye")
         ws = null
         main.removeCallbacksAndMessages(null)
@@ -134,7 +153,12 @@ class RoomClient(baseUrl: String, token: String,
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 retry = 0
+                healthFails = 0
                 post { listener?.onStatus("已连接", true) }
+                // WS 握手成功不等于链路通：tsnet 假死时 TCP 还是 ESTABLISHED，
+                // 只有真的发一个请求过去才知道对面还在不在。
+                main.removeCallbacks(healthTick)
+                main.postDelayed(healthTick, 15_000)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -143,6 +167,7 @@ class RoomClient(baseUrl: String, token: String,
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w("RoomClient", "ws failure: ${t.message}")
+                main.removeCallbacks(healthTick)
                 ws = null
                 if (response?.code == 401) {
                     stopped = true
@@ -153,6 +178,7 @@ class RoomClient(baseUrl: String, token: String,
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                main.removeCallbacks(healthTick)
                 ws = null
                 // 服务端在握手阶段直接 close：4401 口令不对，4403 来源不是本机。
                 // 这两种重连一万次也没用，说清楚原因就停手。
@@ -169,6 +195,55 @@ class RoomClient(baseUrl: String, token: String,
                 if (!stopped) scheduleReconnect()
             }
         })
+    }
+
+    /** 走同一条隧道打一发 /api/health，连续两次不过就当链路死了。 */
+    private fun probeHealth() {
+        val req = Request.Builder().url("$base/api/health")
+            .header("x-token", token)
+            .build()
+        val call = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build().newCall(req)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                markDead("请求没过：${e.message}")
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    when {
+                        it.isSuccessful -> healthFails = 0
+                        // 口令 / 身份不对跟隧道没关系，重启一百次也没用。
+                        it.code == 401 || it.code == 403 -> {
+                            healthFails = 0
+                            post { listener?.onError("服务端拒绝：口令或 tailnet 身份不对") }
+                        }
+                        else -> markDead("返回 ${it.code}")
+                    }
+                }
+            }
+        })
+    }
+
+    private fun markDead(reason: String) {
+        if (stopped) return
+        healthFails += 1
+        Log.w("RoomClient", "链路检查失败（第 $healthFails 次）：$reason")
+        if (healthFails < 2) return
+        healthFails = 0
+        main.removeCallbacks(healthTick)
+        // 本地 socket 还好着，但对面的包已经没人收了。必须主动断掉重连，
+        // 并把隧道交给界面重启一次；否则用户看到的是「已连接」，发出去的话
+        // 一条都不到，聊天框也永远不更新。
+        runCatching { ws?.cancel() }
+        ws = null
+        post { listener?.onStatus("隧道没响应，正在恢复…", false) }
+        // 两分钟内最多重启一次隧道，免得「连不上 → 重启 → 连不上」自己转圈。
+        val now = System.currentTimeMillis()
+        if (tunnelRestart != null && now - lastRestartAt > 120_000) {
+            lastRestartAt = now
+            runCatching { tunnelRestart?.invoke() }
+        }
+        scheduleReconnect()
     }
 
     private fun scheduleReconnect() {
@@ -317,7 +392,11 @@ class RoomClient(baseUrl: String, token: String,
             .header("x-token", token)
             .post(body.toRequestBody(jsonType))
             .build()
-        http.newCall(req).enqueue(object : Callback {
+        val call = http.newCall(req)
+        // 不带超时的话，隧道半死时这个请求会一直挂着：输入框已经清了、气泡也没出来，
+        // 用户以为「点了没反应」。20 秒内没结果就当失败，把话还给输入框。
+        call.timeout().timeout(20, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 post { onFail(e.message ?: "网络错误") }
             }
