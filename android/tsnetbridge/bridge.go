@@ -718,7 +718,7 @@ func (b *Bridge) handle(client net.Conn) {
 		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 			return
 		}
-		pipe(client, remote)
+		pipeFromReader(r, client, remote)
 		return
 	}
 
@@ -761,7 +761,26 @@ func (b *Bridge) handle(client net.Conn) {
 	if _, err := io.WriteString(remote, rewritten+header); err != nil {
 		return
 	}
-	pipe(client, remote)
+	// 关键：请求头和请求体是一起从 socket 读进来的。bufio.Reader 一次读 4KB，
+	// 所以 readRest 读完头之后，**body 已经躺在 r 的缓冲区里，socket 上没有了**。
+	// 直接从 client 拷的话这段 body 被永久丢掉：服务端等不到全部 body，
+	// 请求永远不完成，客户端只能等到超时（手机端 20s → 「没发出去：timeout」）。
+	// GET / WS 没有 body，所以只有 POST 会坏——这正好是「能收、不能发」的形状。
+	pipeFromReader(r, client, remote)
+}
+
+// pipeFromReader 和 pipe 一样做双向搬运，但 client→remote 那一半从 r 读：
+// r 的缓冲区里可能还压着已经读出来、socket 上已经不存在的字节（请求体、
+// CONNECT 之后紧跟着的 TLS ClientHello）。丢掉它们就是「请求发不出去」。
+func pipeFromReader(r *bufio.Reader, client, remote net.Conn) {
+	done := make(chan struct{}, 1)
+	go func() {
+		// io.Copy 到 *bufio.Reader 会用它的 WriteTo：先吐缓冲区，再继续读 socket
+		_, _ = io.Copy(remote, r)
+		done <- struct{}{}
+	}()
+	_, _ = io.Copy(client, remote)
+	<-done
 }
 
 func readRest(r *bufio.Reader) (string, error) {
@@ -786,19 +805,6 @@ func parseHost(header string) (string, string, error) {
 		}
 	}
 	return "", "", errors.New("no Host header")
-}
-
-func pipe(a, b net.Conn) {
-	done := make(chan struct{}, 1)
-	go func() {
-		_, _ = io.Copy(b, a)
-		if c, ok := a.(*net.TCPConn); ok {
-			_ = c.CloseWrite()
-		}
-		done <- struct{}{}
-	}()
-	_, _ = io.Copy(a, b)
-	<-done
 }
 
 // net/http  Go gomobile

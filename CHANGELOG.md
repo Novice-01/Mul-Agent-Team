@@ -4,6 +4,30 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.20] - 2026-12-04
+
+### Fixed
+
+- **手机端「能收不能发」的真正根因：桥接代理把 POST 的请求体整段吞掉了**。
+  `android/tsnetbridge/bridge.go` 的 `handle()` 用 `bufio.Reader` 逐行读请求行和
+  请求头，读完头之后改用**原始 socket** 去搬剩下的字节。可是 `bufio` 一次读 4KB，
+  小请求的头和 body 往往在同一批数据里——于是 body 已经躺在 `r` 的缓冲区里，
+  socket 上什么都没有了，`io.Copy(remote, client)` 一个字节也搬不到。
+  服务端收到头、`Content-Length` 说要 32 字节，然后就一直等，`await request.json()`
+  永远不返回；客户端 20 秒超时 → **「没发出去：timeout」**。
+  这解释了全部现象：
+  - 服务端推消息走 WS（无 body）→ 手机能收到网页端的话；
+  - `GET /api/health`（无 body）→ 探活永远成功，所以 2.6.17~2.6.19 的自愈从不触发
+    （隧道一直是好的，压根没断）；
+  - `POST /api/send`（有 body）→ body 全丢，消息根本没到过服务端，库里也没有；
+  - 网页端不经过这个代理（浏览器直连 8090）→ 一直正常。
+  改成 `pipeFromReader(r, client, remote)`：先把缓冲区里剩的吐出去，再继续读
+  socket。CONNECT 分支同样换掉（TLS ClientHello 紧跟 CONNECT 时也会丢）。
+  已用 Python 照抄两版逻辑做端到端复现：旧版「要 32 字节 body，实收 0 字节 → 服务端
+  挂住」，新版「实收 32 字节 → 收到响应」。
+  前三个版本（2.6.17 的探活、2.6.18 的 OkHttp 拆分、2.6.19 的自愈）修的是真问题，
+  但都不是这一条；探活之所以一直"成功"，正是因为 GET 没有 body。
+
 ## [2.6.19] - 2026-12-03
 
 ### Fixed
