@@ -698,6 +698,14 @@ class CDPDriver:
         # 是空白。这时候不能按 settle 收工——收工交出去的就是一句空话。最多
         # 再等 empty_grace 秒（默认 120）就认命返回空，别把 300 秒全耗光。
         empty_grace = float(self.cfg.get("empty_grace", 120))
+        # 正文停长不等于说完了。模型调工具、或者写完一段转去思考时，正文会
+        # 静默十几秒到几分钟；这时候按 settle 收工，交出去的就是半截话
+        # （12-04 00:24 那条只剩 39 字就是这么来的）。所以停长之后还要看
+        # 页面在不在生成——busy 选择器（`.cr-send-button--stop`）还在就继续等。
+        # stall_busy 是「一直说在生成但正文不动」的上限：busy 选择器配错时
+        # 不能把每一轮都拖到 timeout。
+        stall_busy = float(self.cfg.get("stall_busy", 300))
+        stall_since = 0.0
         empty_since = 0.0
         emitted = 0
         cur = ""
@@ -717,6 +725,7 @@ class CDPDriver:
                 emitted = len(new)
                 last_change = time.time()
                 empty_since = 0.0
+                stall_since = 0.0
                 if on_chunk:
                     ret = on_chunk(delta)
                     if asyncio.iscoroutine(ret):
@@ -729,6 +738,15 @@ class CDPDriver:
                 if emitted and empty_since and time.time() - empty_since >= empty_grace:
                     break
             elif emitted and time.time() - last_change >= settle:
+                # 停长 settle 秒了。页面还在生成就说明话没说完，接着等；
+                # 不生成才是真收工。没配 busy 选择器时 _busy() 恒为 False，
+                # 行为跟以前一致。
+                if await self._busy():
+                    if not stall_since:
+                        stall_since = last_change
+                    if time.time() - stall_since < stall_busy:
+                        continue
+                    self.last_stats["stall_timeout"] = True
                 break
 
         self.last_stats.update(
