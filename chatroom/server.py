@@ -631,6 +631,19 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     await broadcast({"type": "agents", "data": db.agents()})
 
 
+# 派发是按 agent 串行入队的：dispatch 里第一件事就是 await sess.ensure()，
+# 两条消息同时进来会各建一个 CDP 驱动去连同一个调试端口，轻则白连两次，
+# 重则后一条把前一条的驱动顶掉。锁只罩住「确保会话 + 占 BUSY」这一小段，
+# 真正的活还是 _run_serial 后台跑，HTTP 请求不等它。
+_DISPATCH_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+async def dispatch_bg(task: dict, agent_id: str) -> None:
+    lock = _DISPATCH_LOCKS.setdefault(agent_id, asyncio.Lock())
+    async with lock:
+        await dispatch(task, agent_id)
+
+
 async def dispatch(task: dict, agent_id: str) -> None:
     sess = SESSIONS.get(agent_id)
     if isinstance(sess, sessions.CDPSession):
@@ -833,7 +846,7 @@ async def send(request: Request):
             # 必须丢到后台：直接 await 会让这个 HTTP 请求一直挂到 agent 跑完
             # （最长就是 timeout，900 秒），手机端早就超时了。
             fresh = db.get_task(task["id"])
-            asyncio.create_task(dispatch(fresh, target))
+            asyncio.create_task(dispatch_bg(fresh, target))
             return {"ok": True, "approved": task["id"]}
         return {"ok": True, "approved": None}
 
@@ -870,7 +883,11 @@ async def send(request: Request):
     for aid in targets:
         task = db.create_task(content, aid)
         created.append(task)
-        await dispatch(task, aid)
+        # 必须丢后台：dispatch 里要 await sess.ensure()（连 CDP 调试端口），
+        # 隧道慢或者 Chrome 卡住时这一步能拖到十几秒，直接 await 会让
+        # POST /api/send 一直挂着不返回 —— 手机端 20 秒超时，界面就把
+        # 已经广播出去的那条话标成「没发出去」，其实它早就进房间了。
+        asyncio.create_task(dispatch_bg(task, aid))
     return {"ok": True, "tasks": created}
 
 

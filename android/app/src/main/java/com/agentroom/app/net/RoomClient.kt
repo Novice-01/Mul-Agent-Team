@@ -115,12 +115,22 @@ class RoomClient(baseUrl: String, token: String,
 
     private var healthFails = 0
     private var lastRestartAt = 0L
+    /** 本轮「探活连续失败」是从什么时候开始的，0 = 现在链路是好的。 */
+    private var deadSince = 0L
+    /** 判死前给多久的宽限：网络刚切换时多给点时间让 tsnet 自己换路。 */
+    private var deadGraceMs = 30_000L
 
+    /**
+     * 链路看门狗。跟 WS 活不活着完全无关——这正是 2.6.18 没救回来的原因：
+     * 隧道一断，WS 先 onFailure（ws=null），原来的实现 `if (ws == null) return`
+     * 直接把自己停了，于是「探活失败 → 重启隧道」这条唯一的自救路径也停了，
+     * App 只剩下无限重连，界面写着「连接断开，正在重连…」，用户怎么等都不会好。
+     */
     private val healthTick = object : Runnable {
         override fun run() {
-            if (stopped || ws == null) return
+            if (stopped) return
             probeHealth()
-            main.postDelayed(this, 15_000)
+            main.postDelayed(this, HEALTH_TICK_MS)
         }
     }
 
@@ -149,6 +159,11 @@ class RoomClient(baseUrl: String, token: String,
     // ------------------------------------------------------------ 连接
     fun start() {
         stopped = false
+        deadSince = 0L
+        healthFails = 0
+        // 看门狗从 start 就开始跑，不等 WS 握手：WS 连不上的时候更需要它。
+        main.removeCallbacks(healthTick)
+        main.postDelayed(healthTick, HEALTH_TICK_MS)
         if (ws != null) return          // onStart 可能被叫好几次，别叠加 socket
         openWs()
     }
@@ -159,6 +174,23 @@ class RoomClient(baseUrl: String, token: String,
         ws?.close(1000, "bye")
         ws = null
         main.removeCallbacksAndMessages(null)
+    }
+
+    /**
+     * 系统默认网络换了（Wi-Fi ⇄ 蜂窝、换热点、地铁里断一下又回来）。
+     *
+     * 内嵌 tsnet 的 socket 是 Go 侧绑在旧网卡上建的：换网之后本地状态照旧
+     * Running，包却一条都发不出去，Mac 那边看到的就是「这台手机 offline」。
+     * 换网时把宽限期收紧到 8 秒——真断了就赶紧重启，别让用户干等 30 秒。
+     */
+    fun onNetworkChanged() {
+        if (stopped) return
+        Log.w("RoomClient", "默认网络变了，收紧链路宽限并立刻探一次")
+        deadGraceMs = 8_000L
+        deadSince = 0L
+        healthFails = 0
+        main.removeCallbacks(healthTick)
+        main.postDelayed(healthTick, 1_000)
     }
 
     private fun wsUrl(): String {
@@ -187,8 +219,10 @@ class RoomClient(baseUrl: String, token: String,
                 runCatching { api.connectionPool.evictAll() }
                 // WS 握手成功不等于链路通：tsnet 假死时 TCP 还是 ESTABLISHED，
                 // 只有真的发一个请求过去才知道对面还在不在。
+                // 这里顺手把探活提前一发，顺便把宽限恢复成默认值。
+                deadGraceMs = 30_000L
                 main.removeCallbacks(healthTick)
-                main.postDelayed(healthTick, 15_000)
+                main.postDelayed(healthTick, HEALTH_TICK_MS)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -197,7 +231,8 @@ class RoomClient(baseUrl: String, token: String,
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w("RoomClient", "ws failure: ${t.message}")
-                main.removeCallbacks(healthTick)
+                // 注意：这里不能停看门狗。WS 连不上往往就是隧道死了的第一现场，
+                // 停掉探活等于把自救的最后一条路也堵上（2.6.18 就是这么卡住的）。
                 ws = null
                 if (response?.code == 401) {
                     stopped = true
@@ -208,7 +243,6 @@ class RoomClient(baseUrl: String, token: String,
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                main.removeCallbacks(healthTick)
                 ws = null
                 // 服务端在握手阶段直接 close：4401 口令不对，4403 来源不是本机。
                 // 这两种重连一万次也没用，说清楚原因就停手。
@@ -227,7 +261,14 @@ class RoomClient(baseUrl: String, token: String,
         })
     }
 
-    /** 走同一条隧道打一发 /api/health，连续两次不过就当链路死了。 */
+    /**
+     * 走同一条隧道打一发 /api/health。
+     *
+     * 判死条件改成「连续失败 ≥2 次 **且** 距离上次成功超过宽限期」：
+     * 单看失败次数，隧道只是慢一点（比如切网后 DERP 换路要十几秒）也会被
+     * 误判成死掉，然后把好好的隧道重启一遍；单看时间，又会让长时间挂着
+     * 但一直没请求的场景永远不检查。两个一起才既灵敏又不乱动。
+     */
     private fun probeHealth() {
         val req = Request.Builder().url("$base/api/health")
             .header("x-token", token)
@@ -235,44 +276,70 @@ class RoomClient(baseUrl: String, token: String,
         val call = api.newCall(req)
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                markDead("请求没过：${e.message}")
+                onLinkFail("请求没过：${e.message}")
             }
 
             override fun onResponse(call: Call, response: Response) {
                 response.use {
                     when {
-                        it.isSuccessful -> healthFails = 0
+                        it.isSuccessful -> onLinkOk()
                         // 口令 / 身份不对跟隧道没关系，重启一百次也没用。
                         it.code == 401 || it.code == 403 -> {
-                            healthFails = 0
+                            onLinkOk()
                             post { listener?.onError("服务端拒绝：口令或 tailnet 身份不对") }
                         }
-                        else -> markDead("返回 ${it.code}")
+                        else -> onLinkFail("返回 ${it.code}")
                     }
                 }
             }
         })
     }
 
-    private fun markDead(reason: String) {
-        if (stopped) return
-        healthFails += 1
-        Log.w("RoomClient", "链路检查失败（第 $healthFails 次）：$reason")
-        if (healthFails < 2) return
+    private fun onLinkOk() {
         healthFails = 0
-        main.removeCallbacks(healthTick)
-        // 本地 socket 还好着，但对面的包已经没人收了。必须主动断掉重连，
-        // 并把隧道交给界面重启一次；否则用户看到的是「已连接」，发出去的话
-        // 一条都不到，聊天框也永远不更新。
+        deadSince = 0L
+        deadGraceMs = 30_000L
+    }
+
+    private fun onLinkFail(reason: String) {
+        if (stopped) return
+        val now = System.currentTimeMillis()
+        healthFails += 1
+        if (deadSince == 0L) deadSince = now
+        val bad = now - deadSince
+        Log.w("RoomClient", "链路检查失败（第 $healthFails 次，已连续 $bad ms）：$reason")
+        if (healthFails < 2 || bad < deadGraceMs) return
+        restartLink("连续探活失败 ${bad / 1000}s")
+    }
+
+    /**
+     * 链路判死：断 WS、清状态、重启隧道，然后马上重连。
+     *
+     * 本地 socket 可能还好着（ESTABLISHED、界面显示「已连接」），但对面的包
+     * 已经没人收了。不主动重启的话，用户发出去的话一条都不到，聊天框也永远
+     * 不更新——12-03 一整天都是这个症状。
+     */
+    private fun restartLink(reason: String) {
+        if (stopped) return
+        deadSince = 0L
+        healthFails = 0
         runCatching { ws?.cancel() }
         ws = null
-        post { listener?.onStatus("隧道没响应，正在恢复…", false) }
-        // 两分钟内最多重启一次隧道，免得「连不上 → 重启 → 连不上」自己转圈。
         val now = System.currentTimeMillis()
-        if (tunnelRestart != null && now - lastRestartAt > 120_000) {
-            lastRestartAt = now
-            runCatching { tunnelRestart?.invoke() }
+        // 两分钟内最多重启一次隧道，免得「连不上 → 重启 → 连不上」自己转圈。
+        if (tunnelRestart == null || now - lastRestartAt <= 120_000) {
+            post { listener?.onStatus("连接断开，正在重连…", false) }
+            scheduleReconnect()
+            return
         }
+        lastRestartAt = now
+        Log.w("RoomClient", "链路判死，重启隧道：$reason")
+        // 隧道要换一条新的本地代理连接，池里那些握在旧代理上的 socket 全得扔掉，
+        // 否则重连上去的还是「写得进、读不回」的僵尸。
+        runCatching { http.connectionPool.evictAll() }
+        runCatching { api.connectionPool.evictAll() }
+        post { listener?.onStatus("隧道没响应，正在重启…", false) }
+        runCatching { tunnelRestart?.invoke() }
         scheduleReconnect()
     }
 
@@ -282,6 +349,11 @@ class RoomClient(baseUrl: String, token: String,
         val delay = (400L * retry).coerceAtMost(5000L)
         post { listener?.onStatus("连接断开，正在重连…", false) }
         main.postDelayed({ openWs() }, delay)
+    }
+
+    private companion object {
+        /** 探活间隔。15 秒一次，判死最快 30 秒内，切网后 8 秒。 */
+        const val HEALTH_TICK_MS = 15_000L
     }
 
     // ------------------------------------------------------------ 收帧

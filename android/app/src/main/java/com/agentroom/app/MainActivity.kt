@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -92,6 +94,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         setupList()
         setupInput()
         setupPanel()
+        watchNetwork()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -147,6 +150,10 @@ class MainActivity : AppCompatActivity(), RoomListener {
     override fun onDestroy() {
         // 连接归 Activity 所有：它没了就一起收掉，不能留一条「正在保持连接」
         // 的通知挂在通知栏里，其实什么也没连着。
+        netCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+            netCallback = null
+        }
         client.stop()
         KeepAliveService.stop(this)
         Notifier.clearTasks(this)
@@ -166,6 +173,31 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     // ------------------------------------------------------------ 应用内 Tailscale
+
+    /**
+     * 盯着系统默认网络的变化。
+     *
+     * 内嵌 tsnet 的包是从「启动那一刻的网卡」发出去的。Wi-Fi 掉到蜂窝、换个
+     * 热点、地铁隧道里断一下又回来，Go 侧的 socket 还绑在旧网卡上：本地状态
+     * 照旧 Running、界面照旧「已连接」，可包一条都出不去，Mac 那边看到的
+     * 就是「这台手机 offline」。12-03 23:30 就是这么断的——不是服务端的问题，
+     * 手机侧最后一条心跳停在 23:30:00，之后只能靠重装/重开 App 才恢复。
+     * 现在换网立刻收紧探活宽限，真不通就自动重启隧道。
+     */
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun watchNetwork() {
+        if (netCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!prefs.configured) return
+                ui.post { client.onNetworkChanged() }
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        netCallback = cb
+    }
 
     private fun ensureEmbeddedTs(): EmbeddedTailscale {
         embeddedTs?.let { return it }
@@ -304,7 +336,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
         if (!verifyServerIdentity()) return
-        // 链路检查连续失败时把 tsnet 重启一次（详见 RoomClient.markDead）。
+        // 链路判死时把 tsnet 重启一次（详见 RoomClient.restartLink）。
         client.tunnelRestart = {
             ui.post {
                 if (prefs.useEmbeddedTs) {
@@ -386,7 +418,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
         banner.visibility = if (connected) View.GONE else View.VISIBLE
         // 断线要说清是「服务端没起」还是「手机这条隧道不通」——只写「连接断开」
         // 的话，用户只能反复点重试，看不到到底是 tailnet 掉了还是 Mac 没开。
-        val why = if (connected) "" else tsTrouble()
+        // tsnet 自己报 ready 的时候没有可解释的原因，就用客户端给的文案
+        // （「隧道没响应，正在重启…」），让人知道它在自己救，不用手动重开 App。
+        val why = if (connected) "" else tsTrouble().ifBlank { text }
         banner.text = (if (why.isNotBlank()) why else getString(R.string.status_lost)) +
             "\n" + getString(R.string.status_tap)
         renderSubtitle()

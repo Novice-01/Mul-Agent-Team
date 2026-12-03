@@ -347,15 +347,29 @@ class EmbeddedTailscale(private val ctx: Context) {
 
     /** 关掉再起一次。用于「本地看着在跑、外面已经看不见这台机器」的情况。 */
     fun restart(reason: String = "") {
-        if (!running && !starting) return
+        val now = System.currentTimeMillis()
+        // 两个地方会叫它：链路判死（RoomClient）和看门狗。15 秒内只做一次，
+        // 免得多线程同时 close/start 把 Go 侧的状态搅乱。
+        if (now - lastHardRestartAt < 15_000) return
+        lastHardRestartAt = now
         Log.w(TAG, "重启 tsnet：$reason")
-        runCatching { bridge.close() }
+        // 之前启动失败过（running=false）也必须能重启：否则隧道一崩，
+        // 后面所有 restart 都早退，只能等用户重新打开 App。
+        val wasAlive = running || starting
         running = false
         starting = false
         authOpened = false
         lastReadyAt = 0L
-        start(manual = true)
+        ui.removeCallbacks(poll)
+        // bridge.close() 是 Go 的同步调用，可能阻塞几百毫秒，不能在主线程上做。
+        // 丢进 worker（单线程）能保证 close 一定排在后面的 start 前面。
+        worker.execute {
+            if (wasAlive) runCatching { bridge.close() }
+            ui.post { start(manual = true) }
+        }
     }
+
+    private var lastHardRestartAt = 0L
 
     fun logout() {
         authOpened = false
