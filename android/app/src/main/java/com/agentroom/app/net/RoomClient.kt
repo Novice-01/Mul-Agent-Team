@@ -193,6 +193,25 @@ class RoomClient(baseUrl: String, token: String,
         main.postDelayed(healthTick, 1_000)
     }
 
+    /**
+     * 手动「现在重连一次」：扔掉现有 socket（连通池里的僵尸），从零握手。
+     * 设置页的「重启隧道」按钮用；同时把节流计数清零，让下一次判死能立刻动手。
+     */
+    fun reconnectNow() {
+        if (stopped) { start(); return }
+        retry = 0
+        lastRestartAt = 0L
+        healthFails = 0
+        deadSince = 0L
+        runCatching { ws?.cancel() }
+        ws = null
+        runCatching { http.connectionPool.evictAll() }
+        runCatching { api.connectionPool.evictAll() }
+        main.removeCallbacks(healthTick)
+        main.postDelayed(healthTick, HEALTH_TICK_MS)
+        openWs()
+    }
+
     private fun wsUrl(): String {
         val proto = if (base.startsWith("https")) "wss" else "ws"
         val host = base.removePrefix("https://").removePrefix("http://")

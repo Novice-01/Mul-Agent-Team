@@ -887,6 +887,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             }.getOrDefault("?")
             val sb = StringBuilder()
             sb.append("AgentRoom ").append(ver).append('\n')
+            sb.append("ws=").append(if (client.connected) "up" else "down").append('\n')
             sb.append("state=").append(st.state)
             sb.append("  ready=").append(st.ready)
             sb.append("  expired=").append(st.expired)
@@ -902,6 +903,17 @@ class MainActivity : AppCompatActivity(), RoomListener {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             cm.setPrimaryClip(android.content.ClipData.newPlainText("AgentRoom diag", sb.toString()))
             toast(getString(R.string.ts_diag_copied))
+        }
+
+        // 自动恢复的最后一道兜底。链路判死会自己重启隧道（见 RoomClient.restartLink），
+        // 但 Go 侧偶而会卡在某个状态里起不来：这时候只能手动来一下，
+        // 总不能让用户卸载重装来"重启一下试试"。
+        val btnRestartTs = view.findViewById<android.widget.Button>(R.id.btnRestartTs)
+        btnRestartTs.setOnClickListener {
+            runCatching { ensureEmbeddedTs().restart("用户手动重启") }
+            toast(getString(R.string.ts_restarting))
+            // 隧道起来后不需要用户再点「连接」：4 秒后强制重握手一次
+            ui.postDelayed({ client.reconnectNow() }, 4_000)
         }
         // 打开设置页就试一次：还没填过地址时自动找，省得用户对着按钮猜。
         // 邮箱不用有值——登录邮箱会在 runDiscovery 里自动取。

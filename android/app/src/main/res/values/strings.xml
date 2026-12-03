@@ -71,6 +71,8 @@
     <string name="ts_diag_head">Tailscale 日志（最后一段，发给我定位用）：</string>
     <string name="ts_diag_copy">复制诊断信息</string>
     <string name="ts_diag_copied">诊断信息已复制，直接粘给我就行</string>
+    <string name="ts_restart">重启隧道</string>
+    <string name="ts_restarting">正在重启 Tailscale 隧道，几秒后自动重连…</string>
     <string name="ts_expired">Tailscale 登录已过期，点上面的「登录 / 重新登录」</string>
 
     <string name="action_settings">服务器设置</string>
