@@ -7,6 +7,7 @@ import android.util.Log
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -68,7 +69,32 @@ class RoomClient(baseUrl: String, token: String,
             }
             .build()
 
+    /**
+     * 发请求专用客户端，和 WS 那份分开。
+     *
+     * 为什么必须分开：WS 是长连接，`readTimeout` 只能设 0（否则空闲就断），
+     * 共用同一个客户端的话，HTTP 请求也跟着变成「永远不超时」；配合连接池复用，
+     * 隧道闪断之后池里那条老 socket 就成了僵尸——写得进去、读不回来，界面表现
+     * 就是「发了没反应」，等 20 秒才报 timeout。
+     * 这里把池设成不用（keepAlive 1 秒、容量 0），每条请求都新拨一次，
+     * 拨不通就立刻失败，交给上层重连 / 重启隧道。
+     */
+    private fun buildApi(host: String?, port: Int): OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .apply { if (!host.isNullOrBlank() && port > 0) proxy(proxyFor(host, port)) }
+            .build()
+
+    /** 应用内 tsnet 模式：请求要经过 127.0.0.1:<proxyPort> 这个本地代理。 */
+    private fun proxyFor(host: String, port: Int): Proxy =
+        Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+
     private var http = buildClient(proxyHost, proxyPort)
+    private var api = buildApi(proxyHost, proxyPort)
 
     private val main = Handler(Looper.getMainLooper())
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -113,6 +139,7 @@ class RoomClient(baseUrl: String, token: String,
             lastProxyHost = proxyHost
             lastProxyPort = proxyPort
             http = buildClient(proxyHost, proxyPort)
+            api = buildApi(proxyHost, proxyPort)
         }
     }
 
@@ -155,6 +182,9 @@ class RoomClient(baseUrl: String, token: String,
                 retry = 0
                 healthFails = 0
                 post { listener?.onStatus("已连接", true) }
+                // 隧道断过一次之后，池里可能还躺着「写不进也读不回」的老连接。
+                // 每次 WS 重新落地都清一遍，别让下一发消息撞上去。
+                runCatching { api.connectionPool.evictAll() }
                 // WS 握手成功不等于链路通：tsnet 假死时 TCP 还是 ESTABLISHED，
                 // 只有真的发一个请求过去才知道对面还在不在。
                 main.removeCallbacks(healthTick)
@@ -202,7 +232,7 @@ class RoomClient(baseUrl: String, token: String,
         val req = Request.Builder().url("$base/api/health")
             .header("x-token", token)
             .build()
-        val call = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build().newCall(req)
+        val call = api.newCall(req)
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 markDead("请求没过：${e.message}")
@@ -308,7 +338,7 @@ class RoomClient(baseUrl: String, token: String,
             .url("$base/api/state")
             .header("x-token", token)
             .build()
-        http.newCall(req).enqueue(object : Callback {
+        api.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 post { listener?.onError("连不上服务端：${e.message}") }
             }
@@ -341,7 +371,7 @@ class RoomClient(baseUrl: String, token: String,
             .url("$base/api/messages?before=$beforeId&limit=60")
             .header("x-token", token)
             .build()
-        http.newCall(req).enqueue(object : Callback {
+        api.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 post { onFail(e.message ?: "网络错误") }
             }
@@ -372,7 +402,7 @@ class RoomClient(baseUrl: String, token: String,
         var url = "$base/api/artifacts/${enc(id)}/thumb?token=${enc(token)}"
         if (deviceToken.isNotBlank()) url += "&device_token=${enc(deviceToken)}"
         val req = Request.Builder().url(url).build()
-        http.newCall(req).enqueue(object : Callback {
+        api.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = Unit
             override fun onResponse(call: Call, response: Response) {
                 response.use {
@@ -392,7 +422,7 @@ class RoomClient(baseUrl: String, token: String,
             .header("x-token", token)
             .post(body.toRequestBody(jsonType))
             .build()
-        val call = http.newCall(req)
+        val call = api.newCall(req)
         // 不带超时的话，隧道半死时这个请求会一直挂着：输入框已经清了、气泡也没出来，
         // 用户以为「点了没反应」。20 秒内没结果就当失败，把话还给输入框。
         call.timeout().timeout(20, TimeUnit.SECONDS)

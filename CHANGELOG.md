@@ -4,6 +4,23 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.18] - 2026-12-03
+
+### Fixed
+
+- **手机发送报 `没发出去：timeout`（网页端发、手机能收到，反向不行）**：WS 是好的，
+  坏的是 HTTP。请求客户端和 WS 共用同一个 `OkHttpClient`，而 WS 为了长连接必须
+  `readTimeout = 0`（永不超时），于是 HTTP 请求也跟着「永远等不到超时」；再叠上
+  连接池复用，隧道闪断之后池里那条老 socket 就成了僵尸——写得进去、读不回来，
+  表现就是发消息卡 20 秒然后 timeout。现在拆成两个客户端：
+  - 发请求的 `api`：连接/读/写各有超时、`retryOnConnectionFailure`，连接池设成
+    不复用（keepAlive 1s、容量 0），每条请求新拨一次，拨不通立刻失败；
+  - WS 的 `http`：保持 `readTimeout = 0` + 20s ping；
+  - 每次 WS 重新连上就 `connectionPool.evictAll()`，把上一轮隧道留下的僵尸连接扔掉。
+- **服务端留着僵尸 socket**：同一台 tailnet 设备重连时，旧连接会被关掉
+  （code 4000），不再出现「三条 ESTABLISHED、每条卡 514 字节、对面早就不读了」
+  的情况。只对非本机地址生效，本机多个浏览器标签照旧互不影响。
+
 ## [2.6.17] - 2026-12-03
 
 ### Fixed

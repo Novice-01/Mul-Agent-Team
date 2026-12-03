@@ -173,6 +173,8 @@ DANGER = re.compile("|".join(_DANGER_PATTERNS), re.IGNORECASE)
 
 app = FastAPI(title="Agent Room")
 HUB: set[WebSocket] = set()
+# 每条 socket 对应的对端地址，用来在同设备重连时清掉旧连接
+HUB_PEER: dict[WebSocket, str] = {}
 db.init()
 SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
 # 双工/CDP 的会话共用输入框和一条 WebSocket：两条任务同时 ask() 会互相打断、
@@ -536,7 +538,20 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
         await ws.close(code=4401 if TOKEN and AUTH_MODE != "tailscale" else 4403)
         return
     await ws.accept()
+    # 同一个 tailnet 设备重连时，把它上一轮留下的 socket 关掉。
+    # 隧道闪断时那些老连接会变成僵尸：服务端还在往里写（每条卡 500 多字节），
+    # 手机那头早就不读了。留着的坏处是广播要写两遍、握手日志也乱。
+    # 只对非本机地址做这件事：本机多个浏览器标签是正常用法，不能互相踢。
+    if host not in LOOPBACK:
+        for old in [w for w in list(HUB) if HUB_PEER.get(w) == host]:
+            HUB.discard(old)
+            HUB_PEER.pop(old, None)
+            try:
+                await old.close(code=4000, reason="新的连接接管了这条")
+            except Exception:
+                pass
     HUB.add(ws)
+    HUB_PEER[ws] = host
     try:
         await ws.send_text(json.dumps({
             "type": "bootstrap",
@@ -549,6 +564,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
         pass
     finally:
         HUB.discard(ws)
+        HUB_PEER.pop(ws, None)
 
 
 # ---------------------------------------------------------------- 执行
