@@ -296,6 +296,45 @@ def finish_task(tid: str, agent_id: str, status: str,
     return True, ""
 
 
+def orphans_on_boot(reason: str) -> list:
+    """服务刚起来时，把上一辈子没收尾的任务一次算清。
+
+    派活的「状态」全在进程内存里：dispatch_bg 的 coroutine、驱动的 socket、
+    pending 的回复回调。进程一死（升级重启、崩了、被 kill），这些任务就没有
+    任何主人了 —— 既不会变 done，也不会变 failed，只能等 stale_after（默认
+    30 分钟）那道超时兜底。这半小时里手机上看到的是「执行中」，人分不清是
+    还在跑还是早就死了，远控最怕这种假死。
+
+    所以启动时先算总账：状态还是 running 的一律判负并说明原因；派活时插的
+    那条空「流式占位」消息也补一句话，否则手机上是一个空白的空气泡。
+    """
+    now = time.time()
+    out: list = []
+    with conn() as c:
+        for r in c.execute("SELECT * FROM tasks WHERE status='running'").fetchall():
+            t = dict(r)
+            c.execute(
+                "UPDATE tasks SET status='failed',error=?,updated=? WHERE id=? AND status='running'",
+                (reason, now, t["id"]),
+            )
+            t["status"] = "failed"
+            t["error"] = reason
+            out.append(t)
+            for m in c.execute(
+                "SELECT id,meta FROM messages WHERE task_id=? AND content=''", (t["id"],)
+            ).fetchall():
+                try:
+                    meta = json.loads(m["meta"] or "{}")
+                except ValueError:
+                    meta = {}
+                meta["stream"] = False
+                c.execute(
+                    "UPDATE messages SET content=?,fmt='plain',meta=? WHERE id=?",
+                    ("（服务重启，这条回复中断了）", json.dumps(meta, ensure_ascii=False), m["id"]),
+                )
+    return out
+
+
 def stale_running(seconds: float) -> list:
     """领走太久、又没有回音的任务。
 

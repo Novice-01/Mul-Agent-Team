@@ -863,6 +863,24 @@ async def scheduler_loop() -> None:
 
 @app.on_event("startup")
 async def _start_scheduler() -> None:
+    # 先算上一辈子的总账再开调度：进程被杀时正在跑的任务没有主人，状态会一直
+    # 停在 running，手机上就是「执行中」，要等 30 分钟超时兜底才会变。重启本身
+    # 就是「中断」，那就当场说清楚，别让人对着一个假死的气泡干等。
+    orphans = db.orphans_on_boot("服务重启，任务被中断（可点重跑）")
+    for t in orphans:
+        note = db.add_message(
+            "me", "system",
+            f"{t.get('assignee') or '成员'} 的任务被中断了：服务重启，跑着的活没人收尾。"
+            f"点重跑可以再来一次。",
+            t["id"],
+        )
+        await broadcast({"type": "message", "data": note})
+        await announce_task_end(t["id"], t.get("assignee") or "system", "failed",
+                                t.get("error") or "服务重启，任务被中断",
+                                seconds=time.time() - float(t.get("ts") or time.time()))
+    if orphans:
+        await broadcast({"type": "agents", "data": db.agents()})
+        log_note(f"启动清账：{len(orphans)} 个上次没跑完的任务判负", "WARNING")
     asyncio.create_task(scheduler_loop())
 
 
