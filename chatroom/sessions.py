@@ -17,8 +17,10 @@ import asyncio
 import json
 import os
 import shutil
+import time
 
 import artifacts
+from drivers import rollout
 
 PROMPT = "{prompt}"
 SESSION = "{session}"
@@ -497,10 +499,172 @@ class DuplexSession:
         _save_state(state)
 
 
+class CodexQueueSession:
+    """投递式通道：把消息塞进 codex 那个活着的会话，再从 rollout 把回复读回来。
+
+    和 DuplexSession 的差别只在「怎么送、怎么收」：
+
+        exec   —— 自己起进程，stdout 就是回复。干净，但消息不进宿主会话。
+        queue  —— `codex queue` 投进 queue_1.sqlite，由 app-server 跑，
+                  回复落在 rollout jsonl 里，我们盯着文件尾巴读。
+
+    好处是：手机上说的和你在桌面/终端里看到的是同一个会话（这正是要它的理由）。
+    代价有两条，都是真的：
+      * 需要 codex 的 app-server 活着。桌面版开着就自带；没开的话服务端试着
+        `daemon start`，起不来就直接说清楚，不去硬投。
+      * 「说完了」只能靠 rollout 里的 task_complete 判定，没有退出码。
+
+    第一条消息没有 thread 可续（queue 会拒收：no rollout found for thread id），
+    仍然走 exec 建一条会话。这是取舍，不是漏了。
+    """
+
+    kind = "duplex"
+
+    def __init__(self, agent_id: str, cfg: dict):
+        self.agent_id = agent_id
+        self.cfg = cfg
+        self.json_mode = bool(cfg.get("codex_json", True))
+        self.last_fmt = "markdown"
+        self.last_steps: list[dict] = []
+        self.last_error = ""
+        self._exec = DuplexSession(agent_id, cfg)     # 首条消息借它建会话
+        self.thread_id = self._exec.thread_id
+        self.started = bool(self.thread_id)
+        self._daemon = ""                             # "" 没查过 / "ok" / 失败原因
+
+    # ------------------------------------------------------------ 外部命令
+    def _exe(self) -> str:
+        tpl = self.cfg.get("codex_cmd") or DEFAULT_TPL
+        return str(tpl[0])
+
+    async def _spawn(self, cmd: list[str], timeout: float) -> tuple[int, str, str]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            return 127, "", f"找不到 {cmd[0]}，检查 config.json 的 codex_cmd"
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            return 124, "", f"{cmd[0]} 子命令超时（{int(timeout)} 秒）"
+        return (proc.returncode or 0,
+                out.decode("utf-8", "replace"),
+                err.decode("utf-8", "replace"))
+
+    async def _daemon_ok(self) -> tuple[bool, str]:
+        """确认 app-server 活着，不在就试着拉起来。"""
+        if self._daemon == "ok":
+            return True, ""
+        if self._daemon:
+            return False, self._daemon
+        exe = self._exe()
+
+        def _fine(out: str, err: str) -> bool:
+            return "Error:" not in (out + err) and '"' in (out + err)
+
+        rc, out, err = await self._spawn([exe, "app-server", "daemon", "version"], 20)
+        if rc == 0 and _fine(out, err):
+            self._daemon = "ok"
+            return True, ""
+        # 桌面版开着的时候这步是幂等的；没开着就由我们把 daemon 拉起来。
+        await self._spawn([exe, "app-server", "daemon", "start"], 90)
+        rc, out, err = await self._spawn([exe, "app-server", "daemon", "version"], 20)
+        if rc == 0 and _fine(out, err):
+            self._daemon = "ok"
+            return True, ""
+        lines = [x.strip() for x in (err or out or "").splitlines() if x.strip()]
+        self._daemon = (lines[-1] if lines else "app-server 起不来")[:240]
+        return False, self._daemon
+
+    def _queue_cmd(self, prompt: str) -> list[str]:
+        tpl = list(self.cfg.get("codex_queue_cmd") or [])
+        if not tpl:
+            tpl = [self._exe(), "queue", "--thread", SESSION,
+                   "--message", PROMPT, "--resume"]
+        args = _render(tpl, prompt, self.thread_id)
+        base, _ = _resolve(args[0])
+        return base + args[1:]
+
+    def _adopt(self) -> None:
+        """从 exec 那一路把 thread id 接过来。"""
+        self.thread_id = self._exec.thread_id
+        self.started = self._exec.started
+        self.last_error = self._exec.last_error
+
+    # ------------------------------------------------------------ 执行
+    async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
+        """返回 (完整输出, 是否成功)。on_chunk 收到的是增量，不是全量。"""
+        timeout = float(self.cfg.get("timeout") or 900)
+        pick = float(self.cfg.get("codex_queue_pick_timeout") or 45)
+        every = float(self.cfg.get("codex_queue_poll") or 0.6)
+        self.last_error = ""
+
+        if not self.thread_id:
+            text, ok = await self._exec.run(prompt, on_chunk, on_prompt)
+            self._adopt()
+            return text, ok
+
+        ok, why = await self._daemon_ok()
+        if not ok:
+            return (f"[投递失败] codex 的 app-server 没起来：{why}\n"
+                    f"投递式通道要求那条会话是活的——打开 Codex 桌面版，"
+                    f"或者在面板把 codex 切回「双工（exec）」。"), False
+
+        tail = rollout.Tail(self.thread_id)
+        if not tail.mark():
+            # 会话文件被归档/清理了，手里这个 id 已经指不到东西，退回去建新的
+            self.thread_id = ""
+            self.started = False
+            self._exec.thread_id = ""
+            self._exec.started = False
+            text, ok = await self._exec.run(prompt, on_chunk, on_prompt)
+            self._adopt()
+            if ok:
+                return text + "\n\n（原来那条会话的文件不在了，这是在一条新会话上跑的）", ok
+            return text, ok
+
+        rc, out, err = await self._spawn(self._queue_cmd(prompt), 60)
+        blob = (out + err).strip()
+        if rc != 0 or "failed to queue" in blob.lower():
+            return f"[投递失败] {blob or f'codex queue 退出码 {rc}'}", False
+
+        turn = rollout.Turn()
+        sent = ""
+        begin = time.time()
+        while True:
+            await asyncio.sleep(every)
+            turn.feed(tail.poll())
+            cur = turn.text
+            if cur and len(cur) > len(sent):
+                if on_chunk:
+                    ret = on_chunk(cur[len(sent):])
+                    if asyncio.iscoroutine(ret):
+                        await ret
+                sent = cur
+            if turn.done:
+                break
+            now = time.time()
+            if not turn.started and now - begin > pick:
+                return (f"[没人接单] 消息已经排进队列，但 {int(pick)} 秒内没有会话接手。"
+                        f"codex 的 app-server 可能刚起来，或者那条 thread 没在跑。"), False
+            if now - begin > timeout:
+                self.last_error = "rollout 里等不到 task_complete"
+                return (f"[超时 {int(timeout)} 秒]" + ("\n" + cur if cur else "")), False
+
+        self.started = True
+        if turn.error:
+            self.last_error = turn.error
+            return (turn.text + f"\n\n[codex 报错] {turn.error}").strip(), False
+        return turn.text or "(无输出)", True
+
+
 class DriverUnavailable(RuntimeError):
     """CDP 连不上（IDE 没开调试端口 / 页面还没起）。"""
-
-
 class CDPSession:
     """通过调试端口直接操作 IDE 的会话：写输入、点发送、读回复。"""
 
@@ -583,6 +747,8 @@ def build(agent_id: str, cfg: dict):
     mode = mode_of(agent_id, cfg)
     if mode == "cdp":
         sess = CDPSession(agent_id, cfg)
+    elif mode == "queue":
+        sess = CodexQueueSession(agent_id, cfg)
     elif mode == "duplex":
         sess = DuplexSession(agent_id, cfg)
     else:

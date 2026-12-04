@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import urllib.request
 
@@ -161,6 +162,42 @@ def probe_cdp(url: str, label: str) -> None:
     except Exception:
         add(WARN, f"{label} 调试端口",
             f"{url} 连不上 → 先完全退出该应用，再用 --remote-debugging-port 重新启动")
+
+
+def check_codex_queue(cfg: dict) -> None:
+    """投递通道的两条硬前提：app-server 活着、那条会话的文件还在。
+
+    这两条任意一条不成立，症状都是「消息发出去了但没人接」，而界面只说
+    「执行中」——不在这两项里提前喊一声，排查会很痛苦。
+    """
+    if (cfg.get("session_mode") or {}).get("codex") != "queue":
+        return
+    exe = (cfg.get("codex_cmd") or ["codex"])[0]
+    try:
+        out = subprocess.run([exe, "app-server", "daemon", "version"],
+                             capture_output=True, text=True, timeout=20)
+        blob = (out.stdout or "") + (out.stderr or "")
+        if out.returncode == 0 and "Error:" not in blob and '"' in blob:
+            add(OK, "Codex app-server", "在跑（投递有人接）")
+        else:
+            add(WARN, "Codex app-server",
+                "没在跑 → 打开 Codex 桌面版，或手动 codex app-server daemon start")
+    except Exception as exc:
+        add(WARN, "Codex app-server", f"查不了：{exc}")
+
+    tid = str(((cfg.get("sessions") or {}).get("codex") or {}).get("id") or "").strip()
+    if not tid:
+        add(WARN, "Codex 会话", "投递通道必须绑 thread id，否则第一条只能新开会话")
+        return
+    try:
+        from drivers import rollout
+        path = rollout.find(tid)
+        if path:
+            add(OK, "Codex 会话文件", f"rollout 找得到（{os.path.basename(path)}）")
+        else:
+            add(BAD, "Codex 会话文件", f"按 {tid} 找不到 rollout → 这个 id 过期了")
+    except Exception as exc:
+        add(WARN, "Codex 会话文件", f"读不了：{exc}")
 
 
 def check_drivers(cfg: dict) -> None:

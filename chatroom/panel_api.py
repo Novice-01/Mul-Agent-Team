@@ -35,6 +35,9 @@ _ctx: dict = {}
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
+# 各成员可选的通道。queue 是「投递到一条活着的会话」，只有 codex 提供入口。
+MODES_ALLOWED = ("duplex", "cooperative", "cdp", "queue")
+
 
 def _detect_version() -> str:
     """读真实版本号。
@@ -122,8 +125,9 @@ def validate(cfg: dict) -> list[str]:
             errs.append("session_mode 必须是对象")
         else:
             for aid, mode in modes.items():
-                if mode not in ("duplex", "cooperative", "cdp"):
-                    errs.append(f"session_mode.{aid} 只能是 duplex / cooperative / cdp")
+                if mode not in MODES_ALLOWED:
+                    errs.append(f"session_mode.{aid} 只能是 "
+                                + " / ".join(MODES_ALLOWED))
 
     sched = cfg.get("scheduler")
     if sched is not None:
@@ -373,8 +377,12 @@ async def put_sessions(request: Request):
         for aid, mode in (body["session_mode"] or {}).items():
             if aid not in ("codex", "workbuddy", "antigravity"):
                 raise HTTPException(400, f"未知成员 {aid}")
-            if mode not in ("duplex", "cooperative", "cdp"):
-                raise HTTPException(400, f"{aid} 的模式只能是 duplex / cooperative / cdp")
+            if mode not in MODES_ALLOWED:
+                raise HTTPException(400, f"{aid} 的模式只能是 " + " / ".join(MODES_ALLOWED))
+            # queue（投递）是 codex 独有的：它靠 codex queue 把消息塞进一条活会话，
+            # 别家没有这个入口，配上去只会在派活时才发现不通。
+            if mode == "queue" and aid != "codex":
+                raise HTTPException(400, f"{aid} 不支持投递通道（只有 codex 有）")
             modes[aid] = mode
         cfg["session_mode"] = modes
 
@@ -428,6 +436,7 @@ async def doctor(request: Request):
             doc.check_db()
             doc.check_codex(loaded)
             doc.check_drivers(loaded)
+            doc.check_codex_queue(loaded)
     except Exception as exc:                  # 自检自己挂了也要有输出
         doc.add("x", "自检异常", str(exc))
 

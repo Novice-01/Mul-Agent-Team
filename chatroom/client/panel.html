@@ -672,7 +672,8 @@ let doctorRan = false;
 const HEX = { codex:'#2f6fed', workbuddy:'#12a37a', antigravity:'#c2761f', me:'#12b7f5' };
 const NAMES = { codex:'Codex', workbuddy:'WorkBuddy', antigravity:'Antigravity', me:'我' };
 const INITIAL = { codex:'C', workbuddy:'W', antigravity:'A', me:'我' };
-const MODE_LABEL = { duplex:'双工（服务端拉起）', cooperative:'协作（队列自取）', cdp:'CDP 直控' };
+const MODE_LABEL = { duplex:'双工（服务端拉起）', cooperative:'协作（队列自取）', cdp:'CDP 直控',
+                     queue:'投递（进你开着的会话）' };
 
 function toast(msg, bad){
   toastEl.textContent = msg;
@@ -963,7 +964,8 @@ function renderSessionCards(){
     // 缺省通道和后端 sessions.mode_of 对齐：Codex 是双工，其余是协作式
     const mode = modes[aid] || (aid === 'codex' ? 'duplex' : 'cooperative');
     // Codex 没有入站接口，它自己不会来 room_pull，所以不提供协作式这个选项
-    const modeList = aid === 'codex' ? ['duplex', 'cdp'] : ['duplex', 'cooperative', 'cdp'];
+    // 投递（queue）只有 Codex 有：它能把消息塞进一条活着的会话，回复从 rollout 读。
+    const modeList = aid === 'codex' ? ['duplex', 'queue', 'cdp'] : ['duplex', 'cooperative', 'cdp'];
     const modeBtns = modeList.map(m =>
       `<button data-a="${aid}" data-m="${m}" class="${m === mode ? 'on' : ''}">${m}</button>`).join('');
 
@@ -982,7 +984,7 @@ function renderSessionCards(){
           <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="01a22ce5-..."></div>
         <div class="field"><label>显示名</label>
           <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-        <span class="tip">双工通道用这个 id 接着那个对话往下说（<code>exec resume &lt;id&gt;</code>），留空则是房间自己新开一条；走 CDP 时用不着它。</span>
+        <span class="tip">这个 id 决定「说的是哪条会话」：双工用 <code>exec resume &lt;id&gt;</code> 接着往下说，投递直接把消息塞进这条活会话（你在 Codex 桌面版里能同时看到），留空则自己新开一条；走 CDP 时用不着它。</span>
         ${cdpBlock(aid, sp)}`;
     } else {
       fields = `

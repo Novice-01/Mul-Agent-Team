@@ -4,6 +4,64 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.27] - 2026-12-05
+
+### Added
+
+- **Codex 新增「投递」通道（`session_mode.codex = "queue"`）**：把消息用
+  `codex queue --thread <id>` 塞进一条**活着的**会话，回复从那条会话的
+  rollout（`~/.codex/sessions/**/rollout-*-<thread-id>.jsonl`）里增量读回来。
+  和原来的双工（`exec resume`）的区别只有一点，但很关键：**你在 Codex 桌面版 /
+  终端里能同时看到手机上发的那些话**，因为是同一个会话在跑。
+  - 新增 `drivers/rollout.py`：定位 thread 文件、只读新增完整行、把
+    `task_started` / assistant 正文 / `task_complete` 拆出来。半行 JSON 会留着
+    等下次读，不会丢正文也不会解析炸。
+  - 新增 `sessions.CodexQueueSession`：先确认 app-server 活着（不在就
+    `daemon start` 一次），投递后盯 rollout，正文按增量推给客户端。
+  - 三条明确的失败路径，都不含糊：daemon 起不来 → 直接说「切回双工或打开桌面版」；
+    排进队列但没人接 → 等 `codex_queue_pick_timeout`（默认 45s）报「没人接单」；
+    等不到 `task_complete` → 超时并保留已收到的正文。
+  - 第一条消息没有 thread 可续（queue 会拒收 `no rollout found`），仍走
+    `exec` 建一条会话，之后再转投递。
+  - 自检页新增两项：app-server 是否在跑、按 thread id 能不能找到 rollout。
+
+### Notes
+
+- 投递通道**依赖 codex 的 app-server 活着**。Codex 桌面版开着就自带；没开的话
+  服务端会试着 `codex app-server daemon start`（需要 `ps` 权限），起不来就报错
+  让人切回双工，不会硬投。
+- 自测 `codex_queue_selftest.py` 用假 codex 复现真实时序（queue 立刻返回、
+  daemon 稍后才跑），覆盖流式、daemon 不在、没人接单三种情况；不花额度。
+
+## [2.6.27] - 2026-12-05
+
+### Added
+
+- **Codex 新增「投递」通道（`session_mode.codex = "queue"`）**：把消息用
+  `codex queue --thread <id>` 塞进一条**活着的**会话，回复从那条会话的
+  rollout（`~/.codex/sessions/**/rollout-*-<thread-id>.jsonl`）里增量读回来。
+  和原来的双工（`exec resume`）的区别只有一点，但很关键：**你在 Codex 桌面版 /
+  终端里能同时看到手机上发的那些话**，因为是同一个会话在跑。
+  - 新增 `drivers/rollout.py`：定位 thread 文件、只读新增完整行、把
+    `task_started` / assistant 正文 / `task_complete` 拆出来。半行 JSON 会留着
+    等下次读，不会丢正文也不会解析炸。
+  - 新增 `sessions.CodexQueueSession`：先确认 app-server 活着（不在就
+    `daemon start` 一次），投递后盯 rollout，正文按增量推给客户端。
+  - 三条明确的失败路径，都不含糊：daemon 起不来 → 直接说「切回双工或打开桌面版」；
+    排进队列但没人接 → 等 `codex_queue_pick_timeout`（默认 45s）报「没人接单」；
+    等不到 `task_complete` → 超时并保留已收到的正文。
+  - 第一条消息没有 thread 可续（queue 会拒收 `no rollout found`），仍走
+    `exec` 建一条会话，之后再转投递。
+  - 自检页新增两项：app-server 是否在跑、按 thread id 能不能找到 rollout。
+
+### Notes
+
+- 投递通道**依赖 codex 的 app-server 活着**。Codex 桌面版开着就自带；没开的话
+  服务端会试着 `codex app-server daemon start`（需要 `ps` 权限），起不来就报错
+  让人切回双工，不会硬投。
+- 自测 `codex_queue_selftest.py` 用假 codex 复现真实时序（queue 立刻返回、
+  daemon 稍后才跑），覆盖流式、daemon 不在、没人接单三种情况；不花额度。
+
 ## [2.6.26] - 2026-12-04
 
 ### Fixed
