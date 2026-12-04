@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 气泡容器的最大宽度。
+
+         android:maxWidth 本身是 TextView 的属性，LinearLayout 不认，这里把它
+         收进自己的 styleable，由 MaxWidthLinearLayout 在 onMeasure 里当宽度上限用。
+         用官方的属性名是为了 XML 里写 android:maxWidth="288dp" 就够，不用记新名字。 -->
+    <declare-styleable name="MaxWidthLinearLayout">
+        <attr name="android:maxWidth" />
+    </declare-styleable>
+</resources>

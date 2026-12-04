@@ -10,11 +10,14 @@
     android:paddingEnd="12dp"
     android:paddingBottom="5dp">
 
-    <LinearLayout
+    <!-- 宽度上限挂在容器上（见 item_msg_other 同处注释）：
+         内容一律 WRAP_CONTENT，气泡按内容撑开、最多 288dp。 -->
+    <com.agentroom.app.widget.MaxWidthLinearLayout
         android:id="@+id/bubbleWrap"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_bubble_me"
+        android:maxWidth="288dp"
         android:orientation="vertical"
         android:paddingStart="13dp"
         android:paddingTop="9dp"
@@ -26,7 +29,6 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:lineSpacingExtra="3dp"
-            android:maxWidth="262dp"
             android:textColor="#FFFFFF"
             android:textIsSelectable="false"
             android:textSize="15sp" />
@@ -35,7 +37,7 @@
              布局结构一致（adapter 就能用同一套 findViewById） -->
         <LinearLayout
             android:id="@+id/rich"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:visibility="gone" />
@@ -60,7 +62,7 @@
             android:textColor="#D8E3F8"
             android:textSize="12sp"
             android:visibility="gone" />
-    </LinearLayout>
+    </com.agentroom.app.widget.MaxWidthLinearLayout>
 
     <TextView
         android:id="@+id/avatar"

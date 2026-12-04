@@ -200,8 +200,11 @@ object MdRender {
         tv.setTextColor(Color.parseColor("#1A1A1A"))
         // setLineSpacing 收 Float：dp() 返回 Int（dp 本身是整数像素，不会丢精度），这里显式转
         tv.setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
+        // WRAP_CONTENT：这些块挂在 wrap_content 的气泡里，写 MATCH_PARENT 会先
+        // 把整行可用宽度要下来，短消息的气泡就被撑成满宽（见 MaxWidthLinearLayout）。
+        // 宽度上限由气泡容器统一给，这里只管按内容撑开、到上限自动折行。
         tv.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
         return tv
@@ -212,7 +215,7 @@ object MdRender {
         val wrap = LinearLayout(ctx)
         wrap.orientation = LinearLayout.VERTICAL
         val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
         lp.topMargin = dp(ctx, 6f)
@@ -257,7 +260,7 @@ object MdRender {
         val box = LinearLayout(ctx)
         box.orientation = LinearLayout.VERTICAL
         val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
         lp.topMargin = dp(ctx, 6f)

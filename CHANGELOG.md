@@ -4,6 +4,22 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.22] - 2026-12-04
+
+### Fixed
+
+- **手机端气泡宽度忽宽忽窄**。同一个人的两条消息，纯文本的按内容收缩、markdown
+  的却顶满整行；同一条消息流式输出时是窄的，收尾转成 markdown 那一刻突然变宽。
+  根因是宽度上限写在了最里层的 `bubble` TextView 上（`android:maxWidth=262dp`），
+  而 markdown 的子视图（`MdRender` 的文本块 / 代码块 / 步骤）和 `rich` 容器都是
+  `MATCH_PARENT`——挂在 `wrap_content` 的气泡上时，父容器会先把整行可用宽度
+  给出去，于是 markdown 气泡永远满宽、纯文本气泡按内容收缩。
+  现在上限收到容器这一层：新增 `MaxWidthLinearLayout`（认 `android:maxWidth`），
+  两个气泡布局都用它、上限 288dp（和原来「262dp 文字 + 13dp×2 内边距」等价），
+  `rich` 与 `MdRender` 的三类子视图一律改 `WRAP_CONTENT`。
+  气泡从此统一「按内容撑开，最多 288dp」，流式与会话结束不会跳宽。
+- `versionCode` 15 → 16（之前一直没跟着版本号走）。
+
 ## [2.6.21] - 2026-12-04
 
 ### Fixed
