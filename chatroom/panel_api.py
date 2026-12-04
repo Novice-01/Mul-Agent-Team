@@ -209,6 +209,12 @@ def _codex_queue_state(cfg: dict) -> dict:
     """
     mode = (cfg.get("session_mode") or {}).get("codex")
     tid = str(((cfg.get("sessions") or {}).get("codex") or {}).get("id") or "").strip()
+    # 老配置里可能还留着 codex: cdp。那条路走不通（见 put_sessions 里的说明），
+    # 而 mode_of 已经把它改判成投递，所以这里按 queue 去查，否则概览会显示
+    # 「没启用」——明明能发，却说没配。
+    legacy_cdp = mode == "cdp"
+    if legacy_cdp:
+        mode = "queue"
     state = {"enabled": mode == "queue", "mode": mode or "", "thread": tid,
              "pending": 0, "locked": False, "owner": "", "hint": ""}
     if mode != "queue":
@@ -238,6 +244,9 @@ def _codex_queue_state(cfg: dict) -> dict:
                          "占着也不是一定失败，只是可能要等一下")
     else:
         state["hint"] = "可以发：消息会直接进 Codex 桌面版那条会话"
+    if legacy_cdp:
+        state["hint"] = ("配置里还写着 CDP——Codex 桌面版不允许调试端口，这条走不通，"
+                         "已按投递处理；点「一键接管」把配置改回来")
     return state
 
 
@@ -424,6 +433,10 @@ async def put_sessions(request: Request):
             # 别家没有这个入口，配上去只会在派活时才发现不通。
             if mode == "queue" and aid != "codex":
                 raise HTTPException(400, f"{aid} 不支持投递通道（只有 codex 有）")
+            # cdp 对 codex 是死路：桌面版 allowDevtools=false，调试端口只在启动
+            # 瞬间开一下就关，探不到页面。写进配置只会让人以为「配好了但不通」。
+            if mode == "cdp" and aid == "codex":
+                raise HTTPException(400, "codex 不能走 CDP（桌面版不允许调试端口），用「投递」")
             modes[aid] = mode
         cfg["session_mode"] = modes
 
@@ -506,6 +519,136 @@ async def scan_sessions(request: Request, limit: int = 20):
     except Exception as exc:
         raise HTTPException(400, f"扫描失败：{exc}")
     return {"ok": True, "count": len(rows), "sessions": rows}
+
+
+# ---------------------------------------------------------------- Codex 接管
+# Codex 只有两条真通道，别的都是死路：
+#   queue  —— 消息进你桌面版那条会话（你在项目底下能同时看到），前提是
+#             app-server 活着、那条会话的文件还在。
+#   duplex —— 服务端自己起进程，回复干净，但界面上看不见（问「为什么手机发的
+#             话桌面版没有」时，答案就是走了这条）。
+# cdp 对 Codex 是死路：桌面版 allowDevtools=false，--remote-debugging-port 只在
+# 启动瞬间打印一行就关。以前面板把这个选项摆出来，还让人「自己带调试端口打开」，
+# 等于指了条走不通的路。现在 codex 卡片只有一个按钮，后台把这几件事一次做完。
+
+def _codex_exe(cfg: dict) -> str:
+    return str((cfg.get("codex_cmd") or ["codex"])[0])
+
+
+def _daemon_probe(exe: str) -> tuple[bool, str]:
+    try:
+        out = subprocess.run([exe, "app-server", "daemon", "version"],
+                             capture_output=True, text=True, timeout=25)
+    except Exception as exc:
+        return False, str(exc)
+    blob = (out.stdout or "") + (out.stderr or "")
+    ok = out.returncode == 0 and "Error:" not in blob and '"' in blob
+    return ok, blob.strip()[:240]
+
+
+def _daemon_up(cfg: dict) -> tuple[bool, str]:
+    """app-server 在不在；不在就拉一次。桌面版开着时这一步是幂等的。"""
+    exe = _codex_exe(cfg)
+    ok, blob = _daemon_probe(exe)
+    if ok:
+        return True, "app-server 已在跑"
+    try:
+        subprocess.run([exe, "app-server", "daemon", "start"],
+                       capture_output=True, text=True, timeout=90)
+    except Exception as exc:
+        return False, f"拉不起 app-server：{exc}"
+    ok, blob = _daemon_probe(exe)
+    return (True, "app-server 已拉起") if ok else (False, f"app-server 起不来：{blob or '无输出'}")
+
+
+@router.get("/codex/targets")
+async def codex_targets(request: Request, limit: int = 12):
+    """最近的本机会话 + 当前绑的是哪条，给下拉直接渲染（省掉「先点扫描」）。"""
+    guard(request)
+    cfg = _read_cfg()
+    spec = (cfg.get("sessions") or {}).get("codex") or {}
+    cur = str(spec.get("id") or "").strip()
+    try:
+        import codex_sessions
+        rows = await asyncio.to_thread(codex_sessions.list_sessions, min(max(limit, 1), 50))
+    except Exception as exc:
+        raise HTTPException(400, f"扫描失败：{exc}")
+    for r in rows:
+        r["current"] = str(r.get("id") or "") == cur
+    # 回的是「真正会走哪条通道」，不是配置里写的字面值：codex 的 cdp 会被
+    # sessions.mode_of 改判成投递，界面照着显示才不会自相矛盾。
+    try:
+        import sessions as _sessions
+        mode = _sessions.mode_of("codex", cfg)
+    except Exception:
+        mode = str((cfg.get("session_mode") or {}).get("codex") or "")
+    return {"ok": True, "current": cur, "bound_label": str(spec.get("label") or ""),
+            "mode": mode, "targets": rows}
+
+
+@router.post("/codex/takeover")
+async def codex_takeover(request: Request):
+    """一键接管：认会话 → 查文件 → 拉 daemon → 写成投递 → 回显能不能发。
+
+    目标会话的挑法有三层，越靠前越优先：请求里指名的 → 已经绑过的 →
+    本机最近用过的那条。全都没有就直说「先去桌面版开一个」，不去瞎猜。
+    """
+    guard(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    cfg = _read_cfg()
+    steps: list[dict] = []
+
+    want = str(body.get("thread") or "").strip()
+    label = str(body.get("label") or "").strip()
+    bound = (cfg.get("sessions") or {}).get("codex") or {}
+    if not want:
+        want = str(bound.get("id") or "").strip()
+        label = label or str(bound.get("label") or "")
+    if not want:
+        try:
+            import codex_sessions
+            rows = await asyncio.to_thread(codex_sessions.list_sessions, 12)
+        except Exception as exc:
+            raise HTTPException(400, f"扫描本机会话失败：{exc}")
+        if not rows:
+            raise HTTPException(400, "本机一条 Codex 会话都没扫到——先在 Codex 桌面版里开一个再点接管")
+        want = str(rows[0].get("id") or "")
+        label = label or str(rows[0].get("title") or "")
+        steps.append({"ok": True, "text": f"没绑过会话，自动选了最近一条：{label or want[:8]}"})
+
+    try:
+        from drivers import rollout
+    except Exception as exc:
+        raise HTTPException(400, f"读不到 drivers.rollout：{exc}")
+    path = rollout.find(want)
+    if not path:
+        raise HTTPException(400, f"按 {want[:8]}… 找不到 rollout 文件——这个 id 过期了，或者不是这台机器上的会话")
+    # 文件名有 60 多个字符，写进面板会折成三行；用户要知道的是「这条会话读得到」，
+    # 不是它叫什么。真要看文件名去 rollout 目录。
+    steps.append({"ok": True, "text": "会话文件找到了，这条会话能被读到"})
+
+    ok, msg = await asyncio.to_thread(_daemon_up, cfg)
+    steps.append({"ok": ok, "text": msg})
+
+    cfg.setdefault("session_mode", {})["codex"] = "queue"
+    sess = dict(cfg.get("sessions") or {})
+    spec = dict(sess.get("codex") or {})
+    spec["id"] = want
+    if label:
+        spec["label"] = label
+    sess["codex"] = spec
+    cfg["sessions"] = sess
+    backup = _save(cfg)                       # 顺带热重载，下一次派活就生效
+    _ctx["db"].set_agent("codex", session_label=spec.get("label") or "")
+
+    state = _codex_queue_state(_read_cfg())
+    steps.append({"ok": True, "text": f"通道已设为投递，目标是 {spec.get('label') or want[:8]}"})
+    return {"ok": True, "backup": backup, "thread": want, "label": spec.get("label") or "",
+            "steps": steps, "state": state}
 
 
 # ---------------------------------------------------------------- 一键接管

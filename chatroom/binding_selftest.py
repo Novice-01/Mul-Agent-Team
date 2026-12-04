@@ -151,36 +151,38 @@ def test_resume_failure_modes() -> None:
 
 
 async def test_codex_cdp() -> None:
-    """Codex 换成 CDP 通道：不走子进程，也不再让面板替它重启。"""
+    """Codex 的 cdp 是死路，老配置要按投递处理（别再把任务派进一个打不开的端口）。"""
     base = {"workdir": tempfile.mkdtemp()}
 
     # 默认仍是原来的 duplex（`codex exec`），老配置改不改都能跑
     d = sessions.build("codex", base)
     assert isinstance(d, sessions.DuplexSession), f"默认通道被改了：{type(d).__name__}"
 
-    # 切到 cdp 之后必须是 CDPSession——这是「和 WorkBuddy 一样的操作方式」的落点
+    # 桌面版 allowDevtools=false，--remote-debugging-port 只在启动瞬间开一下就关，
+    # 所以 cdp 探不到页面。配置里残留这个值时按投递处理：至少能把话送进同一条
+    # 会话，还能从 rollout 读回来。写进配置的动作由面板接口挡掉（见自测 4）。
     cfg_cdp = dict(base, session_mode={"codex": "cdp"},
                    drivers={"codex": {"cdp_url": "http://127.0.0.1:9224",
                                       "input": "#prompt", "send": "#send", "reply": "body"}})
     c = sessions.build("codex", cfg_cdp)
-    assert isinstance(c, sessions.CDPSession), f"cdp 通道没生效：{type(c).__name__}"
+    assert isinstance(c, sessions.CodexQueueSession), f"cdp 残留没改判：{type(c).__name__}"
     assert c.agent_id == "codex"
-    print("[8/10] codex 切 cdp 后交给 CDPSession，不再起 codex exec 子进程")
+    # 别家不受影响：workbuddy 的 cdp 仍然是真的 CDP
+    w = sessions.build("workbuddy", dict(base, session_mode={"workbuddy": "cdp"}))
+    assert isinstance(w, sessions.CDPSession), type(w).__name__
+    print("[8/10] codex 的 cdp 残留改判为投递；workbuddy 的 cdp 不变")
 
-    # 没有独立 .app：既不能 quit，也不能 open -a。端口没开时必须直说，
-    # 而不是拿空路径去 pgrep（那样匹配到一大堆无关进程，误杀）。
-    spec = cdp_bind.spec("codex")
-    assert spec["launchable"] is False, "codex 不该被标成可启动"
-    assert spec["app"] == "", "codex 没有独立主进程路径"
+    # Codex 已经不在 CDP 成员表里了：桌面版关掉了 allowDevtools，那条路走不通。
+    # 留个空壳（launchable=False + 让用户自己带调试端口）只会把人领到死胡同，
+    # 所以整条分支删掉，codex 只走投递。
+    assert "codex" not in cdp_bind.AGENTS, f"codex 又回到 CDP 成员表了：{list(cdp_bind.AGENTS)}"
     try:
-        await cdp_bind.takeover("codex", port=9299, restart=True, wait=2)
-    except RuntimeError as exc:
-        msg = str(exc)
-        assert "不能由面板代劳重启" in msg, msg
-        assert "--remote-debugging-port=9299" in msg, f"没告诉用户该怎么做：{msg}"
-        print("[9/10] 端口没开时直接说清楚，不尝试退出重启：", msg[:34], "…")
+        cdp_bind.spec("codex")
+    except KeyError:
+        pass
     else:
-        raise AssertionError("端口没开却成功了，说明它去启动了一个不存在的东西")
+        raise AssertionError("codex 还能查到 CDP 启动信息")
+    print("[9/10] codex 不在 CDP 成员表里，也不再提示「自己带调试端口」")
 
 
 async def test_cdp_guard() -> None:

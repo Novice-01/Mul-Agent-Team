@@ -1,0 +1,262 @@
+"""验证 Codex「一键接管」：一条下拉 + 一个按钮，后台把五件事一次做完。
+
+要守住的是「不许猜」：
+  * 没绑会话时选最近用过的那条，而不是随便挑一个；
+  * 已经绑过就沿用它，别因为「最近一条变了」就悄悄换人；
+  * id 过期（rollout 找不到）要当场拒绝，不能把配置改成一个不通的目标；
+  * 老配置里残留的 codex: cdp 不能再被写进去，接管要能把它改回来。
+
+不碰真 codex：造一个假可执行文件，`daemon version` 先失败、`daemon start`
+写个标记文件之后才成功，这样「没在跑 → 拉起来」那条分支也能测到。
+临时 CODEX_HOME + 临时配置 + 临时库，跑在 8097 端口。
+
+运行：python3 codex_takeover_selftest.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+TOKEN = "codex-takeover-selftest-0123456789"
+PORT = 8097
+BASE = f"http://127.0.0.1:{PORT}"
+
+OLD = "01a20000-1111-7000-8000-aaaaaaaaaaaa"     # 绑过的那条
+NEW = "01a29999-2222-7000-8000-bbbbbbbbbbbb"     # 更近的一条
+GONE = "01a2dead-3333-7000-8000-cccccccccccc"    # 只有 id，没有文件
+
+FAKE = '''#!/usr/bin/env python3
+import os, sys
+
+home = os.environ["CODEX_HOME"]
+marker = os.path.join(home, "daemon.up")
+args = sys.argv[1:]
+
+if args[:3] == ["app-server", "daemon", "version"]:
+    if not os.path.exists(marker):
+        print("Error: failed to connect to app-server-control.sock", file=sys.stderr)
+        sys.exit(1)
+    print('{"cli":"fake","app":"fake"}')
+    sys.exit(0)
+
+if args[:3] == ["app-server", "daemon", "start"]:
+    open(marker, "w").write("1")
+    print("started")
+    sys.exit(0)
+
+print("unknown args: " + repr(args), file=sys.stderr)
+sys.exit(2)
+'''
+
+
+def call(path: str, payload=None, method: str | None = None):
+    data = None
+    headers = {"x-token": TOKEN}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = r.read().decode("utf-8")
+            try:
+                return r.status, json.loads(body)
+            except json.JSONDecodeError:
+                return r.status, body
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8")
+        try:
+            return exc.code, json.loads(body)
+        except json.JSONDecodeError:
+            return exc.code, body
+
+
+def wait_ready(proc: subprocess.Popen, seconds: int = 30) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise SystemExit("服务提前退出，检查上面的报错")
+        try:
+            with urllib.request.urlopen(BASE + "/api/health", timeout=2) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.3)
+    raise SystemExit("服务启动超时")
+
+
+def rollout(home: str, tid: str, title: str, age: float = 0.0) -> str:
+    """造一条会话文件；age 越大越旧（列表按 mtime 倒序）。"""
+    day = os.path.join(home, "sessions", "2026", "12", "05")
+    os.makedirs(day, exist_ok=True)
+    path = os.path.join(day, f"rollout-2026-12-05T00-00-00-{tid}.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "session_meta",
+                            "payload": {"session_id": tid, "cwd": "/tmp/demo"}},
+                           ensure_ascii=False) + "\n")
+        f.write(json.dumps({"type": "response_item",
+                            "payload": {"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": title}]}},
+                           ensure_ascii=False) + "\n")
+    now = time.time() - age
+    os.utime(path, (now, now))
+    return path
+
+
+def read_cfg(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def case_auto_pick(cfg_path: str) -> None:
+    """没绑会话 → 自动选最近一条，顺手把 app-server 拉起来。"""
+    code, d = call("/api/panel/codex/takeover", {})
+    assert code == 200, (code, d)
+    assert d["thread"] == NEW, d
+    assert d["label"] == "最近的对话", d
+
+    texts = " / ".join(s["text"] for s in d["steps"])
+    assert "自动选了最近一条" in texts, texts
+    assert "app-server 已拉起" in texts, texts       # 一开始 marker 不存在
+
+    cfg = read_cfg(cfg_path)
+    assert cfg["session_mode"]["codex"] == "queue", cfg["session_mode"]
+    assert cfg["sessions"]["codex"]["id"] == NEW, cfg["sessions"]
+    assert cfg["sessions"]["codex"]["label"] == "最近的对话", cfg["sessions"]
+
+    # 概览那侧要立刻能看到「可以发」，否则用户点完还得自己再确认一遍
+    code, ov = call("/api/panel/overview")
+    cq = ov["codex_queue"]
+    assert cq["enabled"] and cq["thread"] == NEW, cq
+    assert "可以发" in cq["hint"], cq["hint"]
+    print("[1/4] 没绑会话 → 自动选最近一条 + 拉起 app-server + 写成投递")
+    print("     " + texts)
+
+
+def case_keep_bound(cfg_path: str) -> None:
+    """已经绑过就沿用它——不能因为「最近一条变了」把用户悄悄换到别的对话。"""
+    code, d = call("/api/panel/codex/takeover", {"thread": OLD, "label": "持气率预测"})
+    assert code == 200, (code, d)
+    assert d["thread"] == OLD, d
+    cfg = read_cfg(cfg_path)
+    assert cfg["sessions"]["codex"]["id"] == OLD, cfg["sessions"]
+
+    # 再点一次、不带参数：应该仍然用已绑那条，而不是退回最近一条
+    code, d = call("/api/panel/codex/takeover", {})
+    assert code == 200 and d["thread"] == OLD, d
+
+    code, t = call("/api/panel/codex/targets?limit=10")
+    assert code == 200, (code, t)
+    assert t["current"] == OLD, t
+    assert [r["id"] for r in t["targets"]][0] == NEW, "列表应该最近在前"
+    assert any(r["current"] for r in t["targets"]), t
+    print("[2/4] 已绑会话被沿用；下拉把「当前」标出来，列表最近在前")
+
+
+def case_gone(cfg_path: str) -> None:
+    """id 过期必须当场拒绝，并且配置不能被改坏。"""
+    before = read_cfg(cfg_path)["sessions"]["codex"]
+    code, d = call("/api/panel/codex/takeover", {"thread": GONE})
+    assert code == 400, (code, d)
+    detail = d.get("detail") if isinstance(d, dict) else str(d)
+    assert "找不到 rollout" in detail, detail
+    after = read_cfg(cfg_path)["sessions"]["codex"]
+    assert after == before, f"拒绝之后配置却被改了：{before} -> {after}"
+    print("[3/4] id 过期 → 当场拒绝，配置原样不动")
+    print("     " + str(detail)[:110])
+
+
+def case_legacy_cdp(cfg_path: str) -> None:
+    """老配置残留 codex: cdp：写不进去、概览照样按投递判、接管能改回来。"""
+    cfg = read_cfg(cfg_path)
+    cfg["session_mode"]["codex"] = "cdp"
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+
+    # 典型路径是「面板上点保存」，所以先从接口写一次，必须被挡回去
+    code, d = call("/api/panel/sessions", {"session_mode": {"codex": "cdp"}}, "POST")
+    assert code == 400, (code, d)
+    assert "CDP" in str(d.get("detail")), d
+
+    # 文件里残留的值：概览不能显示「没启用」，得按投递查并说明怎么修。
+    # 直接改盘上的文件不会动到内存里的配置，先让服务重读一次——这也正是
+    # 「有人手改 config.json」时的真实路径。
+    code, _ = call("/api/panel/reload", {}, "POST")
+    assert code == 200, code
+    code, ov = call("/api/panel/overview")
+    cq = ov["codex_queue"]
+    assert cq["enabled"], cq
+    assert "CDP" in cq["hint"] and "一键接管" in cq["hint"], cq["hint"]
+
+    # 一键接管把它改回来
+    code, d = call("/api/panel/codex/takeover", {"thread": OLD})
+    assert code == 200, (code, d)
+    assert read_cfg(cfg_path)["session_mode"]["codex"] == "queue"
+    print("[4/4] codex 的 cdp 残留：接口拒绝、概览按投递判、一键接管改回 queue")
+
+
+def main() -> None:
+    tmp = tempfile.mkdtemp()
+    home = os.path.join(tmp, "codex_home")
+    cfg_path = os.path.join(tmp, "config.json")
+    try:
+        rollout(home, OLD, "持气率预测", age=3600)
+        rollout(home, NEW, "最近的对话", age=60)
+
+        exe = os.path.join(tmp, "codex")
+        with open(exe, "w", encoding="utf-8") as f:
+            f.write(FAKE)
+        os.chmod(exe, 0o755)
+
+        cfg = {
+            "token": TOKEN,
+            "port": PORT,
+            "workdir": tmp,
+            "codex_cmd": [exe, "exec", "{prompt}"],
+            "timeout": 20,
+            "session_mode": {"codex": "duplex", "workbuddy": "cooperative",
+                             "antigravity": "cooperative"},
+            "sessions": {},
+            "scheduler": {"enabled": False},
+        }
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False)
+
+        env = dict(os.environ)
+        env["CHATROOM_CONFIG"] = cfg_path
+        env["CHATROOM_DB"] = os.path.join(tmp, "room.db")
+        env["CODEX_HOME"] = home                 # 让 codex_sessions / rollout 认这个目录
+
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1",
+             "--port", str(PORT), "--log-level", "warning"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        try:
+            wait_ready(proc)
+            case_auto_pick(cfg_path)
+            case_keep_bound(cfg_path)
+            case_gone(cfg_path)
+            case_legacy_cdp(cfg_path)
+            print("\n一键接管验证通过。")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

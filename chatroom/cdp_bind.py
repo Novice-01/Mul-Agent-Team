@@ -49,16 +49,11 @@ AGENTS: dict = {
         "port": 9222,
         "app_key": "antigravity_app",
     },
-    # Codex 是命令行/桌面 IDE 里的对话，不是独立的 .app：没有可退出的主进程，
-    # 也不能靠 open -a 带调试端口重启。只走「只重新探测」这条路径——用户自己
-    # 带 --remote-debugging-port 启动 Codex 的界面，面板连上后探选择器写配置。
-    "codex": {
-        "name": "Codex",
-        "app": "",
-        "port": 9224,
-        "app_key": "codex_app",
-        "launchable": False,
-    },
+    # Codex 故意不在这里。它是桌面版里的对话，没有独立 .app 可退出重启；
+    # 更关键的是 ChatGPT.app 关掉了 allowDevtools，--remote-debugging-port
+    # 只在启动瞬间打印一行 DevTools listening 就关，探不到页面。
+    # 它走自己的那条「投递」接管（见 panel_api.codex_takeover）：把消息塞进
+    # 活着的会话，回复从 rollout 读。留个空壳在这里只会让人以为这条路能走。
 }
 
 
@@ -367,17 +362,7 @@ async def takeover(agent: str, port: int | None = None, restart: bool = True,
     """完整流程。note(state, detail) 用来往面板推进度。"""
     s = spec(agent)
     port = int(port or s["port"])
-    if not s.get("launchable", True):
-        # Codex 这类没有独立主进程的成员：不退出、不重启，只连已经开着的调试端口。
-        # 强行走 quit_app/launch 会拿空路径去 pgrep，得到一堆误杀。
-        if restart:
-            restart = False
-        if not port_open(port):
-            raise RuntimeError(
-                f"端口 {port} 没开。Codex 不能由面板代劳重启："
-                f"请自己带 --remote-debugging-port={port} 打开 Codex 的对话界面，"
-                f"再点「只重新探测」。")
-    elif restart:
+    if restart:
         quit_app(agent, note)
         if alive(agent):
             raise RuntimeError(f"{s['name']} 没退掉，可能是它自己弹了确认框")

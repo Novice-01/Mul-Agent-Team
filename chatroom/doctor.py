@@ -164,13 +164,26 @@ def probe_cdp(url: str, label: str) -> None:
             f"{url} 连不上 → 先完全退出该应用，再用 --remote-debugging-port 重新启动")
 
 
+def _mode_of(agent_id: str, cfg: dict) -> str:
+    """和 sessions.mode_of 同一个判断。
+
+    自检说「通道 X」而派活走通道 Y 是最坑的一种不一致——两边都「有道理」，
+    只有结果不对。所以这里直接复用运行期的判定，不再自己读 session_mode。
+    """
+    try:
+        import sessions
+        return sessions.mode_of(agent_id, cfg)
+    except Exception:
+        return (cfg.get("session_mode") or {}).get(agent_id) or ""
+
+
 def check_codex_queue(cfg: dict) -> None:
     """投递通道的两条硬前提：app-server 活着、那条会话的文件还在。
 
     这两条任意一条不成立，症状都是「消息发出去了但没人接」，而界面只说
     「执行中」——不在这两项里提前喊一声，排查会很痛苦。
     """
-    if (cfg.get("session_mode") or {}).get("codex") != "queue":
+    if _mode_of("codex", cfg) != "queue":
         return
     exe = (cfg.get("codex_cmd") or ["codex"])[0]
     try:
@@ -213,11 +226,12 @@ def check_codex_queue(cfg: dict) -> None:
 
 
 def check_drivers(cfg: dict) -> None:
-    modes = cfg.get("session_mode") or {}
     drivers = cfg.get("drivers") or {}
     for aid, label in [("antigravity", "Antigravity"), ("workbuddy", "WorkBuddy"),
                        ("codex", "Codex")]:
-        if modes.get(aid) != "cdp":
+        # 认运行期的判定，不认配置里写的字面值：codex 的 cdp 会被改判成投递，
+        # 这里再去探一个明知打不开的调试端口只会刷一堆假故障。
+        if _mode_of(aid, cfg) != "cdp":
             continue
         url = (drivers.get(aid) or {}).get("cdp_url")
         if not url:

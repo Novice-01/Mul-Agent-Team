@@ -787,10 +787,19 @@ class CooperativeSession:
 # 所以它的兜底是双工：至少还能起 `codex exec` 把话送到。
 DEFAULT_MODE = {"codex": "duplex"}
 
+# Codex 能走的通道就两种。cdp 在这里是死路：桌面版（ChatGPT.app）把
+# allowDevtools 关着，--remote-debugging-port 只在启动瞬间打印一行就关，
+# 探不到页面；写进配置的人会以为「配好了」，实际每次派活都超时。
+# 与其报错，不如改判成投递——它至少能把话送进同一条会话，还能从 rollout 读回。
+CODEX_MODES = ("queue", "duplex")
+
 
 def mode_of(agent_id: str, cfg: dict) -> str:
     """某成员当前的通道。面板展示和真正派活必须用同一个判断，否则会对着假状态排查。"""
-    return (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
+    mode = (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
+    if agent_id == "codex" and mode == "cdp":
+        return "queue"
+    return mode
 
 
 def build(agent_id: str, cfg: dict):
