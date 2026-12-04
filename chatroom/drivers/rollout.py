@@ -27,16 +27,20 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import sqlite3
+import subprocess
+
+
+def codex_home() -> str:
+    return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 
 
 def sessions_root() -> str:
     """codex 的会话根目录。允许用 CODEX_HOME 指走，测试里就不用碰真目录。"""
-    home = os.environ.get("CODEX_HOME")
-    if home:
-        return os.path.join(home, "sessions")
-    return os.path.expanduser("~/.codex/sessions")
+    return os.path.join(codex_home(), "sessions")
 
 
 def find(thread_id: str, root: str | None = None) -> str | None:
@@ -74,6 +78,115 @@ def message_text(payload: dict) -> str:
         elif isinstance(c, str) and c:
             parts.append(c)
     return "\n".join(parts).strip()
+
+
+def queue_db() -> str:
+    return os.path.join(codex_home(), "queue_1.sqlite")
+
+
+def pending(thread_id: str) -> int:
+    """这条会话在 codex 队列里还挂着几条没被接手。
+
+    「投了但没人接」和「投了正在跑」在外面看起来一样（都是没回复），
+    区别只在队列里那条还在不在。服务端拿它做诊断，用户就不用猜。
+    """
+    path = queue_db()
+    if not thread_id or not os.path.exists(path):
+        return 0
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=3)
+        try:
+            row = conn.execute(
+                "SELECT count(*) FROM queued_items WHERE thread_id=?", (thread_id,)
+            ).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
+
+
+def drop_pending(thread_id: str) -> int:
+    """清掉这条会话残留的排队项，返回删掉几条。
+
+    上一次投递如果没人接手（桌面版关着、daemon 被停），那条会一直躺在
+    queue_1.sqlite 里。下次再投时它会被一并执行——用户会看到自己没发过的
+    话被跑一遍。投递前先清干净，是服务端该做的事。
+    """
+    path = queue_db()
+    if not thread_id or not os.path.exists(path):
+        return 0
+    try:
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            cur = conn.execute("DELETE FROM queued_items WHERE thread_id=?", (thread_id,))
+            conn.commit()
+            return cur.rowcount or 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return 0
+
+
+def _lock_path(thread_id: str) -> str:
+    return os.path.join(codex_home(), "thread-writer-locks", f"{thread_id}.lock")
+
+
+def locked(thread_id: str) -> bool:
+    """这条会话此刻有没有别的进程在写（Codex 桌面版 / app-server daemon）。
+
+    注意语义：锁被持有 **不等于** 「那条会话正显示在界面上」——桌面版的
+    app-server 会在后台挂着最近用过的会话。所以它只能用来解释「为什么
+    投了没人接」，不能拿来当「先切走会话」的硬判据。
+    """
+    path = _lock_path(thread_id or "")
+    if not os.path.exists(path):
+        return False
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def lock_owner(thread_id: str) -> str:
+    """锁持有者的进程名，够给用户一句人话就行。查不到就返回空串。"""
+    path = _lock_path(thread_id or "")
+    if not locked(thread_id):
+        return ""
+    try:
+        pids = subprocess.run(["lsof", "-t", path], capture_output=True,
+                              text=True, timeout=5).stdout.split()
+    except Exception:
+        return ""
+    if not pids:
+        return ""
+    pid = pids[0]
+    cmd = ""
+    # ps 在受限环境里会被拦，lsof 一般还能用；两条都试，拿到什么算什么。
+    for argv in (["ps", "-p", pid, "-o", "command="],
+                 ["lsof", "-p", pid, "-Fn", "-a", "-d", "txt"]):
+        try:
+            cmd = (subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=5).stdout or "").strip()
+        except Exception:
+            continue
+        if cmd:
+            break
+    if not cmd:
+        return ""
+    if "app-server-daemon" in cmd or "app-server --listen" in cmd:
+        return "codex 的后台执行进程（app-server daemon）"
+    if "ChatGPT.app" in cmd or "CodexCLI.app" in cmd:
+        return "Codex 桌面版"
+    return ""
 
 
 class Tail:

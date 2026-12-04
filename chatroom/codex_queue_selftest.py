@@ -100,6 +100,15 @@ def build(tmp: str, mode: str = "ok") -> dict:
     os.environ["FAKE_ROLLOUT"] = path
     os.environ["FAKE_MODE"] = mode
 
+    # 队列库也造一份：服务端会在投递前查积压、清残留，这块逻辑必须能测到
+    import sqlite3
+    conn = sqlite3.connect(os.path.join(tmp, "codex_home", "queue_1.sqlite"))
+    conn.execute("CREATE TABLE IF NOT EXISTS queued_items("
+                 "id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT,"
+                 "queue_order INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER)")
+    conn.commit()
+    conn.close()
+
     return {
         "workdir": tmp,
         "codex_cmd": [exe, "exec", "{prompt}"],
@@ -125,7 +134,7 @@ async def case_ok(tmp: str) -> None:
     assert "上一轮的旧答复" not in text, "旧内容被算进这一轮了"
     assert "".join(chunks) == text, chunks
     assert len(chunks) >= 2, f"应该分几次推给前端，实际 {chunks}"
-    print("[1/3] 投递 → 追 rollout → 流式取回 → 用最终答复收工")
+    print("[1/4] 投递 → 追 rollout → 流式取回 → 用最终答复收工")
     print("     chunks =", chunks)
 
 
@@ -136,7 +145,7 @@ async def case_no_daemon(tmp: str) -> None:
     text, ok = await sess.run("喂", None)
     assert not ok, text
     assert "app-server" in text and "切回" in text, text
-    print("[2/3] daemon 起不来 → 直接说清楚，不硬投")
+    print("[2/4] daemon 起不来 → 直接说清楚，不硬投")
 
 
 async def case_no_pick(tmp: str) -> None:
@@ -144,18 +153,57 @@ async def case_no_pick(tmp: str) -> None:
 
     cfg = build(tmp, "silent")
     cfg["codex_queue_pick_timeout"] = 1.0
+    cfg["codex_queue_nudge"] = 0.3
     sess = sessions.CodexQueueSession("codex", cfg)
-    text, ok = await sess.run("喂", None)
+    chunks: list[str] = []
+
+    async def on_chunk(t: str) -> None:
+        chunks.append(t)
+
+    text, ok = await sess.run("喂", on_chunk)
     assert not ok, text
     assert "没人接单" in text, text
-    print("[3/3] 排队了但没人接 → 超时后明确报「没人接单」")
+    # 光说「没人接单」等于把排查工作丢回给用户；服务端得把能查的都查一遍
+    assert "正在等它接手" in "".join(chunks), chunks
+    assert "•" in text, f"应该带上诊断条目，实际：{text}"
+    print("[3/4] 排队没人接 → 先提醒在等，超时后带上诊断")
+    print("     " + text.replace("\n", " / ")[:110])
+
+
+async def case_stale(tmp: str) -> None:
+    """上次没接手的消息还挂在队列里：这次投递前必须清掉，不能连着一块跑。"""
+    import sqlite3
+
+    import sessions
+
+    cfg = build(tmp)
+    qdb = os.path.join(tmp, "codex_home", "queue_1.sqlite")
+    conn = sqlite3.connect(qdb)
+    for i in range(2):
+        conn.execute("INSERT INTO queued_items VALUES(?,?,?,?,?,?)",
+                     (f"stale{i}", TID, "{}", i, 0, 0))
+    conn.commit()
+    conn.close()
+
+    sess = sessions.CodexQueueSession("codex", cfg)
+    text, ok = await sess.run("手机发来的问题", None)
+    assert ok, text
+    assert "已清掉上次遗留在队列里的 2 条" in text, text
+
+    conn = sqlite3.connect(qdb)
+    left = conn.execute("SELECT count(*) FROM queued_items WHERE thread_id=?",
+                        (TID,)).fetchone()[0]
+    conn.close()
+    assert left == 0, f"残留没清干净，还剩 {left} 条"
+    print("[4/4] 投递前清掉上次遗留的排队项，不连着乱跑")
 
 
 def main() -> None:
     tmp = tempfile.mkdtemp()
     try:
         asyncio.run(case_ok(tmp))
-        for name, fn in (("b", case_no_daemon), ("c", case_no_pick)):
+        for name, fn in (("b", case_no_daemon), ("c", case_no_pick),
+                         ("d", case_stale)):
             sub = os.path.join(tmp, name)
             os.makedirs(sub)
             asyncio.run(fn(sub))

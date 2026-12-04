@@ -115,6 +115,69 @@ def main() -> None:
         assert turn2.started, "文件变短后应该从头读"
         print("    截断后能自动从头读")
 
+        # ---- 队列与写锁：投递通道「发不出去」时的诊断依据 -------------------
+        # 用临时 CODEX_HOME，绝不碰真的 ~/.codex
+        home = tempfile.mkdtemp()
+        old_home = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = home
+        try:
+            os.makedirs(os.path.join(home, "thread-writer-locks"), exist_ok=True)
+            qdb = os.path.join(home, "queue_1.sqlite")
+            import sqlite3
+            conn = sqlite3.connect(qdb)
+            conn.execute("CREATE TABLE queued_items("
+                         "id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT,"
+                         "queue_order INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER)")
+            for i in range(2):
+                conn.execute("INSERT INTO queued_items VALUES(?,?,?,?,?,?)",
+                             (f"q{i}", TID, "{}", i, 0, 0))
+            conn.execute("INSERT INTO queued_items VALUES(?,?,?,?,?,?)",
+                         ("qx", "other-thread", "{}", 0, 0, 0))
+            conn.commit()
+            conn.close()
+
+            assert rollout.pending(TID) == 2, rollout.pending(TID)
+            assert rollout.pending("other-thread") == 1
+            print("[7/9] 队列积压按 thread 数得准（2 条，别家那条不算）")
+
+            # 锁：没人持有时不该误报
+            lock = os.path.join(home, "thread-writer-locks", f"{TID}.lock")
+            open(lock, "w").close()
+            assert rollout.locked(TID) is False
+            assert rollout.lock_owner(TID) == ""
+            print("[8/9] 锁文件在但没人持有时，判为「没人写」")
+
+            # 自己占住这把锁 → 必须判成「有人在写」
+            import fcntl
+            import subprocess
+            holder = subprocess.Popen([sys.executable, "-c", (
+                "import fcntl,os,time\n"
+                f"fd=os.open({lock!r}, os.O_RDWR)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                "print('held', flush=True)\n"
+                "time.sleep(5)\n"
+            )], stdout=subprocess.PIPE, text=True)
+            try:
+                holder.stdout.readline()
+                assert rollout.locked(TID) is True, "别的进程持锁时应该判为有人写"
+            finally:
+                holder.terminate()
+                holder.wait(timeout=5)
+            print("    别的进程持锁时判为「有人在写」")
+
+            # 清残留：只清目标 thread，别家的不能动
+            removed = rollout.drop_pending(TID)
+            assert removed == 2, removed
+            assert rollout.pending(TID) == 0
+            assert rollout.pending("other-thread") == 1, "不该动别的会话"
+            print("[9/9] 投递前只清这条会话的残留（别的会话一条不动）")
+        finally:
+            if old_home is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old_home
+            shutil.rmtree(home, ignore_errors=True)
+
         print("\nrollout 读取验证通过。")
     finally:
         shutil.rmtree(root, ignore_errors=True)

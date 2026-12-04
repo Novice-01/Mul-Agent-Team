@@ -201,6 +201,46 @@ def _db_path() -> str:
     return getattr(_ctx["db"], "DB_PATH", os.path.join(_ctx["base"], "chatroom.db"))
 
 
+def _codex_queue_state(cfg: dict) -> dict:
+    """投递通道现在的处境，一句话讲清「能不能发、为什么不能」。
+
+    这些判断以前留给用户记（「先切走那个会话」「daemon 别停」），记不住就
+    只看到「执行中」。放到概览里，面板和手机端能直接显示当前状态。
+    """
+    mode = (cfg.get("session_mode") or {}).get("codex")
+    tid = str(((cfg.get("sessions") or {}).get("codex") or {}).get("id") or "").strip()
+    state = {"enabled": mode == "queue", "mode": mode or "", "thread": tid,
+             "pending": 0, "locked": False, "owner": "", "hint": ""}
+    if mode != "queue":
+        return state
+    try:
+        from drivers import rollout
+    except Exception:
+        state["hint"] = "读不到 drivers.rollout，投递式通道的诊断不可用"
+        return state
+    if not tid:
+        state["hint"] = "还没绑会话：第一条消息会新开一条，之后才能进你桌面版的会话"
+        return state
+    try:
+        state["pending"] = rollout.pending(tid)
+        state["locked"] = rollout.locked(tid)
+        if state["locked"]:
+            state["owner"] = rollout.lock_owner(tid)
+    except Exception:
+        state["hint"] = "查队列/写锁时出错，进「自检」看细节"
+        return state
+
+    if state["pending"]:
+        state["hint"] = (f"有 {state['pending']} 条消息还挂在 codex 队列里没被接手——"
+                         f"打开 Codex 桌面版，或在自检里把 app-server 拉起来")
+    elif state["owner"] == "Codex 桌面版":
+        state["hint"] = ("Codex 桌面版正占着这条会话的写锁；发消息前把它切走（点回项目列表）更稳。"
+                         "占着也不是一定失败，只是可能要等一下")
+    else:
+        state["hint"] = "可以发：消息会直接进 Codex 桌面版那条会话"
+    return state
+
+
 def _warnings(cfg: dict, sessions: dict) -> list[dict]:
     out: list[dict] = []
 
@@ -309,6 +349,7 @@ async def overview(request: Request):
         },
         "sessions": sessions,
         "agents": agents,
+        "codex_queue": _codex_queue_state(cfg),
         "stats": dbm.stats(),
         "task_counts": dbm.task_counts(),
         "warnings": _warnings(cfg, sessions),

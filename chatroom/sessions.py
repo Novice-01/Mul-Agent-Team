@@ -596,6 +596,32 @@ class CodexQueueSession:
         self.started = self._exec.started
         self.last_error = self._exec.last_error
 
+    def _diagnose(self, thread_id: str) -> str:
+        """「投了没反应」的时候，把能查的都查一遍，一次说清。
+
+        三种情况在界面上长得一模一样（都是没回复），但原因完全不同：
+          * 还挂在队列里      → 没有进程接手（daemon 死了 / 桌面版没开）
+          * 队列空了却没动    → 有人取走了但没写 rollout，多半是被锁挡住
+          * 锁在桌面版手里    → 那条会话正被 Codex 桌面版占着
+        不查这三样，用户只能看到「执行中」然后干等。
+        """
+        lines = []
+        left = rollout.pending(thread_id)
+        if left:
+            lines.append(f"• 消息还挂在 codex 队列里（{left} 条），没有进程接手")
+        elif rollout.find(thread_id):
+            lines.append("• 队列已经空了，但那条会话的文件没长——多半是写入被挡住了")
+        owner = rollout.lock_owner(thread_id)
+        if owner:
+            lines.append(f"• 这条会话的写锁在「{owner}」手里")
+        if not lines:
+            return ""
+        if owner == "Codex 桌面版":
+            lines.append("  → 在 Codex 桌面版里把这条会话切走（点回项目列表）再发一次最稳。")
+        elif left:
+            lines.append("  → 确认 Codex 桌面版开着，或在面板点「自检」看 app-server 状态。")
+        return "\n".join(lines)
+
     # ------------------------------------------------------------ 执行
     async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
         """返回 (完整输出, 是否成功)。on_chunk 收到的是增量，不是全量。"""
@@ -628,6 +654,10 @@ class CodexQueueSession:
                 return text + "\n\n（原来那条会话的文件不在了，这是在一条新会话上跑的）", ok
             return text, ok
 
+        # 上次投递如果没人接手，那条会一直躺在队列里；这次一投就会连着跑，
+        # 用户会看到自己没发过的话被翻出来执行。清干净再投，是服务端的活。
+        stale = rollout.drop_pending(self.thread_id)
+
         rc, out, err = await self._spawn(self._queue_cmd(prompt), 60)
         blob = (out + err).strip()
         if rc != 0 or "failed to queue" in blob.lower():
@@ -636,6 +666,7 @@ class CodexQueueSession:
         turn = rollout.Turn()
         sent = ""
         begin = time.time()
+        nudged = False
         while True:
             await asyncio.sleep(every)
             turn.feed(tail.poll())
@@ -649,18 +680,37 @@ class CodexQueueSession:
             if turn.done:
                 break
             now = time.time()
+            # 排队超过一小会儿还没人动手，先提醒一句，别让人对着空屏猜。
+            # 这不是失败：桌面版可能正在切会话，或者 daemon 刚起来在读队列。
+            if (not nudged and not turn.started
+                    and now - begin > float(self.cfg.get("codex_queue_nudge") or 12)):
+                nudged = True
+                if on_chunk:
+                    ret = on_chunk(
+                        "\n\n_（消息已经排进 Codex 队列，正在等它接手…）_\n\n")
+                    if asyncio.iscoroutine(ret):
+                        await ret
             if not turn.started and now - begin > pick:
-                return (f"[没人接单] 消息已经排进队列，但 {int(pick)} 秒内没有会话接手。"
-                        f"codex 的 app-server 可能刚起来，或者那条 thread 没在跑。"), False
+                self.last_error = "投递后没有会话接手"
+                diag = self._diagnose(self.thread_id)
+                return ("[没人接单] 消息已经排进队列，但 "
+                        f"{int(pick)} 秒内没有会话接手。"
+                        + ("\n\n" + diag if diag else "")
+                        + "\n\n投递式通道要求 app-server 活着。打开 Codex 桌面版，"
+                          "或把 codex 切回「双工（exec）」——那条更稳，只是消息不进宿主会话。"), False
             if now - begin > timeout:
                 self.last_error = "rollout 里等不到 task_complete"
-                return (f"[超时 {int(timeout)} 秒]" + ("\n" + cur if cur else "")), False
+                return (f"[超时 {int(timeout)} 秒]" + ("\n" + cur if cur else "")
+                        + "\n\n" + self._diagnose(self.thread_id)).strip(), False
 
         self.started = True
         if turn.error:
             self.last_error = turn.error
             return (turn.text + f"\n\n[codex 报错] {turn.error}").strip(), False
-        return turn.text or "(无输出)", True
+        text = turn.text or "(无输出)"
+        if stale:
+            text += f"\n\n_（已清掉上次遗留在队列里的 {stale} 条，避免重复执行）_"
+        return text, True
 
 
 class DriverUnavailable(RuntimeError):

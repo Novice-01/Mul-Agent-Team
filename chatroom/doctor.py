@@ -196,6 +196,18 @@ def check_codex_queue(cfg: dict) -> None:
             add(OK, "Codex 会话文件", f"rollout 找得到（{os.path.basename(path)}）")
         else:
             add(BAD, "Codex 会话文件", f"按 {tid} 找不到 rollout → 这个 id 过期了")
+
+        # 队列残留和写锁：这两样决定「发出去会不会卡住」，界面上看不出来
+        left = rollout.pending(tid)
+        if left:
+            add(WARN, "Codex 队列", f"有 {left} 条还挂着没被接手（下次投递前会自动清掉）")
+        else:
+            add(OK, "Codex 队列", "没有积压")
+        owner = rollout.lock_owner(tid)
+        if owner:
+            add(WARN, "Codex 写锁", f"在「{owner}」手里 → 发消息前把那条会话切走更稳")
+        else:
+            add(OK, "Codex 写锁", "目前没有别的进程在写这条会话")
     except Exception as exc:
         add(WARN, "Codex 会话文件", f"读不了：{exc}")
 

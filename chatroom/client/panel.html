@@ -433,6 +433,11 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
         </table>
       </div>
 
+      <div class="card" id="cqCard" hidden>
+        <header><h2>Codex 投递</h2><span class="hint">手机发的消息直接进桌面版那条会话</span></header>
+        <div class="pad" id="cqBody"></div>
+      </div>
+
       <div class="card">
         <header><h2>访问控制</h2><span class="hint">Tailscale 身份 / 访问口令</span></header>
         <div class="pad">
@@ -875,6 +880,24 @@ async function loadOverview(){
     </tr>`;
   }).join('');
   document.getElementById('agentRows').innerHTML = rows || '<tr><td colspan="4" class="empty">没有成员</td></tr>';
+
+  // 投递通道（Codex）—— 能不能发、为什么不能，服务端算好直接说
+  const cq = OV.codex_queue || {};
+  const cqCard = document.getElementById('cqCard');
+  if (!cq.enabled) {
+    cqCard.hidden = true;
+  } else {
+    cqCard.hidden = false;
+    const bits = [];
+    bits.push(`<div class="kv"><span class="k">绑定会话</span><span class="v">${cq.thread ? esc(String(cq.thread).slice(0, 8)) + '…' : '（未绑）'}</span></div>`);
+    bits.push(`<div class="kv"><span class="k">队列积压</span><span class="v">${cq.pending || 0} 条</span></div>`);
+    bits.push(`<div class="kv"><span class="k">写锁</span><span class="v">${cq.owner ? esc(cq.owner) : '空闲'}</span></div>`);
+    if (cq.hint) {
+      const bad = (cq.pending > 0) || !!cq.owner;
+      bits.push(`<div class="alert ${bad ? 'warn' : ''}" style="margin-top:10px"><span class="ic">${bad ? '!' : '✓'}</span><span>${esc(cq.hint)}</span></div>`);
+    }
+    document.getElementById('cqBody').innerHTML = bits.join('');
+  }
 
   // 访问地址
   document.getElementById('urlLocal').value = s.url_local;
