@@ -210,6 +210,16 @@ def _warnings(cfg: dict, sessions: dict) -> list[dict]:
     if wd and not os.path.isdir(wd):
         out.append({"level": "bad", "text": f"工作目录不存在：{wd}，agent 会在错误的位置干活"})
 
+    # 启动日志里在喊的这条，概览的「需要注意」也应该喊：auth 放给了 tailnet
+    # 却没写名单，等于同一个 tailnet 里任何人（包括别人的设备）都能下指令。
+    auth = cfg.get("auth") or {}
+    amode = str(auth.get("mode") or "token")
+    allowed = [str(x).strip() for x in (auth.get("allowed_users") or []) if str(x).strip()]
+    if amode in ("tailscale", "both") and not allowed:
+        out.append({"level": "warn", "text":
+                    f"auth.mode={amode} 但 allowed_users 是空的 —— tailnet 里任何成员都能控制这台机器，"
+                    f"建议填上自己的邮箱"})
+
     drivers = cfg.get("drivers") or {}
     for aid in ("antigravity", "workbuddy"):
         if sessions.get(aid) == "cdp":
