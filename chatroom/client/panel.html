@@ -663,6 +663,7 @@ if (Q.get('token')) localStorage.setItem('room_token', Q.get('token'));
 const gate = document.getElementById('gate');
 const toastEl = document.getElementById('toast');
 let OV = null;            // 最近一次 overview
+let TAILNET_DNS = '';     // 本机 MagicDNS 名，拿到之前手机地址只能显示占位符
 let CFG = null;           // 最近一次磁盘配置
 let showToken = false;
 let tab = 'overview';
@@ -816,6 +817,7 @@ async function loadTailnet(){
     // 手机地址：以前这里只会显示 https://<你的机器>.ts.net/——占位符不是地址，
     // 复制过去也打不开。拿到本机 MagicDNS 名后直接给一条能用的真地址。
     if (d.dns && OV && OV.server) {
+      TAILNET_DNS = d.dns;
       const url = 'http://' + d.dns + ':' + OV.server.port
         + '/?token=' + encodeURIComponent(OV.config.token);
       const box = document.getElementById('urlMobile');
@@ -875,8 +877,12 @@ async function loadOverview(){
 
   // 访问地址
   document.getElementById('urlLocal').value = s.url_local;
-  document.getElementById('urlMobile').value =
-    'https://<你的机器>.ts.net/?token=' + OV.config.token;
+  // 有 MagicDNS 名就给一条真能打开的地址；只有拿不到时才退回占位符。
+  // 以前这里无条件写占位符，等于把 loadTailnet() 刚填好的真地址又盖回去，
+  // 全靠两个 Promise 的先后顺序侥幸看着是对的。
+  document.getElementById('urlMobile').value = TAILNET_DNS
+    ? 'http://' + TAILNET_DNS + ':' + s.port + '/?token=' + encodeURIComponent(OV.config.token)
+    : 'https://<你的机器>.ts.net/?token=' + OV.config.token;
   document.getElementById('tokenBox').value = showToken ? OV.config.token : '••••••••••••';
 
   // 提醒

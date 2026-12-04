@@ -251,6 +251,29 @@ async def overview(request: Request):
     token = str(cfg.get("token") or "")
     db_path = _db_path()
 
+    # 「一键接管」只写 drivers，从来不动 config.sessions；所以只要配置被备份还原过、
+    # 或者接管发生在「补 label」那段代码之前，状态表里就是空的。概览这时只能退到
+    # 「CDP 通道已接管」，用户看到的是「明明绑上了却不像绑了」。
+    # 这里按事实自己补一条显示名：通道已经是 cdp、端口也在，就写「<名字> · CDP <端口>」。
+    # 只补空值、只写状态表——不碰 config.json，免得热重载把内存里的配置搅乱。
+    agents = dbm.agents()
+    drv_cfg = cfg.get("drivers") or {}
+    for a in agents:
+        if (a.get("session_label") or "").strip():
+            continue
+        if (sessions.get(a.get("id")) or "") != "cdp":
+            continue
+        url = str((drv_cfg.get(a.get("id")) or {}).get("cdp_url") or "").rstrip("/")
+        tail = url.rsplit(":", 1)[-1]
+        if not tail.isdigit():
+            continue
+        label = f"{a.get('name') or a.get('id')} · CDP {tail}"
+        a["session_label"] = label
+        try:
+            dbm.set_agent(str(a.get("id")), session_label=label)
+        except Exception:      # 补个显示名而已，别把整个概览拖垮
+            pass
+
     return {
         "ok": True,
         "version": VERSION,
@@ -281,7 +304,7 @@ async def overview(request: Request):
             "drivers": cfg.get("drivers") or {},
         },
         "sessions": sessions,
-        "agents": dbm.agents(),
+        "agents": agents,
         "stats": dbm.stats(),
         "task_counts": dbm.task_counts(),
         "warnings": _warnings(cfg, sessions),
