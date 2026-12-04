@@ -302,7 +302,7 @@ class DuplexSession:
         return _insert_after(tpl, anchor, extra) or (extra + tpl)
 
     # ------------------------------------------------------------ 执行
-    async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
+    async def run(self, prompt: str, on_chunk, on_prompt=None) -> tuple[str, bool]:
         """返回 (完整输出, 是否成功)。on_chunk 每读到一行调用一次。"""
         cwd = self.cfg.get("workdir") or os.path.expanduser("~")
         timeout = float(self.cfg.get("timeout") or 900)
@@ -523,11 +523,11 @@ class CDPSession:
         except Exception as exc:
             raise DriverUnavailable(str(exc)) from exc
 
-    async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
+    async def run(self, prompt: str, on_chunk, on_prompt=None) -> tuple[str, bool]:
         for attempt in (0, 1):
             try:
                 await self.ensure()
-                text = await self._driver.ask(prompt, on_chunk)
+                text = await self._driver.ask(prompt, on_chunk, on_prompt)
                 # 驱动自己知道这次是 markdown 还是纯文本（抽取失败会退回去），
                 # 上层据此给消息打 fmt，别让前端靠猜
                 self.last_fmt = getattr(self._driver, "last_fmt", "plain")
@@ -563,7 +563,7 @@ class CooperativeSession:
         self.agent_id = agent_id
         self.cfg = cfg
 
-    async def run(self, prompt: str, on_chunk) -> tuple[str, bool]:
+    async def run(self, prompt: str, on_chunk, on_prompt=None) -> tuple[str, bool]:
         # 真正的执行发生在对方会话里，这里不产生输出
         return "", True
 

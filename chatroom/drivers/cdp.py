@@ -589,6 +589,79 @@ class CDPDriver:
   const r=e.getBoundingClientRect(); const cs=getComputedStyle(e);
   return r.width>0 && r.height>0 && cs.display!=='none' && cs.visibility!=='hidden';}})()"""))
 
+    # ---------------------------------------------------------- 等用户选择
+    #
+    # 遇到「让你选 A 还是 B」这种卡片时，正文是停住的：agent 在等人，不是在
+    # 生成。不认出这一状态的话，手机端只能看到「执行中」，一路等到 timeout，
+    # 最后拿到半截话——而人是被卡在这台 Mac 前面的。
+    #
+    # WorkBuddy 的选择卡片是 BEM 命名，未作答时带 `--waiting`：
+    # `.ask-user-question--waiting` 里有 `__title`（题面）和若干按钮（选项）。
+    # 这里不硬点某个具体类名：不同工具的卡片结构不一样，只做「把卡片里所有
+    # 可点的文字抓出来」，用户在手机上点了哪个，就按同样的顺序点回去。
+
+    def _ask_js(self) -> str:
+        """抓卡片题面和选项的 JS。两处（读、点）必须同一套筛选顺序。"""
+        sel = (self.cfg.get("ask") or "").strip()
+        clickable = self.cfg.get("ask_click") or 'button,[role="button"],li'
+        return f"""(() => {{
+  const el = document.querySelector({json.dumps(sel)});
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0)) return null;
+  const t = el.querySelector('.ask-user-question__title');
+  const question = ((t ? t.innerText : el.innerText) || '').trim().slice(0, 500);
+  const seen = new Set(), options = [];
+  el.querySelectorAll({json.dumps(clickable)}).forEach(b => {{
+    const s = ((b.innerText || '').trim()).replace(/\\s+/g, ' ').slice(0, 120);
+    if (!s || seen.has(s)) return;
+    seen.add(s); options.push(s);
+  }});
+  return JSON.stringify({{question: question, options: options}});
+}})()"""
+
+    async def _read_ask(self) -> dict | None:
+        """读「等你选择」的卡片；没有（或没配 ask 选择器）返回 None。"""
+        if not (self.cfg.get("ask") or "").strip():
+            return None
+        raw = await self.eval(self._ask_js())
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def _click_option(self, index: int) -> bool:
+        """按顺序点第 index 个可点项。顺序必须和 _read_ask 一致。"""
+        sel = (self.cfg.get("ask") or "").strip()
+        clickable = self.cfg.get("ask_click") or 'button,[role="button"],li'
+        js = f"""(() => {{
+  const el = document.querySelector({json.dumps(sel)});
+  if (!el) return false;
+  const seen = new Set(), all = [];
+  el.querySelectorAll({json.dumps(clickable)}).forEach(b => {{
+    const s = ((b.innerText || '').trim()).replace(/\\s+/g, ' ').slice(0, 120);
+    if (!s || seen.has(s)) return;
+    seen.add(s); all.push(b);
+  }});
+  const t = all[{int(index)}];
+  if (!t) return false;
+  t.scrollIntoView({{block: 'center'}});
+  t.click();
+  return true;
+}})()"""
+        return bool(await self.eval(js))
+
+    async def _wait_ask_gone(self, limit: float = 20.0) -> None:
+        """点完等卡片消失。它还在的时候读正文，读到的是同一段，白等一轮。"""
+        end = time.time() + limit
+        while time.time() < end:
+            await asyncio.sleep(0.3)
+            if not await self._read_ask():
+                return
+
     async def _wait_idle(self) -> None:
         """等到页面不再生成回复。超时就抛错，别把消息排进队列里干等。
 
@@ -611,13 +684,13 @@ class CDPDriver:
             f"硬发会被排到队列里，等上一轮跑完才轮到它，中间读到的是上一轮的答复。"
             f"等它跑完再发，或者调大 busy_wait。")
 
-    async def ask(self, text: str, on_chunk=None) -> str:
+    async def ask(self, text: str, on_chunk=None, on_prompt=None) -> str:
         # 整段（写入 → 点击 → 等回复 → 抽取）都得独占：中间任何一次并发
         # 输入都会打断生成，或者把别人的回复算进自己的结果。
         async with self.ask_lock:
-            return await self._ask(text, on_chunk)
+            return await self._ask(text, on_chunk, on_prompt)
 
-    async def _ask(self, text: str, on_chunk=None) -> str:
+    async def _ask(self, text: str, on_chunk=None, on_prompt=None) -> str:
         if not self.ws:
             await self.connect()
         started = time.time()
@@ -711,11 +784,49 @@ class CDPDriver:
         cur = ""
         last_change = time.time()
 
+        # 「等你选择」这条通路：ask 选择器 + on_prompt 回调缺一不可。
+        # ask_every 控制多久看一次卡片（按轮询次数算，与 poll 保持一致）。
+        ask_sel = (self.cfg.get("ask") or "").strip()
+        ask_every = max(1, int(float(self.cfg.get("ask_every", 3))))
+        polls = 0
+        asked_sig = ""      # 已经问过的那张卡（题面 + 选项），同样的卡不重复推
+
         scope = sel_user if scoped else ""
         exclude = before_texts if scoped else None
         best = ""      # 到目前为止读到的最长正文，锚点失效时靠它兜底
         while time.time() < deadline:
             await asyncio.sleep(float(self.cfg.get("poll", 0.4)))
+            # 先看是不是停在「等你选择」上。这一步比读正文多花一次 eval，
+            # 没配 ask 选择器就完全跳过；配置了也只每 ask_every 轮做一次。
+            if on_prompt and ask_sel:
+                polls += 1
+                if polls % ask_every == 0:
+                    card = await self._read_ask()
+                    opts = (card or {}).get("options") or []
+                    if opts:
+                        sig = (card.get("question") or "") + "\x00" + "\x01".join(opts)
+                        if sig != asked_sig:
+                            asked_sig = sig
+                            self.last_stats["asked"] = True
+                            t_wait = time.time()
+                            choice = await on_prompt(card.get("question") or "", opts)
+                            # 等人回答的时间不算进 timeout：人可能在外面，
+                            # 半小时才回也应当能接上，不该判它超时。
+                            deadline += time.time() - t_wait
+                            last_change = time.time()
+                            stall_since = 0.0
+                            if choice is None or not (0 <= int(choice) < len(opts)):
+                                break
+                            self.last_stats["answer"] = int(choice)
+                            if not await self._click_option(int(choice)):
+                                # 没点到（页面重绘、选项文案变了）：清掉签名，
+                                # 下一轮重新问一次，别静默吞掉这次选择。
+                                asked_sig = ""
+                                self.last_stats["ask_click_failed"] = True
+                                continue
+                            await self._wait_ask_gone()
+                            last_change = time.time()
+                        continue
             cur = await self.eval(self._read_js(sel_reply, scope, exclude)) or ""
             if scoped and cur.strip():
                 best = cur

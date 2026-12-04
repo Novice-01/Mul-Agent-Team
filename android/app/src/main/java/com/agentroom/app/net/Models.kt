@@ -22,11 +22,18 @@ data class Msg(
     val live: Boolean = false,
     /** 产物消息：文件本体不进 WS 帧，这里只有 id 和展示信息 */
     val artifact: Artifact? = null,
+    /**
+     * 「等你选择」这条消息的选项（fmt == "ask" 时才非空）。
+     * 顺序就是服务端给 agent 看的顺序，回传时只回序号。
+     */
+    val options: List<String> = emptyList(),
 ) {
     val mine: Boolean get() = sender == "me"
     val isSystem: Boolean get() = kind == "system"
     val isArtifact: Boolean get() = kind == "artifact"
     val isMarkdown: Boolean get() = fmt == "markdown"
+    /** 需要人来点一下：题面 + 选项已经推过来了，agent 正卡在这里等 */
+    val isAsk: Boolean get() = fmt == "ask"
 }
 
 /** 产物。文件按 id 存在服务端，手机点下载/预览时才去取。 */
@@ -91,7 +98,19 @@ object Json {
         steps = stepList(metaObj(o.opt("meta"))?.optJSONArray("steps")),
         live = metaObj(o.opt("meta"))?.optBoolean("stream", false) ?: false,
         artifact = metaObj(o.opt("meta"))?.optJSONObject("artifact")?.let { Artifact.from(it) },
+        options = strList(metaObj(o.opt("meta"))?.optJSONArray("options")),
     )
+
+    /** 字符串数组（选项、标签这类），脏数据直接跳过，不影响整条消息 */
+    fun strList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotBlank()) out.add(s)
+        }
+        return out
+    }
 
     /** meta 可能是对象，也可能是服务端原样存的 JSON 字符串，两种都要认。 */
     fun metaObj(meta: Any?): JSONObject? = when (meta) {

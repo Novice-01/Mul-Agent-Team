@@ -175,6 +175,13 @@ app = FastAPI(title="Agent Room")
 HUB: set[WebSocket] = set()
 # 每条 socket 对应的对端地址，用来在同设备重连时清掉旧连接
 HUB_PEER: dict[WebSocket, str] = {}
+
+# 「等你选择」的待答卡片：消息 id → Future，值是用选择的序号。
+#
+# 用消息 id 当键而不是任务 id：同一条任务里可能连续问两次（先问方向、再问
+# 细节），按任务 id 会把两次的答案串起来。人可能几分钟才看到，所以这里不限时，
+# 驱动那边也会把等待时间从 timeout 里扣掉。
+PENDING_ANSWERS: dict[int, asyncio.Future] = {}
 db.init()
 SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
 # 双工/CDP 的会话共用输入框和一条 WebSocket：两条任务同时 ask() 会互相打断、
@@ -598,7 +605,44 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     async def on_chunk(line: str) -> None:
         await broadcast({"type": "chunk", "id": stream_msg["id"], "text": line})
 
-    text, ok = await sess.run(prompt, on_chunk)
+    async def on_prompt(question: str, options: list[str]):
+        """agent 卡在「等你选」上：把题面和选项发出去，然后等人回。
+
+        fmt 用 ask 而不是 plain：客户端据此把它渲染成「问题 + 一排按钮」，
+        而不是一条普通气泡。答案回来后把这条消息改成纯文本（带已选项），
+        前端收到 final 帧自然会换成文本、按钮消失——不用再定义一个事件类型。
+        """
+        ask = db.add_message(agent_id, "ask", question or "（需要你选择）",
+                             task_id=tid, meta={"options": options}, fmt="ask")
+        # meta 要一起带上：add_message 的返回值里没有 meta，而两端的 render
+        # 都靠 meta.options 拿选项。重连走 bootstrap 时是从库里读的，那份有。
+        await broadcast({"type": "message",
+                         "data": {**ask, "meta": {"options": options}}})
+        # 成员状态保持 working，只把 activity 改掉：状态机里没有 waiting，
+        # 多造一个状态会让两端的头像/圆点显示不一致。
+        db.set_agent(agent_id, "working", "等你选择")
+        await broadcast({"type": "agents", "data": db.agents()})
+
+        fut = asyncio.get_running_loop().create_future()
+        PENDING_ANSWERS[ask["id"]] = fut
+        try:
+            choice = await fut
+        finally:
+            PENDING_ANSWERS.pop(ask["id"], None)
+
+        picked = options[choice] if 0 <= choice < len(options) else f"#{choice}"
+        text = f"{question}\n\n→ 已选择：{picked}"
+        db.set_message_content(ask["id"], text, "plain",
+                               meta={"options": options, "chosen": choice})
+        await broadcast({"type": "final", "id": ask["id"], "text": text,
+                         "fmt": "plain", "steps": [], "task": tid,
+                         "agent": agent_id, "status": "running"})
+        # 选完了接着干活，别让成员列表一直停在「等你选择」上
+        db.set_agent(agent_id, "working", f"执行 {tid}")
+        await broadcast({"type": "agents", "data": db.agents()})
+        return choice
+
+    text, ok = await sess.run(prompt, on_chunk, on_prompt)
     text = text or "(无输出)"
     fmt = getattr(sess, "last_fmt", "plain") if ok else "plain"
     steps = list(getattr(sess, "last_steps", []) or []) if ok else []
@@ -889,6 +933,29 @@ async def send(request: Request):
         # 已经广播出去的那条话标成「没发出去」，其实它早就进房间了。
         asyncio.create_task(dispatch_bg(task, aid))
     return {"ok": True, "tasks": created}
+
+
+@app.post("/api/answer")
+async def answer(request: Request):
+    """回答 agent 的「选择题」。
+
+    body: {"id": <ask 消息 id>, "choice": <选项序号>}
+    回的是「这条选择收到没有」，不是「agent 跑完了」——解答之后它还在继续
+    干活，结果照常走 chunk/final 推回来。所以这里必须立刻返回，不能 await
+    派发，否则手机端又会在 20 秒后报超时。
+    """
+    auth(request)
+    body = await request.json()
+    try:
+        mid = int(body.get("id") or 0)
+        choice = int(body.get("choice") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "id / choice 必须是整数")
+    fut = PENDING_ANSWERS.get(mid)
+    if fut is None or fut.done():
+        raise HTTPException(409, "这条选择已经过期（agent 不在等它了）")
+    fut.set_result(choice)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- agent 端

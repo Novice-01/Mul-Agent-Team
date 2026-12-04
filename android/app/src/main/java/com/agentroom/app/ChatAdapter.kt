@@ -1,15 +1,19 @@
 package com.agentroom.app
 
+import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Artifact
 import com.agentroom.app.net.Msg
@@ -30,6 +34,8 @@ class ChatAdapter(
     private val onLongPress: (Msg) -> Unit,
     private val onArtifact: (Artifact, Boolean) -> Unit,
     private val onThumb: (Artifact, ImageView) -> Unit,
+    /** 「等你选择」：点了第几个选项。回传的只是序号，选项文字由服务端保管。 */
+    private val onAnswer: (Msg, Int) -> Unit = { _, _ -> },
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -425,9 +431,68 @@ class ChatAdapter(
      * 长消息在这里折叠。折叠态是「按预算渲染前一段」，不是改数据：
      * m.content 和数据库里始终是全文，点「展开全文」重绑一次就把剩下的补上。
      */
+    /**
+     * 「等你选择」的渲染：题面 + 一排选项按钮。
+     *
+     * 选项按服务端给的顺序排，点第几个就回第几个——不传文字，避免「选项里
+     * 有相同文字」时两边对不上。答案回来后服务端会把这条消息改成纯文本
+     * （带「→ 已选择：X」），走的是同一条 final 通路，按钮自然就没了。
+     */
+    private fun renderAsk(h: MsgVH, m: Msg) {
+        h.fold.visibility = View.GONE
+        h.think.visibility = View.GONE
+        h.bubble.visibility = View.GONE
+        h.rich.visibility = View.VISIBLE
+        h.rich.removeAllViews()
+
+        val ctx = h.itemView.context
+        h.rich.addView(MdRender.textView(ctx, MdRender.span(m.content)))
+        if (m.options.isEmpty()) return
+
+        for ((i, label) in m.options.withIndex()) {
+            val btn = TextView(ctx)
+            btn.text = label
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            btn.setTextColor(Color.parseColor("#1A7FD4"))
+            btn.background = ContextCompat.getDrawable(ctx, R.drawable.bg_ask_option)
+            val padH = dp(ctx, 11f)
+            val padV = dp(ctx, 7f)
+            btn.setPadding(padH, padV, padH, padV)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = dp(ctx, 6f)
+            btn.layoutParams = lp
+            btn.setOnClickListener { v ->
+                // 先禁掉自己：网慢的时候连点两下会发两次，第二次必然 409，
+                // 用户看到「已过期」只会更困惑。发送失败时 MainActivity 会让
+                // 这一条重新绑一次，按钮就活了。
+                v.isEnabled = false
+                onAnswer(m, i)
+            }
+            h.rich.addView(btn)
+        }
+    }
+
+    private fun dp(ctx: Context, v: Float): Int =
+        (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
+
+    /** 让某条消息整条重绑一次（选项点失败后把按钮恢复可点） */
+    fun rebind(id: Long) {
+        index[id]?.let { notifyItemChanged(it) }
+    }
+
     private fun render(h: MsgVH, m: Msg) {
         val folded = shouldFold(m) && m.id !in expanded
         applyFoldRow(h, m, folded)
+
+        // 「等你选择」：题面 + 一排选项按钮。agent 这时候是停住的，
+        // 不给他点，任务就一直挂在「执行中」。
+        if (m.isAsk) {
+            renderAsk(h, m)
+            return
+        }
 
         if (!m.isMarkdown) {
             h.rich.visibility = View.GONE

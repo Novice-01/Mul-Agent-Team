@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「等你选择」的选项按钮。浅底 + 描边，不用主色：
+     这里一排可能有三个选项，全上主色就分不出哪个是「确定」了。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#E6EBF2" />
+            <corners android:radius="9dp" />
+            <stroke android:width="1dp" android:color="#C9D2DD" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#F3F6FA" />
+            <corners android:radius="9dp" />
+            <stroke android:width="1dp" android:color="#DCE3EB" />
+        </shape>
+    </item>
+</selector>

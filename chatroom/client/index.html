@@ -79,6 +79,14 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
    只有 fmt=markdown 的气泡才会挂 .md 类；纯文本仍然走 pre-wrap，
    不会因为渲染器把空格吃掉而变形。 */
 .bubble.md{white-space:normal}
+/* 「等你选择」的选项：窄屏就换行，一个都别挤出去 */
+.bubble.ask .askopts{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.bubble.ask .askopt{font:inherit;font-size:14px;color:#1A7FD4;background:#F3F6FA;
+  border:1px solid #DCE3EB;border-radius:9px;padding:6px 11px;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.bubble.ask .askopt:active{background:#E6EBF2}
+.bubble.ask .askopt:disabled{opacity:.55;cursor:default}
+.bubble.ask .askopt.picked{background:#1A7FD4;border-color:#1A7FD4;color:#fff;opacity:1}
 /* 超长消息默认只裁可视高度：DOM 里是全文，展开是纯本地行为，不重新拉数据。
    540px 约等于 24 行（15px 字号），和安卓端的 maxLines 阈值对齐。 */
 .msg .bubble.fold{max-height:540px;overflow:hidden}
@@ -522,6 +530,9 @@ function paint(bub, m){
   const text = m.content || '';
   const fmt = m.fmt || 'plain';
 
+  // 「等你选择」：题面 + 一排选项。agent 这时候是停住的，不给点就一直挂着。
+  if (fmt === 'ask') { paintAsk(bub, m); return; }
+
   // 纯文本：一个字都不动。渲染器再稳，也不该去改它。
   if (fmt !== 'markdown') {
     bub.className = 'bubble';
@@ -540,6 +551,45 @@ function paint(bub, m){
   if (window.MD) bub.innerHTML = window.MD.render(text);
   else bub.textContent = text;
   applyFold(bub, m);
+}
+
+/* 「等你选择」：题面 + 选项按钮。
+   选项按服务端给的顺序排，点第几个就回第几个；不传文字，免得「两个选项
+   文字相同」时两边对不上。答完服务端会把这条消息换成纯文本（带「已选择」），
+   走同一条 final 通路，按钮自然消失。 */
+function paintAsk(bub, m){
+  bub.className = 'bubble ask';
+  bub.textContent = m.content || '';
+  const opts = (parseMeta(m) || {}).options || [];
+  if (!opts.length) return;
+
+  const row = document.createElement('div');
+  row.className = 'askopts';
+  opts.forEach((label, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'askopt';
+    b.textContent = label;
+    b.onclick = () => sendAnswer(m.id, i, row);
+    row.appendChild(b);
+  });
+  bub.appendChild(row);
+}
+
+function sendAnswer(id, choice, row){
+  const btns = [...row.children];
+  btns.forEach(b => b.disabled = true);
+  fetch('/api/answer', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'x-token': TOKEN},
+    body: JSON.stringify({id: id, choice: choice}),
+  }).then(r => {
+    if (!r.ok) throw new Error(r.status === 409 ? '这条选择已经过期' : ('服务端 ' + r.status));
+    btns.forEach((b, i) => { if (i === choice) b.classList.add('picked'); });
+  }).catch(e => {
+    btns.forEach(b => b.disabled = false);
+    noticeEl.textContent = '选择没送出去：' + e.message;
+  });
 }
 
 /* 长消息的「展开全文」。

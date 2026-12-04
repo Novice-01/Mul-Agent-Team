@@ -533,6 +533,40 @@ class RoomClient(baseUrl: String, token: String,
         })
     }
 
+    /**
+     * 回答 agent 的「选择题」。
+     *
+     * 和 send 一样必须有超时：服务端只是在等这条回答，正常几十毫秒就返回；
+     * 隧道半死时不给超时，用户点了按钮却什么反馈都没有，只会以为点漏了。
+     * 409 是「这条选择已经过期」（agent 不在等它了），要如实说，别当成网络错。
+     */
+    fun answer(id: Long, choice: Int, onDone: (String?) -> Unit) {
+        val body = JSONObject().put("id", id).put("choice", choice).toString()
+        val req = Request.Builder()
+            .url("$base/api/answer")
+            .header("x-token", token)
+            .post(body.toRequestBody(jsonType))
+            .build()
+        val call = api.newCall(req)
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    when {
+                        it.isSuccessful -> post { onDone(null) }
+                        it.code == 409 -> post { onDone("这条选择已经过期") }
+                        it.code == 401 -> post { onDone("口令不对") }
+                        else -> post { onDone("服务端返回 ${it.code}") }
+                    }
+                }
+            }
+        })
+    }
+
     private fun post(block: () -> Unit) {
         main.post(block)
     }

@@ -28,6 +28,10 @@ PROFILES = {
         "user_msg": "div.cr-self-message",
         "busy": ".cr-send-button--stop",
         "skip_reply": [".cr-collapse"],
+        # 「等你选」的卡片：未作答时带 --waiting。选项按 ask_click 抓文字，
+        # 用户在远端点了哪个就按顺序点回去（见 cdp._read_ask）。
+        "ask": ".ask-user-question--waiting",
+        "ask_click": 'button,[role="button"]',
         "settle": 1.5,
         "poll": 0.4,
         "timeout": 1800,

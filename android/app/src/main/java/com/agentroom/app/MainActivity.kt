@@ -289,6 +289,14 @@ class MainActivity : AppCompatActivity(), RoomListener {
             { a, iv -> client.loadThumb(a.id) { bmp ->
                 iv.post { if (iv.tag == a.id) iv.setImageBitmap(bmp) }
             } },
+            { m, choice ->
+                client.answer(m.id, choice) { err ->
+                    if (err != null) {
+                        toast("选择没送出去：$err")
+                        adapter.rebind(m.id)
+                    }
+                }
+            },
         )
         layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         list.layoutManager = layoutManager
