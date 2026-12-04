@@ -63,6 +63,9 @@ rsync -a --delete \
   --exclude '*.log' --exclude '*.pyc' \
   "$ROOT/chatroom/" "$WORK/core/"
 cp "$ROOT/server-mac/app.py" "$WORK/app_main.py"
+# 面板上的版本号从这里读（panel_api._detect_version）。不带上的话，界面只能显示
+# 0.0.0——比之前写死的 1.1.1 强，但仍然看不出装的是哪一版。
+cp "$ROOT/VERSION" "$WORK/core/VERSION" 2>/dev/null || true
 echo "[3/4] 内核已同步（$(du -sh core | cut -f1)），app.py → app_main.py"
 
 # ---------------------------------------------------------------- 4. 打包

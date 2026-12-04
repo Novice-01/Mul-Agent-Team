@@ -34,7 +34,34 @@ router = APIRouter(prefix="/api/panel")
 _ctx: dict = {}
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-VERSION = "1.1.1"
+
+
+def _detect_version() -> str:
+    """读真实版本号。
+
+    以前这里是写死的 "1.1.1"，从 1.1.1 之后面板上的版本就再没对过：概览右上角
+    一直显示 v1.1.1，跟实际装着的 2.6.x 差着十几个版本，排查时非常误导人。
+    打包会把仓库根的 VERSION 拷进 core/，所以运行时优先读它，开发态退回上一级。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (
+        os.environ.get("AGENTROOM_VERSION", ""),
+        os.path.join(here, "VERSION"),
+        os.path.join(here, os.pardir, "VERSION"),
+    ):
+        if not cand:
+            continue
+        try:
+            with open(cand, encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return "0.0.0"
+
+
+VERSION = _detect_version()
 
 
 def configure(**kw) -> None:
@@ -431,13 +458,44 @@ async def _cdp_task(agent: str, port: int, wait: float, restart: bool) -> None:
     note = _note_for(agent)
     try:
         cfg = _ctx["live_cfg"]() or {}
-        await cb.takeover(agent, port=port, restart=restart, wait=wait,
-                          cfg_path=_cfg_path(), server_port=int(cfg.get("port") or 8090),
-                          note=note)
+        res = await cb.takeover(agent, port=port, restart=restart, wait=wait,
+                                cfg_path=_cfg_path(), server_port=int(cfg.get("port") or 8090),
+                                note=note)
+        # 「一键接管」只写了 drivers，没在 config.sessions 里留任何痕迹；而概览和
+        # 手机端成员面板读的是 sessions[agent].label。结果就是：通道明明已经是
+        # CDP、消息也能收发，界面上却一直挂着「未绑定会话」。
+        await asyncio.to_thread(_stamp_session, agent, (res or {}).get("page") or "", port)
     except Exception as exc:
         note("error", str(exc))
     finally:
         job["running"] = False
+
+
+def _stamp_session(agent: str, page_title: str, port: int) -> None:
+    """接管成功后补一条「绑的是哪个窗口」，别让界面显示「未绑定会话」。
+
+    只在用户没自己填过显示名时才补：人家起的名字（「论文配图」）比页面标题
+    （常常只是个 "WorkBuddy"）有用得多，不能被机器覆盖。
+    """
+    try:
+        cfg = _read_cfg()
+        sess = dict(cfg.get("sessions") or {})
+        cur = dict(sess.get(agent) or {})
+        if (cur.get("label") or "").strip():
+            return
+        name = (cb.spec(agent) or {}).get("name") or agent
+        title = (page_title or "").strip()
+        # 标题太泛就等于没说：只保留有信息量的那种，否则写成「WorkBuddy · CDP 9223」
+        cur["label"] = title if title and title.lower() != name.lower() else f"{name} · CDP {port}"
+        sess[agent] = cur
+        cfg["sessions"] = sess
+        _save(cfg)
+        # 只写状态表，不在这里 apply_config：本函数跑在线程池里，apply_config 会
+        # 重建会话对象，放到工作线程上做没必要也不安全。概览和手机端读的都是
+        # 这张状态表，写进去就够显示正确了；下次配置重载会再同步一次。
+        _ctx["db"].set_agent(agent, session_label=str(cur["label"]))
+    except Exception as exc:      # 补个显示名而已，失败不能影响接管结果
+        _note_for(agent)("warn", f"绑定信息没写上：{exc}")
 
 
 @router.get("/cdp/{agent}")
@@ -672,9 +730,17 @@ async def tailnet(request: Request):
     """
     guard(request)
     getter = _ctx.get("tailnet_self")
+    dns_getter = _ctx.get("tailnet_dns")
     err_getter = _ctx.get("tailnet_error")
+    try:
+        dns = dns_getter() if callable(dns_getter) else ""
+    except Exception:
+        dns = ""
     return {
         "email": getter() if callable(getter) else "",
+        # 本机 MagicDNS 名，面板拿它拼手机地址（http://<dns>:8090/?token=…）。
+        # 空串表示没开 MagicDNS / 没登录，前端就保留原来的占位提示。
+        "dns": dns or "",
         # 找不到 tailscale 命令时（打包后 PATH 里没有 /usr/local/bin）比
         # 「未登录」更常见，把真实原因带上，省得每次靠猜。
         "error": err_getter() if callable(err_getter) else "",

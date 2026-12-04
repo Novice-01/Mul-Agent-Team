@@ -460,7 +460,7 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
               <input type="text" id="urlMobile" readonly>
               <button class="btn" onclick="copyVal('urlMobile')">复制</button>
             </div>
-            <span class="tip">把 <code>&lt;你的机器&gt;</code> 换成隧道域名；手机加桌面后就是独立 App。</span>
+            <span class="tip" id="urlMobileTip">把 <code>&lt;你的机器&gt;</code> 换成隧道域名；手机加桌面后就是独立 App。</span>
           </div>
           <div class="field" style="margin-bottom:0">
             <label>访问口令</label>
@@ -813,6 +813,16 @@ async function loadTailnet(){
     const d = await api('/tailnet');
     document.getElementById('tailnetEmail').textContent = d.email
       || ('（未识别到 Tailscale 身份' + (d.error ? '：' + d.error : '，可能是未登录）'));
+    // 手机地址：以前这里只会显示 https://<你的机器>.ts.net/——占位符不是地址，
+    // 复制过去也打不开。拿到本机 MagicDNS 名后直接给一条能用的真地址。
+    if (d.dns && OV && OV.server) {
+      const url = 'http://' + d.dns + ':' + OV.server.port
+        + '/?token=' + encodeURIComponent(OV.config.token);
+      const box = document.getElementById('urlMobile');
+      if (box) box.value = url;
+      const tip = document.getElementById('urlMobileTip');
+      if (tip) tip.textContent = '这是本机 MagicDNS 地址，手机连着同一个 tailnet 就能直接打开；口令已带上。';
+    }
   } catch(e){
     const el = document.getElementById('tailnetEmail');
     if (el) el.textContent = '读取失败：' + e.message;
@@ -842,9 +852,17 @@ async function loadOverview(){
   const rows = OV.agents.map(a => {
     const mode = OV.sessions[a.id] || '—';
     const status = a.status || 'idle';
-    const label = a.session_label
-      ? `<span style="color:var(--faint)">会话：${esc(a.session_label)}</span>`
-      : '<span style="color:var(--faint)">未绑定会话</span>';
+    // 三层兜底：状态表里的 label（接管/保存时写的）→ config.sessions 里的
+    // label / thread id → 通道本身。只认第一层的话，一键接管之后（drivers 写好、
+    // 消息也能收发，但 sessions 里没 label）这里会一直显示「未绑定会话」。
+    const spec = (OV.config.sessions || {})[a.id] || {};
+    const who = a.session_label || spec.label
+      || (spec.id ? String(spec.id).slice(0, 8) : '');
+    const label = who
+      ? `<span style="color:var(--faint)">会话：${esc(who)}</span>`
+      : (mode === 'cdp'
+          ? '<span style="color:var(--faint)">CDP 通道已接管</span>'
+          : '<span style="color:var(--faint)">未绑定会话</span>');
     const act = a.status === 'working' ? esc(a.activity || '工作中') : label;
     return `<tr>
       <td><div class="who">${av(a.id, a.name)}<b>${esc(a.name)}</b></div></td>

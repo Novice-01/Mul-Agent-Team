@@ -45,6 +45,7 @@ class TailscaleAuth:
         self._lock = threading.Lock()
         self._peers: dict[str, str] = {}
         self._self = ""
+        self._self_dns = ""
         self._fetched = 0.0
         self._last_error = ""
         self._resolved = ""  # 解析到的 tailscale 绝对值，见 _binary()
@@ -139,6 +140,9 @@ class TailscaleAuth:
             myself = data.get("Self") or {}
             uid = myself.get("UserID")
             self._self = str(users.get(str(uid), {}).get("LoginName") or "") if uid else ""
+            # 本机的 MagicDNS 名（形如 xxx.tail1d63e7.ts.net.）。面板要拿它拼出
+            # 手机能直接打开的地址——以前那里写死「<你的机器>」占位符，等于没给。
+            self._self_dns = str(myself.get("DNSName") or "").strip().rstrip(".")
             self._last_error = ""
         self._fetched = now
 
@@ -173,3 +177,9 @@ class TailscaleAuth:
         with self._lock:
             self._refresh()
             return self._self
+
+    def self_dns(self) -> str:
+        """本机的 MagicDNS 名（不带结尾的点）。没登录 / 没开 MagicDNS 时是空串。"""
+        with self._lock:
+            self._refresh()
+            return self._self_dns
