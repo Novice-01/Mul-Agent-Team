@@ -13,9 +13,39 @@ from __future__ import annotations
 import glob
 import json
 import os
+import sqlite3
 import time
 
 ROOT = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def _state_names() -> dict[str, dict]:
+    """桌面版给会话起的名字在 state_5.sqlite 的 threads.name 里，rollout 里没有。
+
+    为什么要它：同一个会话在 rollout 里只能看到「第一条用户消息」（比如
+    「开始做吧」），而侧栏显示的是 name（「持气率预测 (3)」）。面板只读 rollout
+    就会出现「下拉里这一条和我桌面版里看到的那条好像不是一回事」的错觉——
+    其实是同一条，只是两个名字。
+
+    immutable=1：只读打开，不跟桌面版抢写锁，也不会触发 -wal 回放。
+    """
+    db = os.path.join(ROOT, "state_5.sqlite")
+    if not os.path.exists(db):
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{db}?immutable=1", uri=True, timeout=1.0)
+        try:
+            rows = con.execute(
+                "select id, name, title, cwd from threads").fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return {}                              # 库结构变了就当没有，退回 rollout 标题
+    out: dict[str, dict] = {}
+    for sid, name, title, cwd in rows:
+        out[str(sid)] = {"name": str(name or ""), "title": str(title or ""),
+                         "cwd": str(cwd or "")}
+    return out
 
 # 值不值得当标题：这些是客户端自动塞进去的环境信息，不是用户说的话
 _NOISE = ("<environment_context>", "<user_instructions>", "# AGENTS.md", "<skills_instructions>")
@@ -109,5 +139,26 @@ def list_sessions(limit: int = 20) -> list[dict]:
         if len(seen) >= limit:
             break
 
+    names = _state_names()
+    for info in seen.values():
+        st = names.get(info["id"]) or {}
+        # first 留着：桌面版没起名字时它就是唯一的标题；起了名字也还有参考价值
+        info["first"] = info["title"]
+        if st.get("name"):
+            info["title"] = st["name"]
+        info["name"] = st.get("name") or ""
+        if not info.get("cwd"):
+            info["cwd"] = st.get("cwd") or ""
+
     out = sorted(seen.values(), key=lambda d: d["mtime"], reverse=True)
     return out[:limit]
+
+
+def lookup(sid: str) -> dict:
+    """单条会话的名字/首句，给「换目标时重算显示名」用。查不到就回空。"""
+    sid = str(sid or "").strip()
+    if not sid:
+        return {}
+    st = _state_names().get(sid) or {}
+    return {"id": sid, "name": st.get("name") or "", "title": st.get("title") or "",
+            "cwd": st.get("cwd") or ""}

@@ -1009,6 +1009,7 @@ function renderSessionCards(){
             <select id="cqPick" class="grow"><option value="">载入最近会话…</option></select>
             <button class="btn" onclick="loadCodexTargets()">刷新</button>
           </div>
+          <span class="tip" style="margin-top:2px">列的就是桌面版侧栏里的对话（没起名字的显示首句）。接管只是把手机发的话续在这条历史后面，不会新开一条。不想搅进正在用的主线，就先在那里新建一条空对话，回来点「刷新」选它。</span>
         </div>
         <div class="row" style="gap:8px;margin-bottom:12px">
           <button class="btn primary" onclick="codexTakeover()">一键接管</button>
@@ -1093,8 +1094,9 @@ async function loadCodexTargets(){
     const pick = d.current && rows.some(r => r.id === d.current) ? d.current : rows[0].id;
     sel.innerHTML = rows.map(r => {
       const dir = (r.cwd || '').split('/').filter(Boolean).pop() || '';
-      const bits = [r.when, dir, r.title].filter(Boolean).join(' · ');
-      return `<option value="${esc(r.id)}"${r.id === pick ? ' selected' : ''}>${esc(bits || r.id.slice(0, 8))}</option>`;
+      // 名字放最前：下拉宽度有限，先被截掉的应该是时间/目录，不是「这是哪条会话」
+      const bits = [r.title, r.when, dir].filter(Boolean).join(' · ');
+      return `<option value="${esc(r.id)}"${r.id === pick ? ' selected' : ''} title="${esc(r.first || r.title || '')}">${esc(bits || r.id.slice(0, 8))}</option>`;
     }).join('');
     sel.disabled = false;
     // 顺带把「当前」那行刷新成服务端认的通道，别让界面和实际派活不一致

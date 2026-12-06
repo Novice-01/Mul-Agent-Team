@@ -605,9 +605,14 @@ async def codex_takeover(request: Request):
     want = str(body.get("thread") or "").strip()
     label = str(body.get("label") or "").strip()
     bound = (cfg.get("sessions") or {}).get("codex") or {}
+    switched = bool(want) and want != str(bound.get("id") or "").strip()
     if not want:
         want = str(bound.get("id") or "").strip()
         label = label or str(bound.get("label") or "")
+    if switched:
+        # 换了目标就不能把上一条会话的名字继续挂着，否则 toast 会报出「已接管 A」
+        # 而实际接的是 B——这种错位比没有名字更难查。
+        label = ""
     if not want:
         try:
             import codex_sessions
@@ -627,6 +632,15 @@ async def codex_takeover(request: Request):
     path = rollout.find(want)
     if not path:
         raise HTTPException(400, f"按 {want[:8]}… 找不到 rollout 文件——这个 id 过期了，或者不是这台机器上的会话")
+    if not label:
+        # 显示名优先用桌面版侧栏里的 name（「持气率预测 (3)」），没有才退回首句。
+        # 面板和 toast 都读它，所以这里定下来，不要在两处各算一遍。
+        try:
+            import codex_sessions
+            hit = await asyncio.to_thread(codex_sessions.lookup, want)
+            label = str(hit.get("name") or hit.get("title") or "")
+        except Exception:
+            label = ""
     # 文件名有 60 多个字符，写进面板会折成三行；用户要知道的是「这条会话读得到」，
     # 不是它叫什么。真要看文件名去 rollout 目录。
     steps.append({"ok": True, "text": "会话文件找到了，这条会话能被读到"})

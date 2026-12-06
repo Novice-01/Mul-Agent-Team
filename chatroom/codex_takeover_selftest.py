@@ -29,6 +29,7 @@ TOKEN = "codex-takeover-selftest-0123456789"
 PORT = 8097
 BASE = f"http://127.0.0.1:{PORT}"
 
+HOME = ""      # main() 里填，case 里造 state_5.sqlite 要用
 OLD = "01a20000-1111-7000-8000-aaaaaaaaaaaa"     # 绑过的那条
 NEW = "01a29999-2222-7000-8000-bbbbbbbbbbbb"     # 更近的一条
 GONE = "01a2dead-3333-7000-8000-cccccccccccc"    # 只有 id，没有文件
@@ -137,7 +138,7 @@ def case_auto_pick(cfg_path: str) -> None:
     cq = ov["codex_queue"]
     assert cq["enabled"] and cq["thread"] == NEW, cq
     assert "可以发" in cq["hint"], cq["hint"]
-    print("[1/4] 没绑会话 → 自动选最近一条 + 拉起 app-server + 写成投递")
+    print("[1/5] 没绑会话 → 自动选最近一条 + 拉起 app-server + 写成投递")
     print("     " + texts)
 
 
@@ -158,7 +159,7 @@ def case_keep_bound(cfg_path: str) -> None:
     assert t["current"] == OLD, t
     assert [r["id"] for r in t["targets"]][0] == NEW, "列表应该最近在前"
     assert any(r["current"] for r in t["targets"]), t
-    print("[2/4] 已绑会话被沿用；下拉把「当前」标出来，列表最近在前")
+    print("[2/5] 已绑会话被沿用；下拉把「当前」标出来，列表最近在前")
 
 
 def case_gone(cfg_path: str) -> None:
@@ -170,8 +171,45 @@ def case_gone(cfg_path: str) -> None:
     assert "找不到 rollout" in detail, detail
     after = read_cfg(cfg_path)["sessions"]["codex"]
     assert after == before, f"拒绝之后配置却被改了：{before} -> {after}"
-    print("[3/4] id 过期 → 当场拒绝，配置原样不动")
+    print("[3/5] id 过期 → 当场拒绝，配置原样不动")
     print("     " + str(detail)[:110])
+
+
+def state_db(home: str, mapping: dict[str, str]) -> None:
+    """造一个最小的 state_5.sqlite：桌面版给会话起的名字（threads.name）在这。
+    rollout 里只能看到首句，两个名字对不上时用户会以为选错了会话。"""
+    import sqlite3
+    con = sqlite3.connect(os.path.join(home, "state_5.sqlite"))
+    con.execute("create table threads (id text, name text, title text, cwd text)")
+    for sid, name in mapping.items():
+        con.execute("insert into threads values (?,?,?,?)", (sid, name, "首句", "/tmp/demo"))
+    con.commit()
+    con.close()
+
+
+def case_name_first(cfg_path: str) -> None:
+    """桌面版起过名字的会话：下拉/toast/回执都该用那个名字，而不是首句。"""
+    state_db(HOME, {NEW: "持气率预测 (3)"})
+
+    code, t = call("/api/panel/codex/targets?limit=10")
+    assert code == 200, (code, t)
+    row = next(r for r in t["targets"] if r["id"] == NEW)
+    assert row["title"] == "持气率预测 (3)", row
+    assert row["name"] == "持气率预测 (3)", row
+    assert row["first"] == "最近的对话", row          # 首句还留着，方便认
+
+    # 换到另一条时，旧名字不能继续挂着——那会报「已接管 A」而实际接的是 B
+    cfg = read_cfg(cfg_path)
+    cfg["sessions"]["codex"] = {"id": OLD, "label": "上一条的名字"}
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    call("/api/panel/reload", {}, "POST")
+
+    code, d = call("/api/panel/codex/takeover", {"thread": NEW})
+    assert code == 200, (code, d)
+    assert d["label"] == "持气率预测 (3)", d
+    assert read_cfg(cfg_path)["sessions"]["codex"]["label"] == "持气率预测 (3)"
+    print("[5/5] 名字优先用桌面版侧栏的 name；换目标时旧名字不残留")
 
 
 def case_legacy_cdp(cfg_path: str) -> None:
@@ -200,12 +238,13 @@ def case_legacy_cdp(cfg_path: str) -> None:
     code, d = call("/api/panel/codex/takeover", {"thread": OLD})
     assert code == 200, (code, d)
     assert read_cfg(cfg_path)["session_mode"]["codex"] == "queue"
-    print("[4/4] codex 的 cdp 残留：接口拒绝、概览按投递判、一键接管改回 queue")
+    print("[4/5] codex 的 cdp 残留：接口拒绝、概览按投递判、一键接管改回 queue")
 
 
 def main() -> None:
     tmp = tempfile.mkdtemp()
-    home = os.path.join(tmp, "codex_home")
+    global HOME
+    home = HOME = os.path.join(tmp, "codex_home")
     cfg_path = os.path.join(tmp, "config.json")
     try:
         rollout(home, OLD, "持气率预测", age=3600)
@@ -246,6 +285,7 @@ def main() -> None:
             case_auto_pick(cfg_path)
             case_keep_bound(cfg_path)
             case_gone(cfg_path)
+            case_name_first(cfg_path)
             case_legacy_cdp(cfg_path)
             print("\n一键接管验证通过。")
         finally:
