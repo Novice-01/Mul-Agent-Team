@@ -355,6 +355,8 @@ async def overview(request: Request):
             "session_mode": cfg.get("session_mode") or {},
             "sessions": cfg.get("sessions") or {},
             "drivers": cfg.get("drivers") or {},
+            # 派活前缀由服务端决定；这里回显只是为了让人一眼看到当前是哪种
+            "room_context": str(cfg.get("room_context") or "off"),
         },
         "sessions": sessions,
         "agents": agents,

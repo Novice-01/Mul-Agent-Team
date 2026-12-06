@@ -32,6 +32,7 @@ python ui_selftest.py         # 网页端：「执行中」时机、markdown、�
 python version_selftest.py    # 版本号三段比较规则与 VERSION 格式
 python binding_selftest.py    # 会话绑定：thread id、通道切换、codex 的 cdp 改判（10 项）
 python codex_takeover_selftest.py # Codex 一键接管：选会话、拉 daemon、拒绝过期 id、名字优先（5 项）
+python room_context_selftest.py   # 派活前缀：off 原话直发 / brief / full / CDP 不受影响（4 项）
 ```
 
 驱动和界面类的 bug，**先补一条能复现的用例再加修复**——否则下次改别的地方

@@ -601,10 +601,17 @@ function foldBtn(col, m){
   const b = document.createElement('button');
   const bub = col.querySelector('.bubble');
   const total = (m.content || '').length;
+  // 真的被裁掉了才显示这个按钮。
+  // 以前是按字数判断：正文 1225 字、阈值 1200，折叠只少显示 25 个字，
+  // 点「展开全文」几乎看不出变化——用户会以为按钮坏了。现在量真实高度：
+  // 可视高 < 全文高 才算裁掉了。
+  const clipped = () => !!bub && bub.dataset.open !== '1'
+    && bub.scrollHeight - bub.clientHeight > 2;
   const sync = () => {
-    const open = bub && bub.dataset.open === '1';
-    b.textContent = open ? '收起' : `展开全文（${total.toLocaleString()} 字）`;
+    const open = !!bub && bub.dataset.open === '1';
     if (bub) applyFold(bub, m);
+    b.style.display = (open || clipped()) ? '' : 'none';
+    b.textContent = open ? '收起' : `展开全文（${total.toLocaleString()} 字）`;
   };
   b.onclick = () => {
     if (!bub) return;
@@ -612,6 +619,10 @@ function foldBtn(col, m){
     else bub.dataset.open = '1';
     sync();
   };
+  // 这时候 col 还没插进文档，量不到高度：等这一帧排完版再定夺。
+  requestAnimationFrame(sync);
+  // 流式追加、图片加载、转屏都会让高度变——高度一变就重新判断一次。
+  if (window.ResizeObserver) new ResizeObserver(() => sync()).observe(bub);
   sync();
   return b;
 }

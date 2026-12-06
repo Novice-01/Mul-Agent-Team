@@ -45,6 +45,11 @@ DEFAULT_CFG = {
     "codex_json": True,
     "codex_skip_git_check": True,
     "timeout": 900,
+    # 派活时要不要给成员塞一段「房间上下文」（其他成员状态 / 最近动作）。
+    # off：原话直发，成员只看得到你打的字；brief：只塞一行成员状态；
+    # full：连最近动作一起塞（多成员并行时最稳，但会污染成员的会话历史）。
+    # 由服务端决定并执行——客户端只管把你说的话原样转过来。
+    "room_context": "off",
     "session_mode": {"codex": "duplex", "workbuddy": "cooperative", "antigravity": "cdp"},
     "drivers": {},
     "require_approval": True,
@@ -576,11 +581,39 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
 
 # ---------------------------------------------------------------- 执行
 def _context_for(agent_id: str) -> str:
+    """派活前缀。返回空串表示「不塞任何东西」——这是默认。
+
+    三种档位由配置 room_context 决定，客户端不参与：
+      off   —— 直发原话（默认）
+      brief —— 一行「其他成员：谁在忙 / 谁离线」
+      full  —— brief + 最近几条动作事件（task_started / task_done……）
+
+    为什么要这个开关：full 对「多成员并行、要互相避让」有用，但它会把
+    房间里的内部事件名（`me task_created` 这种）写进成员自己的会话历史；
+    单干时全是噪音，用户看到的会是「我发一句话，前面多了一大段别人」。
+    """
+    mode = str(CFG.get("room_context") or "off").lower()
+    if mode not in ("brief", "full"):
+        return ""
     peers = [a for a in db.agents() if a["id"] != agent_id]
     others = " | ".join(f"{a['name']}: {a['status']} {a['activity']}".strip() for a in peers)
+    head = f"[房间上下文] 其他成员：{others}。"
+    if mode == "brief":
+        return head + "\n"
     recent = [e for e in db.recent_events(6) if e["type"] != "message"]
     ctx = "；".join(f"{e['agent_id'] or 'me'} {e['type']}" for e in recent)
-    return f"[房间上下文] 其他成员：{others}。最近动作：{ctx or '无'}。\n"
+    return head + f"最近动作：{ctx or '无'}。\n"
+
+
+def _prompt_for(task: dict, agent_id: str, sess) -> str:
+    """交给成员的最终文本。房间上下文关掉时就是原话，一个字都不加。
+
+    CDP 直控的是 IDE 自己的会话，它有自己的上下文，不需要我们再塞一份。
+    """
+    if isinstance(sess, sessions.CDPSession):
+        return task["prompt"]
+    ctx = _context_for(agent_id)
+    return f"{ctx}[我的任务] {task['prompt']}" if ctx else task["prompt"]
 
 
 async def run_duplex(task: dict, agent_id: str) -> None:
@@ -596,11 +629,8 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     stream_msg = db.add_message(agent_id, "agent", "", task_id=tid, meta={"stream": True})
     await broadcast({"type": "message", "data": stream_msg})
 
-    # CDP 直控的是 IDE 自己的会话，它有自己的上下文，不需要我们再塞一份
-    if isinstance(sess, sessions.CDPSession):
-        prompt = task["prompt"]
-    else:
-        prompt = _context_for(agent_id) + f"[我的任务] {task['prompt']}"
+    # 交给成员的文本由服务端决定（room_context=off 时就是原话）
+    prompt = _prompt_for(task, agent_id, sess)
 
     async def on_chunk(line: str) -> None:
         await broadcast({"type": "chunk", "id": stream_msg["id"], "text": line})

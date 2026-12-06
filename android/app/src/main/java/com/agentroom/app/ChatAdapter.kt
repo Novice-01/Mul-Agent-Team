@@ -503,6 +503,9 @@ class ChatAdapter(
             h.bubble.ellipsize = if (folded) TextUtils.TruncateAt.END else null
             h.bubble.text = display(m)
             applyThink(h, m)
+            // 行数阈值只是「值得看一眼」的预判：真的被 maxLines 截到了才留按钮，
+            // 否则点「展开全文」看到的是一模一样的正文。
+            if (folded) hideFoldIfNotClipped(h, m)
             return
         }
 
@@ -514,7 +517,8 @@ class ChatAdapter(
         val ctx = h.itemView.context
         // 折叠时按字数给预算，用完就停。代码块可能一上来就顶满，take() 截一半没关系：
         // 这只是一次预览，展开会从全文重新渲染。
-        var budget = if (folded) FOLD_CHARS else Int.MAX_VALUE
+        // 预算不能是「全文减一点点」：1225 字的正文只藏 25 字，展开看着像没反应。
+        var budget = if (folded) previewBudget(m.content.length) else Int.MAX_VALUE
         for (b in MdRender.split(m.content)) {
             if (budget <= 0) break
             val body = if (b.text.length > budget) b.text.take(budget) else b.text
@@ -535,6 +539,35 @@ class ChatAdapter(
         var n = 0
         for (c in t) if (c == '\n' && ++n >= FOLD_LINES) return true
         return false
+    }
+
+    /**
+     * 折叠预览的字数预算。
+     *
+     * 上限还是 FOLD_CHARS，但不超过全文的 3/5——保证「展开」至少能多看到四成。
+     * 之前直接用 1200 当预算：正文 1225 字时折叠只少显示 25 字，点开肉眼看不出
+     * 变化，用户会以为按钮没反应。
+     */
+    private fun previewBudget(len: Int): Int =
+        minOf(FOLD_CHARS, maxOf(400, len * 3 / 5))
+
+    /**
+     * 纯文本的折叠是 maxLines 截断。只有真的截到了（最后一行有省略号）才留按钮，
+     * 否则正文本来就没超，按钮点了也不会有任何变化。
+     *
+     * post 到布局之后再做判断；tag 防复用——等回调跑起来时这一行可能已经绑给
+     * 别的消息了。
+     */
+    private fun hideFoldIfNotClipped(h: MsgVH, m: Msg) {
+        h.fold.tag = m.id
+        h.bubble.post {
+            if (h.fold.tag != m.id) return@post
+            if (m.id in expanded) return@post
+            val lay = h.bubble.layout ?: return@post
+            val cut = lay.lineCount >= FOLD_LINES &&
+                lay.getEllipsisCount(lay.lineCount - 1) > 0
+            if (!cut) h.fold.visibility = View.GONE
+        }
     }
 
     /** 折叠行的显示与文案。和正文分开，切展开/收起时只改这一行，不用重算别的 */

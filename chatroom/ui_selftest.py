@@ -258,6 +258,30 @@ async def run() -> None:
         check("展开后按钮变成收起", opened["label"], "收起")
         check("展开没换掉正文", opened["chars"], state["want"])
 
+        # 5b. 过了字数阈值、但根本没被裁：不该出现「展开全文」。
+        #     1225 字的正文只藏 25 字，点开肉眼看不到变化，用户会以为按钮坏了。
+        #     这里用窄字符（ASCII）铺满字数而不铺满高度，正好复现那个形态。
+        thin = await page.eval("""
+        (async () => {
+          const text = 'room context was injected before every dispatch. '.repeat(30);
+          makeMsg({id: 99005, ts: Date.now()/1000, sender: 'codex', kind: 'agent',
+                   content: text, fmt: 'plain', meta: {}});
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const el = nodes.get(99005);
+          const bub = el.querySelector('.bubble');
+          const btn = [...el.querySelectorAll('.acts button')]
+                        .find(b => b.textContent.startsWith('展开全文'));
+          return {
+            len: text.length,
+            height: Math.round(bub.getBoundingClientRect().height),
+            hasBtn: !!btn,
+            shown: !!btn && getComputedStyle(btn).display !== 'none',
+          };
+        })()
+        """)
+        check("字数过阈值但没超一屏", thin["len"] > 1200 and thin["height"] < 540, True)
+        check("没被裁就不显示展开按钮", thin["shown"], False)
+
         # 6. 加载更早：历史插在视点上方，不能把人带回底部。
         await page.eval("""
         (() => {

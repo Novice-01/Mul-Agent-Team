@@ -558,6 +558,15 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
               <label>单任务超时（秒）</label>
               <input type="number" id="cfgTimeout" min="30">
             </div>
+            <div class="field">
+              <label>派活时带上房间上下文</label>
+              <select id="cfgRoomCtx">
+                <option value="off">不带（发什么就是什么）</option>
+                <option value="brief">只带一行成员状态</option>
+                <option value="full">成员状态 + 最近动作</option>
+              </select>
+              <span class="tip">由服务端拼，客户端只转发原话。多成员并行时才需要它。</span>
+            </div>
           </div>
           <label class="check" style="margin-bottom:0">
             <input type="checkbox" id="cfgApproval">
@@ -1246,6 +1255,7 @@ async function loadConfig(){
   document.getElementById('cfgCodex').value = (CFG.codex_cmd || []).join('\n');
   document.getElementById('cfgTimeout').value = CFG.timeout || 900;
   document.getElementById('cfgApproval').checked = !!CFG.require_approval;
+  document.getElementById('cfgRoomCtx').value = CFG.room_context || 'off';
 
   const s = CFG.scheduler || {};
   document.getElementById('schEnabled').checked = s.enabled !== false;
@@ -1272,6 +1282,7 @@ function buildCfg(){
   cfg.codex_cmd = document.getElementById('cfgCodex').value.split('\n').map(x => x.trim()).filter(Boolean);
   cfg.timeout = parseInt(document.getElementById('cfgTimeout').value, 10) || 900;
   cfg.require_approval = document.getElementById('cfgApproval').checked;
+  cfg.room_context = document.getElementById('cfgRoomCtx').value;
 
   cfg.scheduler = Object.assign({}, cfg.scheduler, {
     enabled: document.getElementById('schEnabled').checked,
@@ -1294,6 +1305,7 @@ async function saveConfig(){
     payload = Object.assign({}, raw, {
       port: fromForm.port, workdir: fromForm.workdir, codex_cmd: fromForm.codex_cmd,
       timeout: fromForm.timeout, require_approval: fromForm.require_approval,
+      room_context: fromForm.room_context,
 scheduler: fromForm.scheduler,
     });
   } catch (e) {
