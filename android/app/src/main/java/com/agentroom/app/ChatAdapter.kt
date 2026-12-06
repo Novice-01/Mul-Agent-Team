@@ -14,6 +14,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Artifact
 import com.agentroom.app.net.Msg
@@ -524,8 +525,9 @@ class ChatAdapter(
 
         // 选项一多（或单条特别长）就把滚动区封顶在屏幕一半，
         // 否则「取消」会被顶到屏幕外，看着像关不掉。
+        // 用 doOnLayout 而不是 post：post 可能在第一次布局之前就跑，量到的还是 0。
         val scroll = view.findViewById<View>(R.id.askScroll)
-        view.post {
+        scroll.doOnLayout {
             val cap = (ctx.resources.displayMetrics.heightPixels * 0.5f).toInt()
             if (scroll.height > cap) {
                 scroll.layoutParams = scroll.layoutParams.apply { height = cap }
