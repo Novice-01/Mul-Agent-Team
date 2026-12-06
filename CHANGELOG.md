@@ -4,6 +4,37 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.33] - 2026-12-06
+
+### Added
+
+- **Antigravity 也能「不重启」接管了**。以前只剩 CDP 一条路：要杀进程、带
+  `--remote-debugging-port` 重开才能拿到端口——用启动器/中文补丁那套环境拉起来的
+  Antigravity 一重开就得重来一遍，等于没法用。现在换成投递给它自己的本地接口：
+  Antigravity 的 `language_server` 会在本地开一个 HTTP（端口和 CSRF 写在
+  `~/.gemini/antigravity/daemon/hub_<pid>.json`，每次启动都变），服务端直接
+  `SendUserCascadeMessage` 把话塞进正在用的那条会话，再用
+  `GetCascadeTrajectorySteps` 把回复读回来。同一条会话、桌面版里看得见，
+  全程不碰它的进程。
+  - 成员卡里是一条下拉 + 一个按钮：打开面板就把「现在开着的对话」列出来，
+    选完点「一键接管（不重启）」，写配置即可派活。
+  - 配置里残留 `antigravity: cdp` 的，自动按 `hub` 派活并在界面上这么显示——
+    cdp 那条路本来就要重开，留着只会让人以为「配好了但不通」。
+  - 应用没开时说人话：「把桌面版打开（不用加任何启动参数）」，不是一个转不动的圈。
+
+### Changed
+
+- Antigravity 可选的通道变成「接口 / 协作 / CDP」，默认兜底走接口；绑过的会话被删掉时
+  接管会当场改选最近一条，不会把不存在的 id 写进配置。
+- 概览在通道是接口但没填显示名时，补成「Antigravity · 本地接口」，不再显示「未绑定会话」。
+- `doctor.py` 增加 Antigravity 接口与会话检查（是否需要重启、会话还在不在）。
+
+### Fixed
+
+- **MCP 的 `room_who` 永远返回「(空)」**。它读的是 `/api/health`，而那个接口为了
+  被本机反复探活已经瘦身成只回 `{"ok":true}`（没有 agents）。改读 `/api/state`。
+- `mcp_selftest.py` 的工具清单漏了 `room_upload`（早就加了），一跑就红。
+
 ## [2.6.32] - 2026-12-06
 
 ### Changed

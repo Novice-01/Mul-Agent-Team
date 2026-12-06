@@ -48,9 +48,19 @@ def main() -> None:
     check("空字符串不提示", newer("", "2.5.0"), False)
     check("乱字符串不提示", newer("nightly", "2.5.0"), False)
 
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root, "VERSION"), encoding="utf-8") as f:
-        ver = f.read().strip()
+    # VERSION 的位置随打包方式变：仓库里在根目录，打包工作区里在 core/ 下，
+    # 发布包里又跟 core 同级。写死一层目录只会在换环境时莫名其妙地 FileNotFound。
+    here = os.path.dirname(os.path.abspath(__file__))
+    ver = ""
+    for cand in (os.path.join(here, "VERSION"),
+                 os.path.join(here, "..", "VERSION"),
+                 os.path.join(here, "..", "..", "..", "VERSION")):
+        cand = os.path.abspath(cand)
+        if os.path.exists(cand):
+            with open(cand, encoding="utf-8") as f:
+                ver = f.read().strip()
+            break
+    check("找得到 VERSION", bool(ver), True)
     check("VERSION 是三段数字", bool(re.fullmatch(r"\d+\.\d+\.\d+", ver)), True)
     print("版本比较自测全部通过，当前 VERSION =", ver)
 

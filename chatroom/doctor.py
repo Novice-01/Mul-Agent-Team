@@ -225,6 +225,42 @@ def check_codex_queue(cfg: dict) -> None:
         add(WARN, "Codex 会话文件", f"读不了：{exc}")
 
 
+def check_antigravity_hub(cfg: dict) -> None:
+    """hub 通道的前提只有两条：桌面版开着（daemon 文件在）、绑了一条真会话。
+
+    这两条都不需要重启应用，所以这里查的就是「现在能不能派活」——
+    不像 cdp，还要先确认人家是不是带参数重开的。
+    """
+    if _mode_of("antigravity", cfg) != "hub":
+        return
+    try:
+        import sessions
+        ep = sessions.hub_endpoint()
+    except Exception as exc:
+        add(WARN, "Antigravity 接口", f"查不了：{exc}")
+        return
+    if not ep:
+        add(WARN, "Antigravity 接口",
+            "没找到 daemon/hub_*.json → 桌面版没开着；打开就行，不用加启动参数")
+        return
+    add(OK, "Antigravity 接口", f"在（{ep[0]}，无需调试端口）")
+    cid = str(((cfg.get("sessions") or {}).get("antigravity") or {}).get("id") or "").strip()
+    if not cid:
+        add(WARN, "Antigravity 会话", "hub 通道必须绑一条会话，否则不知道投给谁")
+        return
+    try:
+        rows = sessions.hub_conversations()
+    except Exception as exc:
+        add(BAD, "Antigravity 会话", f"列不出会话：{exc}")
+        return
+    hit = next((r for r in rows if r.get("id") == cid), None)
+    if not hit:
+        add(BAD, "Antigravity 会话", f"绑的 {cid[:8]}… 不在现有会话里 → 它被删了，重新接管一次")
+        return
+    run = "正在跑" if hit.get("run") == "RUN_STATE_RUNNING" else "闲着"
+    add(OK, "Antigravity 会话", f"「{hit.get('title') or cid[:8]}」在，{run}")
+
+
 def check_drivers(cfg: dict) -> None:
     drivers = cfg.get("drivers") or {}
     for aid, label in [("antigravity", "Antigravity"), ("workbuddy", "WorkBuddy"),
@@ -255,6 +291,8 @@ def main() -> None:
         check_port(cfg)
         check_db()
         check_codex(cfg)
+        check_codex_queue(cfg)
+        check_antigravity_hub(cfg)
         check_drivers(cfg)
 
     def w(text: str) -> int:

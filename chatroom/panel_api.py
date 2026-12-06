@@ -36,7 +36,7 @@ _ctx: dict = {}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 # 各成员可选的通道。queue 是「投递到一条活着的会话」，只有 codex 提供入口。
-MODES_ALLOWED = ("duplex", "cooperative", "cdp", "queue")
+MODES_ALLOWED = ("duplex", "cooperative", "cdp", "queue", "hub")
 
 
 def _detect_version() -> str:
@@ -314,7 +314,20 @@ async def overview(request: Request):
     for a in agents:
         if (a.get("session_label") or "").strip():
             continue
-        if (sessions.get(a.get("id")) or "") != "cdp":
+        aid = str(a.get("id") or "")
+        mode = sessions.get(aid) or ""
+        # Antigravity 的 hub 通道同理：接管已经写进 config.sessions，但手改配置或
+        # 还原备份之后这里可能是空的，界面上就变成「未绑定会话」。补一个不会错的
+        # 名字，比空着强。
+        if mode == "hub":
+            label = f"{a.get('name') or aid} · 本地接口"
+            a["session_label"] = label
+            try:
+                dbm.set_agent(aid, session_label=label)
+            except Exception:
+                pass
+            continue
+        if mode != "cdp":
             continue
         url = str((drv_cfg.get(a.get("id")) or {}).get("cdp_url") or "").rstrip("/")
         tail = url.rsplit(":", 1)[-1]
@@ -439,6 +452,9 @@ async def put_sessions(request: Request):
             # 瞬间开一下就关，探不到页面。写进配置只会让人以为「配好了但不通」。
             if mode == "cdp" and aid == "codex":
                 raise HTTPException(400, "codex 不能走 CDP（桌面版不允许调试端口），用「投递」")
+            # hub 是 Antigravity 自己的本地接口，别家没有；写上去等于永远派不出去。
+            if mode == "hub" and aid != "antigravity":
+                raise HTTPException(400, f"{aid} 没有本地接口通道（只有 Antigravity 有）")
             modes[aid] = mode
         cfg["session_mode"] = modes
 
@@ -665,6 +681,99 @@ async def codex_takeover(request: Request):
     steps.append({"ok": True, "text": f"通道已设为投递，目标是 {spec.get('label') or want[:8]}"})
     return {"ok": True, "backup": backup, "thread": want, "label": spec.get("label") or "",
             "steps": steps, "state": state}
+
+
+@router.get("/antigravity/targets")
+async def antigravity_targets(request: Request):
+    """Antigravity 现在开着的会话 + 当前绑的是哪条。
+
+    应用没开也照答：targets 空、online=false、detail 写清原因。比抛 500 强，
+    面板至少能显示「桌面版没开」，而不是一个转不动的圈。"""
+    guard(request)
+    cfg = _read_cfg()
+    spec = (cfg.get("sessions") or {}).get("antigravity") or {}
+    cur = str(spec.get("id") or "").strip()
+    try:
+        import sessions as _sessions
+    except Exception as exc:
+        raise HTTPException(500, f"载入 sessions 失败：{exc}")
+    rows: list[dict] = []
+    detail = ""
+    online = True
+    try:
+        rows = await asyncio.to_thread(_sessions.hub_conversations)
+    except Exception as exc:
+        online, detail = False, str(exc)
+    for r in rows:
+        r["current"] = str(r.get("id") or "") == cur
+    return {"ok": True, "current": cur, "bound_label": str(spec.get("label") or ""),
+            "mode": _sessions.mode_of("antigravity", cfg),
+            "online": online, "detail": detail, "need_restart": False,
+            "targets": rows}
+
+
+@router.post("/antigravity/takeover")
+async def antigravity_takeover(request: Request):
+    """一键接管 Antigravity：不重启应用，直接用它已经开着的本地接口。
+
+    和 codex 那条最大的区别就在这里。Antigravity 的调试端口只认启动命令行，
+    要 CDP 就得把 ES 杀掉重开；可它的 language_server 本来就在本地开着
+    agent 接口，杀掉重开纯属自伤——尤其是用启动器拉起来的那套环境，重开就没了。
+    所以这条路径只做三件事：确认接口在 → 挑一条会话 → 写成 hub 通道。
+    """
+    guard(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    cfg = _read_cfg()
+    steps: list[dict] = []
+    try:
+        import sessions as _sessions
+    except Exception as exc:
+        raise HTTPException(500, f"载入 sessions 失败：{exc}")
+
+    try:
+        rows = await asyncio.to_thread(_sessions.hub_conversations)
+    except Exception as exc:
+        raise HTTPException(400, f"连不上 Antigravity 的本地接口：{exc}。"
+                                 "把桌面版打开（不用加任何启动参数）再点接管。")
+    steps.append({"ok": True, "text": f"接口在，认出 {len(rows)} 条会话"})
+
+    want = str(body.get("id") or body.get("thread") or "").strip()
+    label = str(body.get("label") or "").strip()
+    bound = (cfg.get("sessions") or {}).get("antigravity") or {}
+    if not want:
+        want = str(bound.get("id") or "").strip()
+        label = label or str(bound.get("label") or "")
+    if want and not any(str(r.get("id")) == want for r in rows):
+        # 绑过的那条被删了。硬写回去只会让之后每次派活都报 conversation not found。
+        steps.append({"ok": False, "text": f"原来绑的 {want[:8]}… 已经不在了，改选现在开着的"})
+        want = ""
+    if not want:
+        if not rows:
+            raise HTTPException(400, "Antigravity 里一条会话都没有——先在它里面开一个对话")
+        rows = sorted(rows, key=lambda r: str(r.get("updated") or ""), reverse=True)
+        want = str(rows[0].get("id") or "")
+        label = label or str(rows[0].get("title") or "")
+        steps.append({"ok": True, "text": f"选了最近在用的：{label or want[:8]}"})
+
+    cfg.setdefault("session_mode", {})["antigravity"] = "hub"
+    sess = dict(cfg.get("sessions") or {})
+    spec = dict(sess.get("antigravity") or {})
+    spec["id"] = want
+    if label:
+        spec["label"] = label
+    sess["antigravity"] = spec
+    cfg["sessions"] = sess
+    backup = _save(cfg)
+    _ctx["db"].set_agent("antigravity", session_label=spec.get("label") or "")
+    steps.append({"ok": True,
+                  "text": f"通道设成本地接口，目标是 {spec.get('label') or want[:8]}（没有重启它）"})
+    return {"ok": True, "backup": backup, "thread": want,
+            "label": spec.get("label") or "", "steps": steps,
+            "mode": "hub", "need_restart": False}
 
 
 # ---------------------------------------------------------------- 一键接管

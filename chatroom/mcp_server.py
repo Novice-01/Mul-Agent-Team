@@ -93,7 +93,9 @@ def room_done(task_id: str, result: str) -> str:
 def room_who() -> str:
     """只看其他成员在做什么，不消费未读消息。"""
     def _do():
-        d = agent_client.call(CFG, "/api/health", None)
+        # /api/health 是探活口，特意不带成员信息（本机每几秒就要打一次）。
+        # 要名单得走 /api/state——那里才有 agents。
+        d = agent_client.call(CFG, "/api/state", None)
         lines = []
         for a in d.get("agents", []):
             act = a.get("activity") or ""

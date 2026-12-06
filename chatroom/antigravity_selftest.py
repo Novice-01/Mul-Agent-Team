@@ -82,6 +82,9 @@ def main() -> None:
     env = dict(os.environ)
     env["CHATROOM_CONFIG"] = cfg_path
     env["CHATROOM_DB"] = os.path.join(tmp, "room.db")
+    # 这台机器上可能真跑着 Antigravity。测试要的是「没装/没开」那条路径，
+    # 把接口目录指到空处，免得被自动改判成 hub 通道。
+    env["ANTIGRAVITY_DAEMON_DIR"] = os.path.join(tmp, "no_daemon")
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1",
          "--port", str(PORT), "--log-level", "warning"],

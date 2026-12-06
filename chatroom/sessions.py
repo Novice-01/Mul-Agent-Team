@@ -4,8 +4,12 @@
 
   Codex        —— 服务端可以真正接管：拉起子进程，写 prompt，读 stdout。
                   会话连续性靠 `codex exec resume <thread>` 续上同一个 thread。
+                  桌面版另外有队列入口（`codex queue`），能投进活会话。
   WorkBuddy    —— 没有入站接口。服务端只能把任务投进队列，由它自己的会话
-  Antigravity     通过 MCP 工具来取（room_pull），干完再调 room_say 回信。
+                  通过 MCP 工具来取（room_pull），干完再调 room_say 回信。
+  Antigravity  —— 它自己的 language_server 在本地开了 agent 接口（随机端口 +
+                  CSRF，写在 daemon/hub_<pid>.json）。服务端直接 POST 进去，
+                  同一条会话继续跑。不用 CDP，也不用重启应用。
 
 所以统一成两个类：DuplexSession（双工）和 CooperativeSession（协作式）。
 对手机客户端来说没有区别，都表现为"我发一句，agent 回一句"。
@@ -14,10 +18,13 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import os
 import shutil
 import time
+import urllib.error
+import urllib.request
 
 import artifacts
 from drivers import rollout
@@ -768,6 +775,237 @@ class CDPSession:
         return "(未执行)", False
 
 
+# ---------------------------------------------------------------- Antigravity
+# Antigravity（VS Code 系 Electron）没法事后开调试端口：`--remote-debugging-port`
+# 只认启动命令行，进程跑起来以后再想接 CDP，只能杀掉重开。但它的
+# language_server 自己就是 agent 后端，并且在本地开了一个 HTTP 接口：
+#
+#   ~/.gemini/antigravity/daemon/hub_<pid>.json   →  {pid, httpPort, csrfToken}
+#   POST /exa.language_server_pb.LanguageServerService/SendUserCascadeMessage
+#   POST /exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps
+#
+# 于是「接管」变成纯投递：桌面版开着 → 接口就在 → 把话塞进正在用的那条会话。
+# 端口每次启动都重新随机，所以只能现读文件，不能写进 config 缓存。
+HUB_DIR = os.environ.get("ANTIGRAVITY_DAEMON_DIR") or os.path.join(
+    os.path.expanduser("~"), ".gemini", "antigravity", "daemon")
+HUB_LS = "exa.language_server_pb.LanguageServerService/"
+HUB_CONV = "product.v1.ConversationService/"
+_HUB_CACHE: list = [0.0, None]
+
+
+def hub_endpoint() -> tuple[str, str] | None:
+    """当前活着的 Antigravity 接口地址和 CSRF token；没开就 None。
+
+    面板一次刷新会连着问好几次「走哪条通道」，每次都去 stat 文件 + 探 pid 太浪费，
+    所以缓存几秒。缓存过期后文件没了自然就查不到了，不会一直骗人。
+    """
+    now = time.time()
+    if _HUB_CACHE[0] and now - _HUB_CACHE[0] < 3:
+        return _HUB_CACHE[1]
+    _HUB_CACHE[0], _HUB_CACHE[1] = now, _find_hub()
+    return _HUB_CACHE[1]
+
+
+def _find_hub() -> tuple[str, str] | None:
+    try:
+        files = sorted(glob.glob(os.path.join(HUB_DIR, "hub_*.json")),
+                       key=os.path.getmtime, reverse=True)
+    except OSError:
+        return None
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        port = info.get("httpPort")
+        token = str(info.get("csrfToken") or "")
+        pid = info.get("pid")
+        if not port or not token:
+            continue
+        if pid:
+            try:
+                os.kill(int(pid), 0)
+            except (OSError, ValueError):
+                # 进程没了但 json 还在：这种残留会指到一个已经关掉的端口
+                continue
+        return f"127.0.0.1:{int(port)}", token
+    return None
+
+
+def hub_rpc(path: str, payload: dict, timeout: float = 20) -> dict:
+    """打一次 hub 的 Connect 接口。同步，异步调用方用 to_thread 包住。
+
+    这里不走 hub_endpoint() 的缓存：真正要发消息时，端口是不是刚才那个
+    必须现查——投到一个已经关掉的端口，症状是「发出去了但没反应」。
+    """
+    ep = _find_hub()
+    if not ep:
+        raise RuntimeError("没找到 Antigravity 的 daemon（桌面版没开？）")
+    addr, token = ep
+    req = urllib.request.Request(
+        "http://" + addr + "/" + path,
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json",
+                 "x-codeium-csrf-token": token,
+                 "x-antigravity-csrf-token": token},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as exc:
+        # Connect 把原因放在 JSON body 里，只报 HTTP 码等于没说
+        try:
+            msg = json.loads(exc.read() or b"{}").get("message") or ""
+        except ValueError:
+            msg = ""
+        raise RuntimeError((msg or f"HTTP {exc.code}").replace("invalid_argument: ", "")) from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"连不上 {addr}（{exc.reason}）") from None
+    return json.loads(raw or b"{}")
+
+
+def hub_conversations() -> list[dict]:
+    """面板下拉用：现在开着的会话（标题 + 运行状态）。"""
+    data = hub_rpc(HUB_CONV + "ListConversations", {}, timeout=15)
+    out = []
+    for c in data.get("conversations") or []:
+        st = c.get("state") or {}
+        out.append({
+            "id": c.get("id") or "",
+            "title": (c.get("annotations") or {}).get("title") or "",
+            "summary": st.get("summary") or "",
+            "run": st.get("runState") or "",
+            "updated": st.get("updateTime") or "",
+        })
+    return out
+
+
+class AntigravityHubSession:
+    """投递式：把话塞进 Antigravity 正在用的那条会话，再从 steps 里读回复。
+
+    和 CodexQueueSession 一个思路（不新开进程、消息就落在宿主会话里），
+    区别是通道是官方 HTTP 接口：不用等 daemon 接手，也不用盯 rollout 文件，
+    请求和响应都是 JSON，还能顺手把「还在跑 / 跑完了」问清楚。
+    """
+
+    kind = "duplex"
+
+    def __init__(self, agent_id: str, cfg: dict):
+        self.agent_id = agent_id
+        self.cfg = cfg
+        spec = (cfg.get("sessions") or {}).get(agent_id) or {}
+        self.cascade_id = str(spec.get("id") or "").strip()
+        self.last_error = ""
+        self.last_fmt = "markdown"
+        self.started = bool(self.cascade_id)
+
+    # ------------------------------------------------------------ 接口
+    async def _rpc(self, path: str, payload: dict, timeout: float = 20) -> dict:
+        return await asyncio.to_thread(hub_rpc, path, payload, timeout)
+
+    async def _steps(self, offset: int) -> list[dict]:
+        d = await self._rpc(HUB_LS + "GetCascadeTrajectorySteps",
+                            {"cascadeId": self.cascade_id,
+                             "trajectoryVerbosity": 1,
+                             "stepOffset": max(0, int(offset))}, timeout=40)
+        return d.get("steps") or []
+
+    async def _run_state(self) -> str:
+        d = await self._rpc(HUB_CONV + "ListConversations", {}, timeout=15)
+        for c in d.get("conversations") or []:
+            if c.get("id") == self.cascade_id:
+                return str((c.get("state") or {}).get("runState") or "")
+        return ""
+
+    @staticmethod
+    def _text_of(step: dict) -> str:
+        return str((step.get("plannerResponse") or {}).get("response") or "").strip()
+
+    # ------------------------------------------------------------ 执行
+    async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
+        self.last_error = ""
+        timeout = float(self.cfg.get("timeout") or 900)
+        every = float(self.cfg.get("agy_poll") or 1.5)
+
+        if not self.cascade_id:
+            return ("[没绑定会话] 先给 Antigravity 选一条会话——投递得知道投给哪条。"
+                    "\n在面板的成员卡里选，选完不用重启 Antigravity。"), False
+
+        try:
+            # 先量一下现在有多少步，后面才知道哪几步是这次新长出来的
+            start = len(await self._steps(0))
+        except RuntimeError as exc:
+            return (f"[Antigravity 不在线] {exc}\n"
+                    "这条通道只要求桌面版开着。开着的时候不用重启、也不用加 "
+                    "--remote-debugging-port。"), False
+
+        try:
+            await self._rpc(HUB_LS + "SendUserCascadeMessage",
+                            {"cascadeId": self.cascade_id,
+                             "items": [{"text": prompt}], "media": []},
+                            timeout=60)
+        except RuntimeError as exc:
+            self.last_error = str(exc)
+            return (f"[投递失败] {exc}\n"
+                    "「conversation not found」说明那条会话被删了，重新选一条即可。"), False
+
+        if on_chunk:
+            ret = on_chunk("\n\n_（已投进 Antigravity 的会话，等它回…）_\n\n")
+            if asyncio.iscoroutine(ret):
+                await ret
+
+        begin = time.time()
+        seen = start
+        answer = ""
+        quiet = 0
+        nudged = False
+        while True:
+            await asyncio.sleep(every)
+            offset = max(0, seen - 2)
+            try:
+                tail = await self._steps(offset)
+                state = await self._run_state()
+            except RuntimeError as exc:
+                self.last_error = str(exc)
+                return f"[读回复失败] {exc}", False
+
+            for s in tail[max(0, seen - offset):]:
+                if s.get("type") != "CORTEX_STEP_TYPE_PLANNER_RESPONSE":
+                    continue
+                if s.get("status") == "CORTEX_STEP_STATUS_ERROR":
+                    self.last_error = "Antigravity 这一步报错"
+                    continue
+                txt = self._text_of(s)
+                if txt:
+                    answer = txt
+            total = offset + len(tail)
+            if total > seen:
+                seen, quiet = total, 0
+            else:
+                quiet += 1
+
+            # running 是权威信号；它一变 IDLE 就说明这一轮真的结束了
+            if answer and state and state != "RUN_STATE_RUNNING":
+                return answer, True
+            # 拿不到状态（列表里没有这条）时退一步：有答案且两轮没新步就算了
+            if answer and not state and quiet >= 2:
+                return answer, True
+
+            now = time.time()
+            if not nudged and now - begin > float(self.cfg.get("agy_nudge") or 25):
+                nudged = True
+                if on_chunk:
+                    ret = on_chunk("_（消息已送达，它还在想…）_")
+                    if asyncio.iscoroutine(ret):
+                        await ret
+            if now - begin > timeout:
+                self.last_error = "等不到 Antigravity 的回复"
+                return (f"[超时 {int(timeout)} 秒]" + ("\n\n" + answer if answer else "")
+                        + "\n\n它可能还在跑：桌面版窗口里看得到进度。"), False
+
+
 class CooperativeSession:
     """服务端只投递任务；会话自己通过 MCP 来取，干完自己回信。"""
 
@@ -793,12 +1031,34 @@ DEFAULT_MODE = {"codex": "duplex"}
 # 与其报错，不如改判成投递——它至少能把话送进同一条会话，还能从 rollout 读回。
 CODEX_MODES = ("queue", "duplex")
 
+# Antigravity 能走的通道：
+#   hub          —— 它自己 language_server 的本地接口，开着就能投，不重启
+#   cooperative  —— 走 MCP（room_pull / room_say），要它自己来取
+#   cdp          —— 直控界面，但必须带 --remote-debugging-port 重开才拿得到端口
+ANTIGRAVITY_MODES = ("hub", "cooperative", "cdp")
+
 
 def mode_of(agent_id: str, cfg: dict) -> str:
     """某成员当前的通道。面板展示和真正派活必须用同一个判断，否则会对着假状态排查。"""
     mode = (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
     if agent_id == "codex" and mode == "cdp":
         return "queue"
+    # Antigravity 的三条路各有前提，这里按「现在真的能用哪条」判，而不是照抄配置：
+    #
+    #   hub         接口在（桌面版开着）+ 手里有会话 → 直接投，不用重启
+    #   cdp         要杀掉应用、带 --remote-debugging-port 重开才拿得到端口。
+    #               只有 hub 彻底不可用（应用没开 / 老版本没这个接口）时才值得走，
+    #               否则为了一个通道去中断用户手上的活（启动器拉起来的还得重来一遍）
+    #   cooperative 没绑会话就没法投；退回队列等人工接手，别把任务直接判失败
+    if agent_id == "antigravity" and mode in ("cdp", "cooperative"):
+        spec = (cfg.get("sessions") or {}).get(agent_id) or {}
+        bound = str(spec.get("id") or "").strip()
+        hub_ok = hub_endpoint() is not None
+        if hub_ok and bound:
+            return "hub"
+        if mode == "cdp":
+            return "cdp" if not hub_ok else "cooperative"
+        return mode
     return mode
 
 
@@ -806,6 +1066,8 @@ def build(agent_id: str, cfg: dict):
     mode = mode_of(agent_id, cfg)
     if mode == "cdp":
         sess = CDPSession(agent_id, cfg)
+    elif mode == "hub":
+        sess = AntigravityHubSession(agent_id, cfg)
     elif mode == "queue":
         sess = CodexQueueSession(agent_id, cfg)
     elif mode == "duplex":

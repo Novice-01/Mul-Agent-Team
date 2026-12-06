@@ -18,13 +18,12 @@
 
 | Agent | 方式 | 会话在哪 | 延迟 |
 |---|---|---|---|
-| **Codex** | **CDP 直控**（默认）：服务端操作你打开的对话界面；也可退回 `codex exec` 双工 | 你开的那个会话 | 秒级 |
-| **Antigravity** | **CDP 直控**：同上 | 你开的那个会话 | 秒级 |
+| **Codex** | **投递**（默认）：`codex queue` 塞进桌面版那条活会话；也可退回 `codex exec` 双工 | 你开的那个会话 | 秒级 |
+| **Antigravity** | **本地接口投递**（默认）：投进它自己 `language_server` 的接口，**不用重启**；也可走 CDP（要带调试端口重开） | 你正在用的那个对话 | 秒级 |
 | **WorkBuddy** | **协作**（默认）：挂 MCP 自己取；也可切成 **CDP 直控** | 你开的那个会话 | 1 分钟 / 秒级 |
 
-一句话概括：**三家都走同一条 CDP 驱动，操作方式一样**——带调试端口启动、
-面板里点「一键接管」、探好选择器就完事。区别只在没有入站接口时怎么办：
-WorkBuddy 能挂 MCP（协作式）自己来取，另外两个不能。
+一句话概括：**Codex 和 Antigravity 都不走 CDP 了**——一个走 `codex queue`，
+一个走它自己的本地接口，都是「投进你正在用的那条会话」，手机和桌面看到的是同一个。不用为了接管去重启任何应用。WorkBuddy 没有入站接口，只能挂 MCP 自己来取。
 
 > 说明：CDP 这条路只能操作 Electron / Chromium 的界面。Codex 的终端 TUI
 > 没有 DOM 可点（stdin 被终端占着），这种场景要用退路 `duplex`：服务端拉起
@@ -79,7 +78,10 @@ WorkBuddy 能挂 MCP（协作式）自己来取，另外两个不能。
 
 Linux 上如果没有 `python3-venv`，先 `sudo apt install python3-venv`。
 
-> `config.json` 里 `session_mode` 决定每个 agent 用哪种通道：Codex 和 Antigravity 走 CDP，WorkBuddy 走队列。Antigravity 如果没开调试端口，任务会自动退回队列，不会失败。
+> `config.json` 里 `session_mode` 决定每个 agent 用哪种通道：Codex 走投递、
+> Antigravity 走它自己的本地接口、WorkBuddy 走队列。Codex / Antigravity 的老配置里
+> 写着 `cdp` 的会被自动改判成投递——cdp 要杀掉应用重开才拿得到端口，而投递在
+> 现有会话上就能用。
 
 ## 二、把三个会话接进来
 
@@ -299,13 +301,23 @@ chatroom/
 
 `{session}` 会被替换成 `sessions.codex.id`；没填 id 时该参数自动去掉，不会留空。
 
-### Antigravity：只能锁当前对话
+### Antigravity：按会话 id 绑定（默认，不用重启）
 
-CDP 操作的是"界面上正打开的那个对话"，没法按 id 跳转。所以：
+它自己的 `language_server` 会在本地开一个 agent 接口，端口和 CSRF 写在
+`~/.gemini/antigravity/daemon/hub_<pid>.json`（**每次启动都变，所以别手填**）。
+服务端读这个文件拿地址，然后：
 
-1. 先在 IDE 里手动切到目标对话
-2. 把它的标题片段填进 `expect_title`，标题选择器填进 `title`
-3. 之后每次发送前都会校验，**标题不对直接中止**，绝不把话打进别的对话
+- `SendUserCascadeMessage` 把话投进 `sessions.antigravity.id` 指的那条会话；
+- `GetCascadeTrajectorySteps` 读回 `plannerResponse.response`；
+- `ListConversations` 拿标题和「在跑 / 闲着」，面板的下拉就是这么来的。
+
+前提只有一条：**桌面版开着**。不用 `--remote-debugging-port`，不用杀掉重开，
+所以用启动器/中文补丁那套环境拉起来的实例也能直接用。
+
+面板里是一步到位：成员卡 → 下拉选会话 → 「一键接管（不重启）」。
+
+如果非要走 CDP（要截图、要点按钮那种），才需要带调试端口重开，并用
+`expect_title` 校验标题——但日常派活没必要。
 
 ### WorkBuddy：靠提示词界定
 
@@ -338,6 +350,9 @@ MCP 工具是应用级的，但只有粘了规则的会话会主动轮询。换�
 **改派才是解决"Antigravity 不会自己醒"的正解**：不是想办法叫醒它，而是不让任务卡在它身上。它不来，15 分钟后 Codex 接手，你在手机上照样拿到结果。
 
 ## 操控 IDE 类应用（CDP 驱动）
+
+> **Antigravity 用不着这一节**：它有自己的本地接口，开着就能投（见上面「按会话 id 绑定」）。
+> CDP 只留给 WorkBuddy，以及「必须截图/点按钮」的特殊场景。
 
 三条路，按稳定性排：
 

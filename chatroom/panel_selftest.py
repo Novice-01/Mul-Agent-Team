@@ -170,19 +170,22 @@ def main() -> None:
         print("[7/9] 会话绑定已保存，成员面板显示「会话：重构 data 管线」")
 
         # 一键接管只写 drivers，从来不写 sessions；以前概览这时只能显示
-        # 「CDP 通道已接管」，看着像根本没绑上。现在按 cdp 通道的事实自己补一条
-        # 「<名字> · CDP <端口>」——补的是状态表，不是配置文件。
+        # 「CDP 通道已接管」，看着像根本没绑上。现在按通道的事实自己补一条
+        # 显示名——补的是状态表，不是配置文件。
+        # Antigravity 已经不走 cdp 了（要杀掉重开，接管改成本地接口），所以这里
+        # 用 hub 验：配置里没名字时，概览也得给出「Antigravity · 本地接口」。
         with open(cfg_path, encoding="utf-8") as f:
             raw = json.load(f)
         raw.setdefault("drivers", {}).setdefault("antigravity", {})["cdp_url"] = "http://127.0.0.1:9333"
-        raw["session_mode"]["antigravity"] = "cdp"
+        raw["session_mode"]["antigravity"] = "hub"
+        raw.setdefault("sessions", {})["antigravity"] = {"id": "agy-1"}
         with open(cfg_path, "w", encoding="utf-8") as f:
             json.dump(raw, f, ensure_ascii=False)
         code, res = call("/api/panel/reload", {})
         assert code == 200, res
         code, ov = call("/api/panel/overview")
         ag = next(a for a in ov["agents"] if a["id"] == "antigravity")
-        assert ag["session_label"] == "Antigravity · CDP 9333", ag
+        assert ag["session_label"] == "Antigravity · 本地接口", ag
 
         # 任务：造一条排队任务，面板取消它
         code, sent = call("/api/send", {"content": "/w 读一下数据目录"})
