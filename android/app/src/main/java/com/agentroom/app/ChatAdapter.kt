@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Artifact
 import com.agentroom.app.net.Msg
 import com.agentroom.app.net.Step
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -135,6 +136,13 @@ class ChatAdapter(
      * 这时候把你正在读的那段长文重新收起来，是最烦人的一种「自作主张」。
      */
     private val expanded = HashSet<Long>()
+
+    /**
+     * 已经点了「选择」、正在等服务端回话的 ask 消息。
+     * 弹层是一次性的，靠它挡住「关了弹层再点一次」造成的重复提交（第二次必然 409）。
+     * 答完这条消息会变成纯文本，记账在这里就顺手抹掉。
+     */
+    private val answering = HashSet<Long>()
 
     private var dots = 0
     private var ticker: Runnable? = null
@@ -432,11 +440,15 @@ class ChatAdapter(
      * m.content 和数据库里始终是全文，点「展开全文」重绑一次就把剩下的补上。
      */
     /**
-     * 「等你选择」的渲染：题面 + 一排选项按钮。
+     * 「等你选择」的渲染：题面 + 一个「选择（N 项）」入口，选项放进下方弹层。
+     *
+     * 为什么不再把选项摊在气泡里：两三个还能看，五六个就把气泡撑成一面墙，
+     * 长选项在窄气泡里还会折成两三行。而这一步 agent 是停住等着的，整行可点
+     * 比一排小胶囊好按得多。
      *
      * 选项按服务端给的顺序排，点第几个就回第几个——不传文字，避免「选项里
      * 有相同文字」时两边对不上。答案回来后服务端会把这条消息改成纯文本
-     * （带「→ 已选择：X」），走的是同一条 final 通路，按钮自然就没了。
+     * （带「→ 已选择：X」），走的是同一条 final 通路，入口自然就没了。
      */
     private fun renderAsk(h: MsgVH, m: Msg) {
         h.fold.visibility = View.GONE
@@ -449,37 +461,95 @@ class ChatAdapter(
         h.rich.addView(MdRender.textView(ctx, MdRender.span(m.content)))
         if (m.options.isEmpty()) return
 
+        val sent = m.id in answering
+        val entry = TextView(ctx)
+        entry.text = if (sent) ctx.getString(R.string.ask_entry_sent)
+        else ctx.getString(R.string.ask_entry, m.options.size)
+        entry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        entry.setTextColor(Color.parseColor("#1A7FD4"))
+        entry.background = ContextCompat.getDrawable(ctx, R.drawable.bg_ask_entry)
+        entry.isEnabled = !sent
+        entry.alpha = if (sent) 0.55f else 1f
+        val padH = dp(ctx, 14f)
+        val padV = dp(ctx, 7f)
+        entry.setPadding(padH, padV, padH, padV)
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 7f)
+        entry.layoutParams = lp
+        entry.setOnClickListener { showAskSheet(ctx, m) }
+        h.rich.addView(entry)
+    }
+
+    /**
+     * 选项弹层。底部升起、带蒙层，点空白/取消就关，什么都不发。
+     * 选中一行立刻关掉弹层再回传——弹层留在上面会让人以为还没提交。
+     */
+    private fun showAskSheet(ctx: Context, m: Msg) {
+        val view = LayoutInflater.from(ctx).inflate(R.layout.sheet_ask, null)
+        val hint = view.findViewById<TextView>(R.id.askHint)
+        hint.text = ctx.getString(R.string.ask_hint)
+        val box = view.findViewById<LinearLayout>(R.id.askOpts)
+
+        val dlg = BottomSheetDialog(ctx)
+        dlg.setContentView(view)
+        // Material 自己的底板是白方块，会把我们圆好的上圆角盖掉，换成同一个形状
+        dlg.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            ?.setBackgroundResource(R.drawable.bg_sheet)
+
         for ((i, label) in m.options.withIndex()) {
-            val btn = TextView(ctx)
-            btn.text = label
-            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            btn.setTextColor(Color.parseColor("#1A7FD4"))
-            btn.background = ContextCompat.getDrawable(ctx, R.drawable.bg_ask_option)
-            val padH = dp(ctx, 11f)
-            val padV = dp(ctx, 7f)
-            btn.setPadding(padH, padV, padH, padV)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+            val row = TextView(ctx)
+            row.text = label
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            row.setTextColor(ContextCompat.getColor(ctx, R.color.ink))
+            row.setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
+            row.background = ContextCompat.getDrawable(ctx, R.drawable.bg_sheet_item)
+            row.setPadding(dp(ctx, 12f), dp(ctx, 14f), dp(ctx, 12f), dp(ctx, 14f))
+            row.isClickable = true
+            row.isFocusable = true
+            row.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            lp.topMargin = dp(ctx, 6f)
-            btn.layoutParams = lp
-            btn.setOnClickListener { v ->
-                // 先禁掉自己：网慢的时候连点两下会发两次，第二次必然 409，
-                // 用户看到「已过期」只会更困惑。发送失败时 MainActivity 会让
-                // 这一条重新绑一次，按钮就活了。
-                v.isEnabled = false
-                onAnswer(m, i)
+            row.setOnClickListener {
+                dlg.dismiss()
+                submitAnswer(m, i)
             }
-            h.rich.addView(btn)
+            box.addView(row)
         }
+
+        view.findViewById<View>(R.id.askCancel).setOnClickListener { dlg.dismiss() }
+
+        // 选项一多（或单条特别长）就把滚动区封顶在屏幕一半，
+        // 否则「取消」会被顶到屏幕外，看着像关不掉。
+        val scroll = view.findViewById<View>(R.id.askScroll)
+        view.post {
+            val cap = (ctx.resources.displayMetrics.heightPixels * 0.5f).toInt()
+            if (scroll.height > cap) {
+                scroll.layoutParams = scroll.layoutParams.apply { height = cap }
+            }
+        }
+        dlg.show()
+    }
+
+    /**
+     * 回传选择。先记账再发：网慢时连点两下会发两次，第二次必然 409，
+     * 用户看到「已过期」只会更困惑。失败由 MainActivity 调 rebind，
+     * rebind 会把这条从账上抹掉，入口重新变可点。
+     */
+    private fun submitAnswer(m: Msg, choice: Int) {
+        if (!answering.add(m.id)) return
+        onAnswer(m, choice)
     }
 
     private fun dp(ctx: Context, v: Float): Int =
         (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
 
-    /** 让某条消息整条重绑一次（选项点失败后把按钮恢复可点） */
+    /** 让某条消息整条重绑一次（选项点失败后把入口恢复可点） */
     fun rebind(id: Long) {
+        answering.remove(id)
         index[id]?.let { notifyItemChanged(it) }
     }
 
@@ -487,12 +557,14 @@ class ChatAdapter(
         val folded = shouldFold(m) && m.id !in expanded
         applyFoldRow(h, m, folded)
 
-        // 「等你选择」：题面 + 一排选项按钮。agent 这时候是停住的，
-        // 不给他点，任务就一直挂在「执行中」。
+        // 「等你选择」：题面 + 一个入口，选项在下方弹层里。
+        // agent 这时候是停住的，不给他点，任务就一直挂在「执行中」。
         if (m.isAsk) {
             renderAsk(h, m)
             return
         }
+        // 已经不是 ask 了（服务端把答案写回正文）：这笔账到此为止
+        answering.remove(m.id)
 
         if (!m.isMarkdown) {
             h.rich.visibility = View.GONE

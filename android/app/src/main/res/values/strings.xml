@@ -107,6 +107,13 @@
     <string name="quick_antigravity">交给 antigravity</string>
     <string name="quick_yes">同意上一条</string>
 
+    <!-- 「等你选择」：气泡里一个入口，选项从下方弹层选 -->
+    <string name="ask_entry">选择（%1$d 项）</string>
+    <string name="ask_entry_sent">已提交…</string>
+    <string name="ask_hint_named">%1$s 在等你选一项</string>
+    <string name="ask_hint">选一项</string>
+    <string name="ask_cancel">取消</string>
+
     <string name="empty_title">还没有消息</string>
     <string name="empty_body">在下面说一句，家里那台电脑上的 agent 会收到。\n想指定谁来做，点左边的「+」用快捷指令。</string>
 

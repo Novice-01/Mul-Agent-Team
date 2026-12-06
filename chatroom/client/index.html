@@ -79,14 +79,16 @@ main{flex:1 1 auto;overflow-y:auto;padding:12px 12px 4px;position:relative;-webk
    只有 fmt=markdown 的气泡才会挂 .md 类；纯文本仍然走 pre-wrap，
    不会因为渲染器把空格吃掉而变形。 */
 .bubble.md{white-space:normal}
-/* 「等你选择」的选项：窄屏就换行，一个都别挤出去 */
-.bubble.ask .askopts{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
-.bubble.ask .askopt{font:inherit;font-size:14px;color:#1A7FD4;background:#F3F6FA;
-  border:1px solid #DCE3EB;border-radius:9px;padding:6px 11px;cursor:pointer;
+/* 「等你选择」：气泡里只留一个入口，点开从下方弹层里选。
+   为什么不把选项摊在气泡里：两三个还能看，五六个就把气泡撑成一面墙，
+   长选项还会被气泡宽度挤成两三行——而这一步 agent 是停住等着的，越省事越好。 */
+.bubble.ask .askentry{display:flex;width:-moz-fit-content;width:fit-content;align-items:center;gap:6px;margin-top:9px;
+  font:inherit;font-size:14px;color:#1A7FD4;background:#F3F6FA;
+  border:1px solid #DCE3EB;border-radius:999px;padding:7px 14px;cursor:pointer;
   -webkit-tap-highlight-color:transparent}
-.bubble.ask .askopt:active{background:#E6EBF2}
-.bubble.ask .askopt:disabled{opacity:.55;cursor:default}
-.bubble.ask .askopt.picked{background:#1A7FD4;border-color:#1A7FD4;color:#fff;opacity:1}
+.bubble.ask .askentry::after{content:"›";font-size:15px;opacity:.6}
+.bubble.ask .askentry:active{background:#E6EBF2}
+.bubble.ask .askentry[disabled]{opacity:.55;cursor:default}
 /* 超长消息默认只裁可视高度：DOM 里是全文，展开是纯本地行为，不重新拉数据。
    540px 约等于 24 行（15px 字号），和安卓端的 maxLines 阈值对齐。 */
 .msg .bubble.fold{max-height:540px;overflow:hidden}
@@ -205,6 +207,29 @@ textarea:focus{border-color:#bfe6f8;background:#fff}
 .atitem .av{width:30px;height:30px;border-radius:50%;color:#fff;display:flex;align-items:center;
   justify-content:center;font-size:12px;font-weight:600}
 
+/* 「等你选择」的选项弹层：和 @ 面板一样从下方来，但带蒙层与上滑动画，
+   因为这一层是阻塞的——选完 agent 才会继续，随手点空白关掉不会误操作。 */
+.asksheet{position:fixed;inset:0;z-index:32;display:none}
+.asksheet .mask{position:absolute;inset:0;background:rgba(0,0,0,.32);opacity:0;
+  transition:opacity .18s ease}
+.asksheet .box{position:absolute;left:0;right:0;bottom:0;background:#fff;
+  border-radius:18px 18px 0 0;transform:translateY(100%);transition:transform .22s ease;
+  padding:6px 0 calc(6px + env(safe-area-inset-bottom,0));max-height:74vh;
+  display:flex;flex-direction:column;box-shadow:0 -6px 24px rgba(0,0,0,.12)}
+.asksheet.on .mask{opacity:1}
+.asksheet.on .box{transform:translateY(0)}
+.asksheet .bar{width:36px;height:4px;border-radius:2px;background:#e0e2e6;margin:4px auto 10px;flex:0 0 auto}
+.asksheet .hd{flex:0 0 auto;font-size:12.5px;color:var(--sub);padding:0 18px 6px}
+.asksheet .opts{flex:1 1 auto;overflow-y:auto;padding:2px 8px 4px;-webkit-overflow-scrolling:touch}
+.asksheet .opt{display:block;width:100%;text-align:left;font:inherit;font-size:15px;
+  color:var(--ink);background:transparent;border:0;border-radius:12px;
+  padding:14px 12px;cursor:pointer;line-height:1.45}
+.asksheet .opt:active{background:#f3f5f8}
+.asksheet .opt+.opt{box-shadow:inset 0 1px 0 #f0f1f4}
+.asksheet .cancel{flex:0 0 auto;border:0;background:transparent;width:100%;
+  padding:15px 12px 16px;font:inherit;font-size:14px;color:var(--sub);cursor:pointer;
+  border-top:1px solid var(--line);margin-top:4px}
+
 .gate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;
   justify-content:center;padding:24px;z-index:30}
 .gate[hidden]{display:none}
@@ -264,6 +289,18 @@ textarea:focus{border-color:#bfe6f8;background:#fff}
 <div class="atpanel" id="atpanel">
   <div class="hd">选择要 @ 的成员</div>
   <div id="atlist"></div>
+</div>
+
+<!-- 「等你选择」的选项弹层。内容每次点开时重建：同一条消息的选项是固定的，
+     但可能同时挂着好几条 ask，写死一份 DOM 会串。 -->
+<div class="asksheet" id="asksheet">
+  <div class="mask" onclick="closeAsk()"></div>
+  <div class="box">
+    <div class="bar"></div>
+    <div class="hd" id="askHd">选一项</div>
+    <div class="opts" id="askOpts"></div>
+    <button class="cancel" type="button" onclick="closeAsk()">取消</button>
+  </div>
 </div>
 
 <script src="/md.js"></script>
@@ -553,41 +590,63 @@ function paint(bub, m){
   applyFold(bub, m);
 }
 
-/* 「等你选择」：题面 + 选项按钮。
+/* 「等你选择」：气泡里一句话 + 一个入口，选项放进下方弹层。
    选项按服务端给的顺序排，点第几个就回第几个；不传文字，免得「两个选项
    文字相同」时两边对不上。答完服务端会把这条消息换成纯文本（带「已选择」），
-   走同一条 final 通路，按钮自然消失。 */
+   走同一条 final 通路，入口自然消失。 */
 function paintAsk(bub, m){
   bub.className = 'bubble ask';
   bub.textContent = m.content || '';
   const opts = (parseMeta(m) || {}).options || [];
   if (!opts.length) return;
 
-  const row = document.createElement('div');
-  row.className = 'askopts';
+  const entry = document.createElement('button');
+  entry.type = 'button';
+  entry.className = 'askentry';
+  entry.dataset.label = `选择（${opts.length} 项）`;
+  entry.textContent = entry.dataset.label;
+  entry.onclick = () => openAsk(m, entry);
+  bub.appendChild(entry);
+}
+
+function openAsk(m, entry){
+  const host = document.getElementById('asksheet');
+  if (!host || host.classList.contains('on')) return;
+  const opts = (parseMeta(m) || {}).options || [];
+  document.getElementById('askHd').textContent = `${NAMES[m.sender] || m.sender} 在等你选一项`;
+  const box = document.getElementById('askOpts');
+  box.innerHTML = '';
   opts.forEach((label, i) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'askopt';
+    b.className = 'opt';
     b.textContent = label;
-    b.onclick = () => sendAnswer(m.id, i, row);
-    row.appendChild(b);
+    b.onclick = () => { closeAsk(); sendAnswer(m.id, i, entry); };
+    box.appendChild(b);
   });
-  bub.appendChild(row);
+  box.scrollTop = 0;
+  host.style.display = 'block';
+  void host.offsetHeight;          // 先把 translateY(100%) 落位，再加 on 才有上滑
+  host.classList.add('on');
 }
 
-function sendAnswer(id, choice, row){
-  const btns = [...row.children];
-  btns.forEach(b => b.disabled = true);
+function closeAsk(){
+  const host = document.getElementById('asksheet');
+  if (!host || !host.classList.contains('on')) return;
+  host.classList.remove('on');
+  setTimeout(() => { if (!host.classList.contains('on')) host.style.display = 'none'; }, 240);
+}
+
+function sendAnswer(id, choice, entry){
+  if (entry) { entry.disabled = true; entry.textContent = '已提交…'; }
   fetch('/api/answer', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'x-token': TOKEN},
     body: JSON.stringify({id: id, choice: choice}),
   }).then(r => {
     if (!r.ok) throw new Error(r.status === 409 ? '这条选择已经过期' : ('服务端 ' + r.status));
-    btns.forEach((b, i) => { if (i === choice) b.classList.add('picked'); });
   }).catch(e => {
-    btns.forEach(b => b.disabled = false);
+    if (entry) { entry.disabled = false; entry.textContent = entry.dataset.label; }
     noticeEl.textContent = '选择没送出去：' + e.message;
   });
 }
@@ -981,7 +1040,9 @@ function connect(){
     const d = JSON.parse(ev.data);
     if (d.type === 'bootstrap') {
       clearList();
-      d.messages.forEach(makeMsg);
+      // 必须包一层：forEach 会把下标当第二参传进 makeMsg(m, ref)，
+      // insertBefore 收到数字就抛错，首屏/重连后只剩第一条消息。
+      d.messages.forEach(m => makeMsg(m));
       if (d.messages.length) oldestId = d.messages[0].id;
       olderEl.hidden = !oldestId;   // 有最早一条就可能有更早的，点一次让服务端说准
       renderAgents(d.agents);
@@ -1023,7 +1084,9 @@ function boot(){
     .then(r => r.ok ? r.json() : Promise.reject(r.status))
     .then(d => {
       clearList();
-      d.messages.forEach(makeMsg);
+      // 必须包一层：forEach 会把下标当第二参传进 makeMsg(m, ref)，
+      // insertBefore 收到数字就抛错，首屏/重连后只剩第一条消息。
+      d.messages.forEach(m => makeMsg(m));
       if (d.messages.length) oldestId = d.messages[0].id;
       olderEl.hidden = !oldestId;
       renderAgents(d.agents);

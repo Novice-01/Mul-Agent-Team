@@ -362,6 +362,63 @@ async def run() -> None:
         check("缩略图走带 token 的 thumb 接口", "/thumb?token=" in (pic["src"] or ""), True)
         check("图片的预览按钮写「看大图」", "看大图" in pic["labels"], True)
 
+        # 7. 「等你选择」：气泡里只留一个入口，选项放在下方弹层里。
+        #    这里必须验「点之前不出现选项、点之后顺序一致、回传的是序号」——
+        #    只验「有几个按钮」而不验回传值，选项顺序错了照样过。
+        ask = await page.eval("""
+        (() => {
+          const realFetch = window.fetch;
+          window.__ans = null;
+          window.fetch = (u, o) => {
+            if (String(u).includes('/api/answer')) {
+              window.__ans = JSON.parse(o.body);
+              return Promise.resolve({ok: true, status: 200});
+            }
+            return realFetch(u, o);
+          };
+          makeMsg({id: 99006, ts: Date.now()/1000, sender: 'codex', kind: 'agent',
+                   content: '跑哪套？', fmt: 'ask',
+                   meta: {options: ['只跑 3 个工况', '全量重跑', '先出图再说']}});
+          const bub = nodes.get(99006).querySelector('.bubble');
+          const entry = bub.querySelector('.askentry');
+          const before = document.getElementById('asksheet').classList.contains('on');
+          entry.click();
+          const rows = [...document.querySelectorAll('#askOpts .opt')];
+          return {
+            inline: bub.querySelectorAll('.askopt').length,
+            entryText: entry.textContent,
+            before: before,
+            open: document.getElementById('asksheet').classList.contains('on'),
+            labels: rows.map(r => r.textContent),
+            hint: document.getElementById('askHd').textContent,
+          };
+        })()
+        """)
+        check("选项不再摊在气泡里", ask["inline"], 0)
+        check("气泡里只有一个入口，并标了项数", ask["entryText"], "选择（3 项）")
+        check("没点之前弹层是关着的", ask["before"], False)
+        check("点入口才弹出选项层", ask["open"], True)
+        check("弹层里的选项数量和顺序都对", ask["labels"],
+              ["只跑 3 个工况", "全量重跑", "先出图再说"])
+        check("弹层标题说清是谁在等", "Codex" in ask["hint"], True)
+
+        picked = await page.eval("""
+        (() => {
+          [...document.querySelectorAll('#askOpts .opt')][1].click();
+          const entry = nodes.get(99006).querySelector('.askentry');
+          return {
+            open: document.getElementById('asksheet').classList.contains('on'),
+            ans: window.__ans,
+            text: entry.textContent,
+            disabled: entry.disabled,
+          };
+        })()
+        """)
+        check("选完立刻收起弹层", picked["open"], False)
+        check("回传的是序号不是文字", picked["ans"], {"id": 99006, "choice": 1})
+        check("入口变成已提交并禁用", (picked["text"], picked["disabled"]),
+              ("已提交…", True))
+
 
 def main() -> None:
     if not CHROME:
