@@ -61,7 +61,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
      */
     private val pending = ArrayList<Pair<Long, String>>()
     private lateinit var btnMore: ImageButton
-    private lateinit var quickRow: View
     private lateinit var panel: View
     private lateinit var scrim: View
     private lateinit var memberList: LinearLayout
@@ -267,7 +266,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
         input = findViewById(R.id.input)
         btnSend = findViewById(R.id.btnSend)
         btnMore = findViewById(R.id.btnMore)
-        quickRow = findViewById(R.id.quickRow)
         panel = findViewById(R.id.panel)
         scrim = findViewById(R.id.scrim)
         memberList = findViewById(R.id.memberList)
@@ -308,28 +306,41 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun setupInput() {
         btnSend.setOnClickListener { send(input.text.toString()) }
 
-        btnMore.setOnClickListener {
-            val show = quickRow.visibility != View.VISIBLE
-            quickRow.visibility = if (show) View.VISIBLE else View.GONE
-            if (show) hideKeyboard()
-        }
+        // 「+」留给上传文件等扩展，和微信一样弹一个底部面板；快捷指令已经在输入框上方常显
+        btnMore.setOnClickListener { showMoreSheet() }
 
         // 快捷指令只往输入框里塞前缀，不替你发出去——发之前还能改
         findViewById<TextView>(R.id.qCodex).setOnClickListener { prefix("/c ") }
         findViewById<TextView>(R.id.qWorkbuddy).setOnClickListener { prefix("/w ") }
         findViewById<TextView>(R.id.qAntigravity).setOnClickListener { prefix("/a ") }
-        findViewById<TextView>(R.id.qYes).setOnClickListener {
-            quickRow.visibility = View.GONE
-            send("yes")
-        }
     }
 
     private fun prefix(p: String) {
-        quickRow.visibility = View.GONE
-        input.setText(p)
-        input.setSelection(input.text.length)
+        // 快捷行常显后，用户可能已经打了一半再点：只换前缀，别把正文冲掉
+        val cur = input.text.toString()
+        val body = if (cur.startsWith("/c ") || cur.startsWith("/w ") || cur.startsWith("/a ")) {
+            cur.substring(3)
+        } else {
+            cur
+        }
+        val next = p + body
+        input.setText(next)
+        input.setSelection(next.length)
         input.requestFocus()
         showKeyboard()
+    }
+
+    /** 「+」的扩展位：先只放上传文件占位，后续往这里加拍照、文件等。 */
+    private fun showMoreSheet() {
+        hideKeyboard()
+        val sheet = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.sheet_more, null)
+        view.findViewById<View>(R.id.moreUpload).setOnClickListener {
+            sheet.dismiss()
+            Toast.makeText(this, R.string.more_upload_todo, Toast.LENGTH_SHORT).show()
+        }
+        sheet.setContentView(view)
+        sheet.show()
     }
 
     // ------------------------------------------------------------ 连接
@@ -618,7 +629,6 @@ class MainActivity : AppCompatActivity(), RoomListener {
         }
 
         input.setText("")
-        quickRow.visibility = View.GONE
 
         // 先落一个本地气泡：网络慢或者隧道半死的时候，界面至少立刻有反应，
         // 不用等到服务端广播回来才看见自己说的话（以前是「点了没效果」）。

@@ -101,11 +101,12 @@
     <string name="members_offline">离线</string>
     <string name="members_no_session">未绑定会话</string>
 
-    <string name="quick_title">快捷指令</string>
     <string name="quick_codex">交给 codex</string>
     <string name="quick_workbuddy">交给 workbuddy</string>
     <string name="quick_antigravity">交给 antigravity</string>
-    <string name="quick_yes">同意上一条</string>
+    <string name="more_title">更多</string>
+    <string name="more_upload">上传文件</string>
+    <string name="more_upload_todo">上传文件即将支持</string>
 
     <!-- 「等你选择」：气泡里一个入口，选项从下方弹层选 -->
     <string name="ask_entry">选择（%1$d 项）</string>

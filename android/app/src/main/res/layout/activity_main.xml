@@ -157,14 +157,13 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- 快捷指令：平时收起，点输入框左边的「+」才展开 -->
+        <!-- 快捷指令：常显。点一下只把 /c、/w、/a 前缀塞进输入框，发之前还能改 -->
         <HorizontalScrollView
             android:id="@+id/quickRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/titlebar"
-            android:scrollbars="none"
-            android:visibility="gone">
+            android:scrollbars="none">
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -189,11 +188,6 @@
                     android:id="@+id/qAntigravity"
                     style="@style/QuickChip"
                     android:text="@string/quick_antigravity" />
-
-                <TextView
-                    android:id="@+id/qYes"
-                    style="@style/QuickChip"
-                    android:text="@string/quick_yes" />
             </LinearLayout>
         </HorizontalScrollView>
 
@@ -215,7 +209,7 @@
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/quick_title"
+                android:contentDescription="@string/more_title"
                 android:padding="8dp"
                 android:src="@drawable/ic_add" />
 
