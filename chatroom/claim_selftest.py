@@ -82,7 +82,10 @@ def main() -> None:
             "require_approval": False,
             "scheduler": {"enabled": True, "tick": 1, "nudge_after": 600,
                           "reassign_after": 600, "offline_after": 600,
-                          "claim_idle": CLAIM_IDLE, "stale_after": 600},
+                          "claim_idle": CLAIM_IDLE, "stale_after": 600,
+                          # 租约 TTL 压得比 claim_idle 短：任务退回队列之后，
+                          # 原会话手上就没活了，租约该立刻过期让位。
+                          "lease_ttl": 3},
         }, f, ensure_ascii=False)
 
     env = dict(os.environ)
@@ -119,10 +122,11 @@ def main() -> None:
         assert d2["tasks"][0]["claim"] == claim_a, "同会话重取换了凭据"
         print("[3/7] 会话 A 再次 pull：拿到同一条、同一张凭据，没有多领")
 
-        # 另一个会话：不该拿到 A 手里的任务
+        # 另一个会话：不该拿到 A 手里的任务。
+        # 2.6.38 起更彻底——B 连 pull 都被租约挡住（busy），拿不到任何任务。
         code, d3 = post("/api/agents/workbuddy/pull", {"session": "B"})
-        assert code == 200 and d3["tasks"] == [], d3
-        print("[4/7] 会话 B pull：拿不到 A 手上的任务（队列里也没有别的）")
+        assert code == 200 and d3["tasks"] == [] and d3.get("busy") is True, d3
+        print("[4/7] 会话 B pull：被租约挡住（busy），拿不到 A 手上的任务")
 
         # B 拿着自己编的凭据来交 A 的任务：必须 409，而且房间里一条消息都不能多
         before = len(messages_for(tid))

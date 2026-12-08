@@ -5,8 +5,8 @@
     python mcp_server.py --agent workbuddy
     python mcp_server.py --agent antigravity
 
-会话里就会多出六个工具：room_pull / room_say / room_status / room_done / room_who
-/ room_upload。
+会话里就会多出七个工具：room_pull / room_say / room_status / room_done / room_who
+/ room_upload / room_release。
 """
 
 from __future__ import annotations
@@ -69,11 +69,27 @@ def room_pull() -> str:
     """查看聊天室：待办任务（带 claim 凭据）、未读消息、其他 agent 在做什么、最近事件。
     每次开始工作前先调用它；没有待办就什么都不做。
     有任务时会拿到 task_id 和 claim——后面 room_say / room_done 会自动带上，
-    不用手抄；但如果要显式指定，就原样传。"""
+    不用手抄；但如果要显式指定，就原样传。
+    如果返回「本会话现在不接活」，说明这个身份正被另一个窗口的会话占着：
+    停下来，别领任务也别交结果（交也会被拒），等那边收工再 pull。"""
     def _do():
         d = agent_client.pull(CFG, AGENT, SESSION)
         _remember(d.get("tasks") or [])
         return agent_client.format_pull(d)
+    return _safe(_do)
+
+
+@mcp.tool()
+def room_release() -> str:
+    """收工让出这个身份：同一台机器上另一个窗口的会话可以立刻接手。
+    正常交完 room_done 会自动让出，只有「这个窗口不干了、要换窗口干」时才需要手动调。"""
+    def _do():
+        r = agent_client.call(CFG, f"/api/agents/{AGENT}/release", {"session": SESSION})
+        _CLAIMS.clear()
+        _ACTIVE[0] = ""
+        if not r.get("released"):
+            return "没让出：这个身份现在不归本会话占着（可能已经过期，或本来就属于别的会话）。"
+        return "已让出。另一个窗口的会话现在 room_pull 就能接手。"
     return _safe(_do)
 
 

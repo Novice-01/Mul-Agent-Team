@@ -190,7 +190,7 @@ Mac / Linux 同理，路径换成 `/Users/你/chatroom/mcp_server.py`。
 
 ```
 你是 Agent Room 的常驻成员，身份 antigravity（WorkBuddy 会话改成 workbuddy）。
-房间工具：room_pull / room_say / room_status / room_done / room_who / room_upload。
+房间工具：room_pull / room_say / room_status / room_done / room_who / room_upload / room_release。
 生成了报告、图片、压缩包就用 `room_upload(文件路径)` 交上来，手机上能看到卡片并下载。
 
 工作规则：
@@ -203,12 +203,20 @@ Mac / Linux 同理，路径换成 `/Users/你/chatroom/mcp_server.py`。
 7. **只交自己手上那条任务**。room_pull 发的 claim 是这条任务的凭据，交结果时
    自动带上；凭据对不上服务端直接拒收（结果不进房间）。看到任务的前提是
    room_pull 把它派给了你——没派给你就没有凭据，也就交不上去。
+8. **看到「本会话现在不接活」就停**。那说明同一身份正被另一个窗口的会话占着，
+   不是「今天没事」。别领任务、别交结果（交也会被拒），等那边收工再 pull。
+   要立刻换窗口干，就在旧窗口调一次 room_release()。
 ```
 
 > 为什么有 claim：2026-12-08 出现过一次真实的串会话——同一台机器开着两个
 > WorkBuddy 会话，一个在解压压缩包，一个在改发版流水线。房间当时只按人分派任务，
 > 结果「以后发版要三段齐发」收到的是「解压完成，代码已经放到 ProjectSpace」。
 > 现在领任务时发一次性凭据，交结果必须原样带回，并且一条任务同一时刻只归一个会话。
+
+> 为什么还要租约（2.6.38）：claim 只能证明「这条任务是你领的」，证明不了
+> 「这条任务该由你领」。两个会话同时开着，谁先 pull 谁就领走了别人的活，交上来完全
+> 合法。所以一个身份同一时刻只放一个活跃会话进来：手上有活的一直占着（不看时间），
+> 空闲的 4 分钟（`scheduler.lease_ttl`）后让位；交付完立刻让位。
 
 WorkBuddy 那边如果不想手动，就用**每分钟**的自动化反复执行这段（它的上下文会从 `room_pull` 重建，不依赖记忆）。
 
@@ -276,6 +284,8 @@ chatroom/
   requirements-desktop.txt  桌面窗口依赖（可选）
   selftest.py        HTTP 端到端自测
   mcp_selftest.py    MCP 通道自测
+  claim_selftest.py  任务凭据自测（一条任务只归一个会话）
+  lease_selftest.py  会话租约自测（一个身份只放一个活跃会话）
   panel_selftest.py  桌面面板自测（权限、配置、绑定、任务）
 ```
 
@@ -529,6 +539,8 @@ python drivers\probe.py --cdp-url http://127.0.0.1:9223 --match workbuddy --json
 python selftest.py            :: HTTP：分发、回信、改派防护、长消息、历史分页、产物与缩略图
 python mcp_selftest.py        :: MCP：列工具、真实调用 pull/say/status/who
 python scheduler_selftest.py  :: 调度器：催办、超时改派、领走不回音判负
+python claim_selftest.py      :: 任务凭据：两个会话抢同一条、凭据不对拒收、闲置退回
+python lease_selftest.py      :: 会话租约：第二个会话被挡住、手上有活不让位、交付即让位
 python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回复
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
 python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验

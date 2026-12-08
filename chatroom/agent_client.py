@@ -60,6 +60,18 @@ def pull(cfg: dict, agent: str, session: str = "") -> dict:
 
 
 def format_pull(d: dict) -> str:
+    # busy 不是「没活」，是「这个身份现在被另一个会话占着」。
+    # 这两件事必须说清楚：模型看到「(无)」会以为今天没事，看到 busy 才知道
+    # 该停下——继续干就会变成两个会话同时干活，正是要修的那个毛病。
+    if d.get("busy"):
+        h = d.get("holder") or {}
+        who = h.get("session") or "(未知会话)"
+        act = h.get("activity") or ""
+        return ("== 本会话现在不接活 ==\n"
+                f"{d.get('agent')} 这个身份正被另一个会话占用：{who}"
+                + (f"（在忙：{act}）" if act else "")
+                + "\n不要领任务、不要交结果（交也会被拒）。\n"
+                + str(d.get("hint") or ""))
     lines = []
     tasks = d.get("tasks") or []
     lines.append(f"== 待办任务（{len(tasks)}）==")
@@ -154,6 +166,8 @@ def main() -> None:
     p_up = sub.add_parser("upload", parents=[common], help="把一个文件交到房间")
     p_up.add_argument("path")
     p_up.add_argument("--name", default="", help="展示用的文件名，默认取原文件名")
+    sub.add_parser("release", parents=[common],
+                   help="让出这个身份（另一个会话可以立刻接手）")
 
     args = ap.parse_args()
     cfg = load_cfg()
@@ -184,6 +198,12 @@ def main() -> None:
         # 但要在 stderr 说清楚，脚本/模型才不会以为交成功了。
         if r.get("ok") is False:
             print(f"[没采纳] {r.get('message') or r.get('ignored')}", file=sys.stderr)
+    elif args.cmd == "release":
+        r = call(cfg, f"/api/agents/{args.agent}/release", {"session": session})
+        print(json.dumps(r, ensure_ascii=False))
+        if not r.get("released"):
+            print("[没让出] 这个身份现在不是你在占着（租约已经过期，或者本来就归别人）",
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":

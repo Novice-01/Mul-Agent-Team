@@ -320,6 +320,8 @@ cd chatroom
 python selftest.py             :: HTTP：分发、拉取、回信、危险拦截
 python mcp_selftest.py         :: MCP：列工具、真实调用
 python scheduler_selftest.py   :: 调度器：催办与改派
+python claim_selftest.py       :: 任务凭据：一条任务只归一个会话，交结果要对得上
+python lease_selftest.py       :: 会话租约：同一身份同一时刻只放一个活跃会话
 python drivers_selftest.py     :: CDP 驱动：注入、点发送、增量读取
 python antigravity_selftest.py :: 全链路：发消息 → 操控面板 → 回复进房间
 python fidelity_selftest.py    :: 消息保真：结构转换、老库迁移、fmt 往返

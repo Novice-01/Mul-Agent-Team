@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS agent_state (
     activity  TEXT DEFAULT '',
     last_seen REAL,
     cursor    INTEGER DEFAULT 0,
-    session_label TEXT DEFAULT ''
+    session_label TEXT DEFAULT '',
+    lease_session TEXT DEFAULT '',
+    lease_seen REAL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS devices (
     id         TEXT PRIMARY KEY,
@@ -133,6 +135,14 @@ def init() -> None:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_state)")}
         if "session_label" not in cols:
             c.execute("ALTER TABLE agent_state ADD COLUMN session_label TEXT DEFAULT ''")
+        # 老库补列：会话租约（见 acquire_lease 的注释）。
+        # claim 解决了「结果交到别人任务上」，但拦不住「另一个会话本来就不该领这条活，
+        # 却偏偏领走了」——那种情况下凭据是它自己领的，交上来照样合法。
+        # 租约把粒度再收一层：一个身份同一时刻只允许一个活跃会话。
+        for col, ddl in (("lease_session", "ALTER TABLE agent_state ADD COLUMN lease_session TEXT DEFAULT ''"),
+                         ("lease_seen", "ALTER TABLE agent_state ADD COLUMN lease_seen REAL DEFAULT 0")):
+            if col not in cols:
+                c.execute(ddl)
         # 老库补列：fmt 标记 content 的格式（markdown / plain）。
         # content 本身的语义从这一版起钉死——**永远存上游给的原文**，
         # 不做任何渲染或截断。渲染是客户端的事，存下来之前不动它。
@@ -497,7 +507,111 @@ def release_stale_claims(seconds: float) -> list:
     return out
 
 
+# ---------------------------------------------------------------- 会话租约
+#
+# claim 管的是「结果能不能交到这条任务上」，管不了「这条任务该不该由你来领」。
+# 2026-12-08 真事：同一台机器开着两个 WorkBuddy 会话，一个在解压 project_work，
+# 一个在改发版流水线。发版那条任务被解压那个会话领走了——凭据是它自己领的，
+# 交上来完全合法，claim 拦不住。手机上看到的就是一句答非所问的话。
+#
+# 所以再加一层：**一个身份同一时刻只允许一个活跃会话**。
+# 判活有两条依据，缺一不可：
+#   1. 手上还握着 running 任务（claim 非空）→ 它就是在干活，不看时间；
+#      这条保证了「A 干一件十分钟的活，B 半路插进来抢新任务」也拦得住。
+#   2. 没有活的时候按 TTL 过期（默认 4 分钟），让换会话不用等太久。
+# 租约只拦 pull（领任务这个入口）；say / done / status 仍由 claim 把关——
+# 老客户端（2.6.36 及以前）不带 session，照旧能说完手里那条活。
+
+
+def _lease_key(session: str) -> str:
+    """不带 session 的调用方（老客户端、手工 CLI）共用一个键 "~"。
+
+    这样它们之间不算「两个会话」（区分不了，也没法区分），但会被正在干活的
+    新会话挡住，不会反过来把人家踢掉。
+    """
+    return session or "~"
+
+
+def _working_session(c, agent: str) -> str:
+    """这个身份下、正握着 running 任务的会话（多个的话取最新的）。"""
+    r = c.execute(
+        "SELECT session FROM tasks WHERE assignee=? AND status='running' AND claim IS NOT NULL "
+        "AND claim NOT LIKE 'released:%' AND session IS NOT NULL AND session<>'' "
+        "ORDER BY COALESCE(claimed_at, ts) DESC LIMIT 1",
+        (agent,),
+    ).fetchone()
+    return (r["session"] if r else "") or ""
+
+
+def acquire_lease(agent: str, session: str, ttl: float) -> tuple[bool, dict]:
+    """拿租约。返回 (是否拿到, 占着的那个人)。
+
+    拿不到不是错误——是「这个身份正被别人用着」，调用方据此返回 busy，
+    并且**不要消费未读消息**（否则两个会话互相吃对方的消息）。
+    """
+    now = time.time()
+    key = _lease_key(session)
+    with conn() as c:
+        row = c.execute(
+            "SELECT lease_session, lease_seen, status, activity, last_seen "
+            "FROM agent_state WHERE id=?", (agent,)
+        ).fetchone()
+        if not row:
+            return False, {}
+        holder = row["lease_session"] or ""
+        seen = row["lease_seen"] or 0
+        working = _working_session(c, agent)
+        info = {
+            "session": holder or working,
+            "since": seen,
+            "activity": row["activity"] or "",
+            "working": bool(working),
+        }
+        if working and working != key:
+            return False, info            # 别人手里有活，等多久都不让
+        if holder and holder != key and now - seen < ttl:
+            return False, info            # 空闲但还没过期
+        c.execute(
+            "UPDATE agent_state SET lease_session=?, lease_seen=? WHERE id=?",
+            (key, now, agent),
+        )
+    return True, {"session": key, "since": now}
+
+
+def renew_lease(agent: str, session: str) -> bool:
+    """心跳：只有持有者能续。别人续不动，免得把租约「抢」过去。"""
+    key = _lease_key(session)
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE agent_state SET lease_seen=? WHERE id=? AND lease_session=?",
+            (time.time(), agent, key),
+        )
+    return cur.rowcount == 1
+
+
+def release_lease(agent: str, session: str) -> bool:
+    """主动让出。只清自己的，别人的清不掉。"""
+    key = _lease_key(session)
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE agent_state SET lease_session='', lease_seen=0 "
+            "WHERE id=? AND lease_session=?", (agent, key),
+        )
+    return cur.rowcount == 1
+
+
+def lease_holder(agent: str) -> dict:
+    """面板/诊断用：现在谁占着这个身份。"""
+    with conn() as c:
+        r = c.execute(
+            "SELECT lease_session, lease_seen FROM agent_state WHERE id=?", (agent,)
+        ).fetchone()
+    return {"session": (r["lease_session"] if r else "") or "",
+            "since": (r["lease_seen"] if r else 0) or 0}
+
+
 def queued_tasks(limit: int = 50) -> list:
+
     with conn() as c:
         rows = c.execute(
             "SELECT * FROM tasks WHERE status IN ('queued','running') ORDER BY ts ASC LIMIT ?",

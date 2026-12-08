@@ -4,6 +4,31 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.38] - 2026-12-08
+
+### Fixed
+
+- **串会话的另一半：一个身份只允许一个活跃会话。** 2.6.37 的 claim 拦住的是
+  「结果交到别人任务上」，拦不住「这条活本来就不该由你来领」——凭据是它自己领的，
+  交上来完全合法。现在 `pull` 之前先拿**会话租约**（`agent_state.lease_session`）：
+  - 判活两条依据：手上握着 `running` 任务的会话**不看时间**（它就是在干活），
+    空闲的按 `scheduler.lease_ttl`（默认 4 分钟）过期；
+  - 被挡住时返回 `busy: true` 和占用者（会话标识、在忙什么、`holder.working`），
+    **一条未读都不给**——两个会话共用一个游标，谁拉过一次对方就永远看不到那些消息；
+  - `say` / `status` / `done` 顺手续租（只续自己的）；交付完 `done` 立刻让出租约，
+    所以「换窗口接着干」不用等 TTL；
+  - 新增 `POST /api/agents/{aid}/release`、`agent_client.py release`、MCP 的
+    `room_release`：明确收工时主动让出，另一个会话立刻能接手。只能让出自己的，
+    别人让不动（`released: false`）。
+  - 老客户端（不带 `session`）统一算作一个 `~` 会话：照样能说完手里那条活，但会被
+    正在干活的新会话挡住，不能反过来把人家踢掉。
+
+### Changed
+
+- `pull` 的返回多两处：`lease`（拿到的会话与 TTL）、以及 busy 时的 `holder` / `hint`；
+  `agent_client.format_pull` 遇到 busy 直接输出「本会话现在不接活」，不再是容易
+  被误读成「今天没事」的「(无)」。
+
 ## [2.6.37] - 2026-12-08
 
 ### Fixed

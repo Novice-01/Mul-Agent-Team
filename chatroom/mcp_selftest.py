@@ -73,7 +73,7 @@ async def main() -> None:
                 names = sorted(t.name for t in tools.tools)
                 print("[2/4] MCP 工具：", ", ".join(names))
                 assert set(names) == {"room_pull", "room_say", "room_status", "room_done", "room_who",
-                            "room_upload"}, names
+                            "room_upload", "room_release"}, names
 
                 # 我在网页发一条，WorkBuddy 的 MCP 会话应该能拉到
                 req = urllib.request.Request(

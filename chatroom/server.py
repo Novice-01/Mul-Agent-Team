@@ -68,6 +68,10 @@ DEFAULT_CFG = {
         "offline_after": 300,
         # 领走后多久没回音算失败。改派只救 queued，running 卡住只能靠这道兜底。
         "stale_after": 1800,
+        # 会话租约：同一身份同一时刻只允许一个活跃会话（见 db.acquire_lease）。
+        # 手上握着 running 任务的会话不看这个时间——它就是在干活；这条只管
+        # 「空闲会话多久之后可以让位」，短一点换会话才不用干等。
+        "lease_ttl": 240,
         "fallback": "codex",
     },
 }
@@ -1044,6 +1048,29 @@ async def pull(aid: str, request: Request):
     except Exception:
         pass
     session = str(body.get("session") or "")
+    # 会话租约：一个身份同一时刻只允许一个活跃会话。
+    #
+    # 这一道必须拦在「读未读」之前——以前两个会话各拉各的，游标是共用的，
+    # A 拉过一遍 B 就再也看不到那些消息，反过来 B 拉的时候 A 也丢。所以 busy
+    # 的时候一条都不给，也让调用方一眼看出「不是没活，是这活现在不归我」。
+    lease_ttl = float(SCHED.get("lease_ttl", 240))
+    ok, holder = db.acquire_lease(aid, session, lease_ttl)
+    if not ok:
+        who = holder.get("session") or "(未知会话)"
+        return {
+            "ok": False,
+            "busy": True,
+            "agent": aid,
+            "session": session,
+            "holder": holder,
+            "messages": [],
+            "tasks": [],
+            "peers": [a for a in db.agents() if a["id"] != aid],
+            "events": db.recent_events(5),
+            "hint": (f"{agent['name']} 这个身份正被另一个会话（{who}）占用，"
+                     "本会话先不要领任务。等你确认那边已经收工，再 pull 一次；"
+                     f"空闲 {int(lease_ttl)} 秒后会自动让出，也可以在那边主动 release。"),
+        }
     db.set_agent(aid, "online", None)
     msgs = db.messages_since(agent["cursor"], 50)
     if msgs:
@@ -1064,6 +1091,7 @@ async def pull(aid: str, request: Request):
     return {
         "agent": aid,
         "session": session,
+        "lease": {"session": holder.get("session"), "ttl": lease_ttl},
         "messages": msgs,
         "tasks": tasks,
         "peers": [a for a in db.agents() if a["id"] != aid],
@@ -1080,6 +1108,8 @@ async def say(aid: str, request: Request):
         raise HTTPException(400, "empty")
     tid = body.get("task_id") or None
     claim = str(body.get("claim") or "")
+    # 说话也是心跳：还在用这个身份，租约就别过期
+    db.renew_lease(aid, str(body.get("session") or ""))
     if tid:
         task = db.get_task(tid)
         if not task:
@@ -1108,6 +1138,7 @@ async def status(aid: str, request: Request):
     body = await request.json()
     tid = body.get("task_id") or None
     claim = str(body.get("claim") or "")
+    db.renew_lease(aid, str(body.get("session") or ""))
     if tid:
         task = db.get_task(tid)
         if task and task.get("claim") and task["claim"] != claim:
@@ -1143,6 +1174,11 @@ async def done(aid: str, request: Request):
         log_note(f"{aid} 拿错凭据交 {tid}，已拒收", "WARNING")
         raise HTTPException(
             409, f"凭据对不上：这条任务不是你领的，结果没有写进房间（任务仍归原会话）")
+
+    # 交完就让位。另一个会话不该为了接下一件活干等 TTL——这也是「换会话干活」
+    # 不用记什么命令的原因：手上没活，租约立刻空出来。
+    if not db.holding_task(aid, str(body.get("session") or "")):
+        db.release_lease(aid, str(body.get("session") or ""))
     msg = db.add_message(aid, "agent", result or "(完成，无输出)", tid)
     await broadcast({"type": "message", "data": msg})
 
@@ -1166,6 +1202,29 @@ async def done(aid: str, request: Request):
     await broadcast({"type": "agents", "data": db.agents()})
     await announce_task_end(tid, aid, "done", result)
     return {"ok": True, "id": msg["id"]}
+
+
+@app.post("/api/agents/{aid}/release")
+async def release(aid: str, request: Request):
+    """主动让出这个身份（相当于「我今天不干了，另一个会话可以接手」）。
+
+    只清自己的租约：另一个会话调它，released=false，什么也不会发生。
+    """
+    auth(request)
+    agent = next((a for a in db.agents() if a["id"] == aid), None)
+    if not agent:
+        raise HTTPException(404, "unknown agent")
+    body = {}
+    try:
+        body = await request.json() or {}
+    except Exception:
+        pass
+    session = str(body.get("session") or "")
+    ok = db.release_lease(aid, session)
+    if ok:
+        db.add_event(aid, None, "lease_released", {"session": session})
+    return {"ok": True, "released": ok, "session": session,
+            "holder": db.lease_holder(aid)}
 
 
 @app.get("/api/health")
