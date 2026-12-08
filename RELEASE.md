@@ -114,7 +114,24 @@ curl -sS --noproxy '*' -X POST -H "Authorization: token $TOKEN" \
 **排队中的 job 可能被平台直接取消**（2026-12-08 的 v2.6.36 就这样：`mac` job
 `conclusion=cancelled`、`steps=0`、`runner_name` 为空，即从头到尾没拿到机器）。
 这不是构建失败，别急着重跑整个 run——重跑会把已经传上去的资产再传一遍。
-按上面本机打 dmg、只补传两个资产即可，Release 里其它端不受影响。
+
+三端齐发之后，这种情况的结果是**根本没有 Release**（`publish` 因为 mac 没绿被跳过，
+见 v2.6.38：`mac: cancelled` → `publish: skipped` → `release not found`）。这时不要
+跳过 mac 直接发三件，按 CI 里 `publish` 同样的四步手工收口：
+
+```bash
+V=2.6.38
+gh run download <run-id> -n apk -D /tmp/rel && gh run download <run-id> -n win -D /tmp/rel
+cp packaging/frozen_mac/dist/AgentRoom-$V-mac.{dmg,tar.gz} /tmp/rel/     # 本机打的那份
+gh release create v$V --draft --verify-tag --notes-file /tmp/rel/body.md
+gh release upload v$V /tmp/rel/AgentRoom-$V.apk /tmp/rel/AgentRoom-$V-win64.zip \
+  /tmp/rel/AgentRoom-$V-mac.dmg /tmp/rel/AgentRoom-$V-mac.tar.gz --clobber
+gh release view v$V --json assets -q '.assets | length'    # 必须等于 4
+gh release edit v$V --draft=false
+```
+
+`gh release create` 要在仓库目录里跑（它要解析 tag）；`--notes-file` 用和前几版
+一样的办法从 `CHANGELOG.md` 抽当前版本段落生成。
 
 两个坑：① `gh release upload --clobber` 是**先删后传**，中途被中断会在 Release 上
 留下 `state=starter` 的半成品——同名再传会 422，必须先用
