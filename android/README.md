@@ -1,7 +1,11 @@
 # Agent Room · 安卓客户端
 
-原生 Kotlin 客户端，界面照 QQ 群聊做的：白顶栏、灰底、自己的话在右边蓝气泡、
-agent 的话在左边白气泡带名字、右上角成员面板、消息流式输出。
+原生 Kotlin 客户端。界面按 [t3code](https://github.com/pingdotgg/t3code) 聊天区重做：
+没有头像和气泡，agent 说的话整宽铺开当正文读，自己发的右对齐一块浅灰；
+过程步骤是 26dp 细行，点开才逐条、再点才出输出；跟随系统深色。
+
+为什么不做成气泡：一条 agent 消息经常几百字带代码块，气泡左右各吃掉 12dp，
+一屏里还会出现「消息块 + 步骤卡 + 代码块」三种边框互相打架。
 
 上一版是个 WebView 壳，把网页版塞进 App 里。改成原生有两个原因：
 一是键盘弹出时 WebView 的 `adjustResize` 在国产 ROM 上经常失灵，输入框被挡一半；
@@ -95,7 +99,7 @@ Go 桥接代码在 `tsnetbridge/`，`build-aar.sh` / `build-aar.bat` 重新生�
 | 顶栏左 | 群名 + 「N 人 · M 在线」 |
 | 顶栏右 | 成员面板 / 服务器设置 |
 | 左边「+」 | 展开快捷指令：交给 codex / workbuddy / antigravity / 全部、同意上一条 |
-| 气泡 | 长按复制整条内容 |
+| 任意消息 | 长按复制整条内容 |
 | 掉线横幅 | 断线时出现在顶部，点一下改地址 |
 
 快捷指令只是往输入框塞前缀（`/c ` `/w ` `/a `），不替你点发送——发之前还能改。
@@ -106,7 +110,7 @@ Go 桥接代码在 `tsnetbridge/`，`build-aar.sh` / `build-aar.bat` 重新生�
    空就把刚发的内容填回去。上一版 WebView 版是静默丢弃的，人以为发出去了。
 2. **不本地回显消息**。服务端收到会立刻广播回来，本地再插一条就是两条。
    局域网里这个往返通常 10ms 内，肉眼看不到延迟。
-3. **`chunk` 只改字**。用 payload 刷新，不动头像和名字的布局，流式输出不闪。
+3. **`chunk` 只改字**。用 payload 刷新，不动布局，流式输出不闪。
 
 ## 限制
 
@@ -140,8 +144,9 @@ android/
     net/RoomClient.kt                       OkHttp：WS 收帧、HTTP 发消息、退避重连
   app/src/main/res/
     layout/activity_main.xml                顶栏 + 消息列表 + 快捷指令 + 输入栏 + 成员抽屉
-    layout/item_msg_me.xml                  右对齐蓝气泡
-    layout/item_msg_other.xml               左头像 + 名字 + 白气泡
+    layout/item_msg_me.xml                  右对齐浅灰块（无头像）
+    layout/item_msg_other.xml               名字 + 整宽正文（无气泡）
+    layout/item_artifact.xml                产物卡片（卡片底 + 发丝线）
     layout/item_msg_system.xml  item_time.xml  item_member.xml
     layout/dialog_server.xml                地址/口令输入
     values/strings.xml  colors.xml  themes.xml  styles.xml

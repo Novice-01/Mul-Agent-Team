@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -24,6 +23,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 
 /**
  * 把 markdown 拆成「文字块 + 代码块」，给安卓端用。
@@ -231,7 +231,9 @@ object MdRender {
                             }
 
                             override fun updateDrawState(ds: TextPaint) {
-                                ds.color = 0xFF0A84FF.toInt()
+                                // 链接色写死一个「深浅都亮得住」的 indigo：
+                                // updateDrawState 拿不到 Context，取不了主题色资源
+                                ds.color = 0xFF6366F1.toInt()
                                 ds.isUnderlineText = false
                             }
                         }, start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -257,10 +259,11 @@ object MdRender {
     fun textView(ctx: Context, text: CharSequence): TextView {
         val tv = TextView(ctx)
         tv.text = text
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        tv.setTextColor(Color.parseColor("#1A1A1A"))
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+        tv.setTextColor(ContextCompat.getColor(ctx, R.color.ink))
         // setLineSpacing 收 Float：dp() 返回 Int（dp 本身是整数像素，不会丢精度），这里显式转
-        tv.setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
+        // 4dp 额外行距 ≈ t3code 的 leading-relaxed（1.625），长段落才不挤成一块
+        tv.setLineSpacing(dp(ctx, 4f).toFloat(), 1f)
         // WRAP_CONTENT：这些块挂在 wrap_content 的气泡里，写 MATCH_PARENT 会先
         // 把整行可用宽度要下来，短消息的气泡就被撑成满宽（见 MaxWidthLinearLayout）。
         // 宽度上限由气泡容器统一给，这里只管按内容撑开、到上限自动折行。
@@ -291,12 +294,12 @@ object MdRender {
             val card = TextView(ctx)
             card.text = "代码块（${lineCount} 行）· 展开查看"
             card.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            card.setTextColor(Color.parseColor("#0A84FF"))
+            card.setTextColor(ContextCompat.getColor(ctx, R.color.brand))
             card.setPadding(dp(ctx, 12f), dp(ctx, 10f), dp(ctx, 12f), dp(ctx, 10f))
             val cbg = GradientDrawable()
             cbg.cornerRadius = dp(ctx, 8f).toFloat()
-            cbg.setColor(Color.parseColor("#F6F7F9"))
-            cbg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+            cbg.setColor(ContextCompat.getColor(ctx, R.color.code_bg))
+            cbg.setStroke(dp(ctx, 1f), ContextCompat.getColor(ctx, R.color.divider))
             card.background = cbg
             card.setOnClickListener { onExpand() }
             val clp = LinearLayout.LayoutParams(
@@ -321,8 +324,8 @@ object MdRender {
 
         val bg = GradientDrawable()
         bg.cornerRadius = dp(ctx, 8f).toFloat()
-        bg.setColor(Color.parseColor("#F6F7F9"))
-        bg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+        bg.setColor(ContextCompat.getColor(ctx, R.color.code_bg))
+        bg.setStroke(dp(ctx, 1f), ContextCompat.getColor(ctx, R.color.divider))
         wrap.background = bg
 
         // 语言 + 复制：复制按钮比让用户长按选中再复制省事得多
@@ -334,14 +337,14 @@ object MdRender {
         val tag = TextView(ctx)
         tag.text = lang.ifEmpty { "代码" }
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-        tag.setTextColor(Color.parseColor("#8A8F99"))
+        tag.setTextColor(ContextCompat.getColor(ctx, R.color.sub))
         tag.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         header.addView(tag)
 
         val copy = TextView(ctx)
         copy.text = "复制"
         copy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        copy.setTextColor(Color.parseColor("#0A84FF"))
+        copy.setTextColor(ContextCompat.getColor(ctx, R.color.brand))
         copy.setPadding(dp(ctx, 8f), dp(ctx, 2f), dp(ctx, 8f), dp(ctx, 2f))
         copy.setOnClickListener {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -357,7 +360,7 @@ object MdRender {
         tv.text = body
         tv.typeface = Typeface.MONOSPACE
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        tv.setTextColor(Color.parseColor("#2E3338"))
+        tv.setTextColor(ContextCompat.getColor(ctx, R.color.ink))
         tv.setLineSpacing(dp(ctx, 2f).toFloat(), 1f)
         tv.setTextIsSelectable(true)          // 代码必须能选中复制
         tv.setHorizontallyScrolling(true)     // 不折行，靠外层滚动
@@ -394,14 +397,14 @@ object MdRender {
         box.orientation = LinearLayout.VERTICAL
         val bg = GradientDrawable()
         bg.cornerRadius = dp(ctx, 8f).toFloat()
-        bg.setColor(Color.WHITE)
-        bg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+        bg.setColor(ContextCompat.getColor(ctx, R.color.card))
+        bg.setStroke(dp(ctx, 1f), ContextCompat.getColor(ctx, R.color.divider))
         box.background = bg
 
         box.addView(tableRow(ctx, head, true))
         for (r in rows) {
             val div = View(ctx)
-            div.setBackgroundColor(Color.parseColor("#ECEDF0"))
+            div.setBackgroundColor(ContextCompat.getColor(ctx, R.color.divider))
             box.addView(div, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 1f)
             ))
@@ -418,20 +421,20 @@ object MdRender {
             val tv = TextView(ctx)
             tv.text = inline(c)
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            tv.setTextColor(Color.parseColor(if (header) "#3F454C" else "#2E3338"))
+            tv.setTextColor(ContextCompat.getColor(ctx, R.color.ink))
             if (header) tv.setTypeface(null, Typeface.BOLD)
             tv.setPadding(dp(ctx, 10f), dp(ctx, 7f), dp(ctx, 10f), dp(ctx, 7f))
             tv.minWidth = dp(ctx, 64f)
             row.addView(tv)
         }
-        if (header) row.setBackgroundColor(Color.parseColor("#F6F7F9"))
+        if (header) row.setBackgroundColor(ContextCompat.getColor(ctx, R.color.code_bg))
         return row
     }
 
     /** 分割线 */
     fun ruleView(ctx: Context): View {
         val v = View(ctx)
-        v.setBackgroundColor(Color.parseColor("#ECEDF0"))
+        v.setBackgroundColor(ContextCompat.getColor(ctx, R.color.divider))
         val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 1f)
         )

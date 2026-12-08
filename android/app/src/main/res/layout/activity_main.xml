@@ -37,8 +37,7 @@
                     android:maxLines="1"
                     android:text="@string/room_title"
                     android:textColor="@color/ink"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
+                    android:textSize="15.5sp" />
 
                 <TextView
                     android:id="@+id/subtitle"
@@ -49,7 +48,7 @@
                     android:maxLines="1"
                     android:text="@string/status_connecting"
                     android:textColor="@color/sub"
-                    android:textSize="11sp" />
+                    android:textSize="11.5sp" />
             </LinearLayout>
 
             <ImageButton
@@ -99,7 +98,7 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|center_horizontal"
                 android:layout_marginTop="8dp"
-                android:background="@drawable/bg_bubble_other"
+                android:background="@drawable/bg_pill"
                 android:elevation="2dp"
                 android:paddingStart="12dp"
                 android:paddingTop="5dp"
@@ -251,7 +250,7 @@
                 android:paddingBottom="10dp"
                 android:textColor="@color/ink"
                 android:textColorHint="@color/hint"
-                android:textSize="15sp" />
+                android:textSize="14.5sp" />
 
             <!-- 用 TextView 而不是 Button：MaterialComponents 主题会把 Button 换成
                  MaterialButton，它自己管背景，android:background 会被丢掉（甚至直接抛异常）。

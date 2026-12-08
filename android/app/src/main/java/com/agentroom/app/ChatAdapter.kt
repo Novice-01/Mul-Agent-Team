@@ -1,7 +1,6 @@
 package com.agentroom.app
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -18,7 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Artifact
@@ -431,8 +429,6 @@ class ChatAdapter(
             is SystemVH -> holder.text.text = row.msg?.content.orEmpty()
             is ArtVH -> {
                 val m = row.msg ?: return
-                holder.avatar.text = initial(m.sender)
-                holder.avatar.backgroundTintList = ColorStateList.valueOf(colorFor(m.sender))
                 val a = m.artifact
                 if (a == null || a.id.isEmpty()) {
                     holder.name.text = holder.itemView.context.getString(R.string.artifact_expired)
@@ -471,25 +467,19 @@ class ChatAdapter(
                 val last = pos < 0 || !sameGroup(m, neighborMsg(pos, 1))
                 val ctx = holder.itemView.context
 
-                holder.avatar.text = initial(m.sender)
-                // 用 tint 而不是 setBackgroundColor：后者会把圆形 drawable 换成纯色方块
-                holder.avatar.backgroundTintList = ColorStateList.valueOf(colorFor(m.sender))
-                // 组内后续消息不再重复头像；INVISIBLE 而不是 GONE，气泡才能和首条对齐
-                holder.avatar.visibility = if (first) View.VISIBLE else View.INVISIBLE
+                // 组内第一条才写名字。连续说话时不重复——同一列对齐本身
+                // 就已经说明是同一个人的后续。
                 holder.name?.text = m.sender
-                holder.name?.setTextColor(
-                    ColorUtils.blendARGB(colorFor(m.sender), ContextCompat.getColor(ctx, R.color.ink), 0.3f)
-                )
                 holder.name?.visibility = if (first) View.VISIBLE else View.GONE
 
                 // 组内收紧、组间留白：一眼能看出哪几条是同一个人连着说的
                 holder.itemView.setPaddingRelative(
-                    dp(ctx, 12f),
-                    dp(ctx, if (first) 8f else 2f),
-                    dp(ctx, 12f),
-                    dp(ctx, if (last) 8f else 2f)
+                    dp(ctx, 16f),
+                    dp(ctx, if (first) 10f else 3f),
+                    dp(ctx, 16f),
+                    dp(ctx, if (last) 10f else 3f)
                 )
-                holder.wrap.background = bubbleBg(ctx, m.mine, first, last)
+                holder.wrap.background = bubbleBg(ctx, m.mine)
                 // 本地占位气泡还没拿到服务端回执：压暗一点，表示「在发」
                 holder.wrap.alpha = if (m.id < 0) 0.65f else 1f
 
@@ -524,39 +514,20 @@ class ChatAdapter(
     }
 
     /**
-     * 气泡背景。分组后首/末条贴头像那侧收小、末条底部收口，
-     * 中间几条看起来才像一列，而不是一串独立方块。
+     * 消息背景。
+     *
+     * 自己那侧：16dp 圆角纯色块（一档比画布深的灰），不做连体圆角——
+     * 连着说几条时每块各自独立更干净，也更接近 t3code 的样子。
+     * agent 那侧：完全透明。正文直接铺在画布上，和过程步骤同一条左基线。
      */
-    private fun bubbleBg(ctx: Context, mine: Boolean, first: Boolean, last: Boolean): GradientDrawable {
+    private fun bubbleBg(ctx: Context, mine: Boolean): GradientDrawable {
         val g = GradientDrawable()
-        val r = dp(ctx, 18f).toFloat()
-        val s = dp(ctx, 6f).toFloat()
-        val tl: Float
-        val tr: Float
-        val br: Float
-        val bl: Float
-        if (mine) {
-            tl = r
-            tr = if (first) s else r
-            br = if (last) s else r
-            bl = r
-        } else {
-            tl = if (first) s else r
-            tr = r
-            br = r
-            bl = if (last) s else r
+        if (!mine) {
+            g.setColor(Color.TRANSPARENT)
+            return g
         }
-        g.cornerRadii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
-        if (mine) {
-            g.colors = intArrayOf(
-                ContextCompat.getColor(ctx, R.color.bubble_me),
-                ContextCompat.getColor(ctx, R.color.bubble_me_end)
-            )
-            g.orientation = GradientDrawable.Orientation.TL_BR
-        } else {
-            g.setColor(ContextCompat.getColor(ctx, R.color.bubble_other))
-            g.setStroke(dp(ctx, 1f), ContextCompat.getColor(ctx, R.color.bubble_stroke))
-        }
+        g.cornerRadius = dp(ctx, 16f).toFloat()
+        g.setColor(ContextCompat.getColor(ctx, R.color.bubble_me))
         return g
     }
 
@@ -596,7 +567,7 @@ class ChatAdapter(
         entry.text = if (sent) ctx.getString(R.string.ask_entry_sent)
         else ctx.getString(R.string.ask_entry, m.options.size)
         entry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        entry.setTextColor(Color.parseColor("#1A7FD4"))
+        entry.setTextColor(ContextCompat.getColor(ctx, R.color.brand))
         entry.background = ContextCompat.getDrawable(ctx, R.drawable.bg_ask_entry)
         entry.isEnabled = !sent
         entry.alpha = if (sent) 0.55f else 1f
@@ -876,7 +847,6 @@ class ChatAdapter(
     }
 
     class ArtVH(v: View) : RecyclerView.ViewHolder(v) {
-        val avatar: TextView = v.findViewById(R.id.avatar)
         val thumb: ImageView = v.findViewById(R.id.artThumb)
         val name: TextView = v.findViewById(R.id.artName)
         val meta: TextView = v.findViewById(R.id.artMeta)
@@ -885,15 +855,14 @@ class ChatAdapter(
     }
 
     class MsgVH(v: View, mine: Boolean) : RecyclerView.ViewHolder(v) {
-        /** 背景挂在 wrapper 上：富文本容器里的代码块要整块换背景 */
+        /** 自己那侧有背景块；agent 那侧背景透明，正文直接铺满 */
         val wrap: View = v.findViewById(R.id.bubbleWrap)
-        /** 过程步骤的面板，在气泡外面（见布局注释） */
+        /** 过程步骤，在正文上方 */
         val workHost: LinearLayout = v.findViewById(R.id.workHost)
         val bubble: TextView = v.findViewById(R.id.bubble)
         val rich: LinearLayout = v.findViewById(R.id.rich)
         val think: TextView = v.findViewById(R.id.think)
         val fold: TextView = v.findViewById(R.id.fold)
-        val avatar: TextView = v.findViewById(R.id.avatar)
         val name: TextView? = if (mine) null else v.findViewById(R.id.name)
     }
 }

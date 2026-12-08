@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色：画布真黑（t3code 的 dark 就是 #000），抬起来的面用近黑，
+     靠 8% 白的描边和层级差分开，而不是靠灰色填充。 -->
+<resources>
+    <color name="brand">#6366F1</color>
+    <color name="brand_dark">#4F46E5</color>
+    <color name="brand_press">#4338CA</color>
+
+    <color name="chat_bg">#000000</color>
+    <color name="titlebar">#000000</color>
+    <color name="card">#0F0F0F</color>
+    <color name="bubble_me">#171717</color>
+
+    <color name="ink">#F5F5F5</color>
+    <color name="sub">#A3A3A3</color>
+    <color name="hint">#6B6B6B</color>
+    <color name="divider">#1F1F1F</color>
+
+    <color name="surface">#141414</color>
+    <color name="code_bg">#141414</color>
+    <color name="input_bg">#121212</color>
+    <color name="scrim">#99000000</color>
+    <color name="warn_bg">#2A1F0A</color>
+    <color name="warn_ink">#FBBF24</color>
+    <color name="ok">#34D399</color>
+    <color name="danger">#F87171</color>
+
+    <color name="ic_launcher_background">#4F46E5</color>
+</resources>

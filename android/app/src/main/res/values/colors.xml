@@ -1,29 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  取色照 t3code 的界面 token：画布近白（zinc-25），正文 zinc-900，
+  次要文字 zinc-500，分隔线 zinc-200，accent 是它的 indigo。
+  深色版本在 values-night/colors.xml，名字一一对应。
+
+  为什么「自己的消息」从品牌蓝改成浅灰：整屏只留一个 accent，
+  给真正要点的东西（发送键、链接、运行中状态）；消息本身不该抢。
+  t3code 也这么干——用户消息只是一档比画布略深的灰。
+-->
 <resources>
-    <!-- 蓝色保留，但降一档饱和度；气泡从 #0A84FF 渐变到 #0066E0，长时间看不刺眼 -->
-    <color name="brand">#0A84FF</color>
-    <color name="brand_dark">#0066E0</color>
-    <color name="brand_press">#0055C0</color>
+    <color name="brand">#4F46E5</color>
+    <color name="brand_dark">#4338CA</color>
+    <color name="brand_press">#3730A3</color>
 
-    <color name="chat_bg">#F5F6F8</color>
-    <color name="titlebar">#FFFFFF</color>
-    <color name="bubble_other">#FFFFFF</color>
-    <color name="bubble_me">#0A84FF</color>
-    <color name="bubble_me_end">#0066E0</color>
-    <color name="bubble_stroke">#E8EAED</color>
-    <color name="time_pill">#0D000000</color>
+    <color name="chat_bg">#FAFAFA</color>
+    <color name="titlebar">#FAFAFA</color>
+    <color name="card">#FFFFFF</color>
+    <color name="bubble_me">#EDEDEF</color>
 
-    <color name="ink">#17181A</color>
-    <color name="sub">#8A8F99</color>
-    <color name="hint">#B3B8C0</color>
-    <color name="divider">#ECEDF0</color>
+    <color name="ink">#18181B</color>
+    <color name="sub">#71717A</color>
+    <color name="hint">#A1A1AA</color>
+    <color name="divider">#E4E4E7</color>
 
-    <color name="surface">#F2F3F5</color>
+    <color name="surface">#F4F4F5</color>
+    <color name="code_bg">#F4F4F5</color>
     <color name="input_bg">#FFFFFF</color>
     <color name="scrim">#66000000</color>
-    <color name="warn_bg">#FFF4E5</color>
-    <color name="warn_ink">#B26A00</color>
-    <color name="ok">#07C160</color>
+    <color name="warn_bg">#FEF3C7</color>
+    <color name="warn_ink">#92400E</color>
+    <color name="ok">#10B981</color>
+    <color name="danger">#EF4444</color>
 
-    <color name="ic_launcher_background">#0099FF</color>
+    <color name="ic_launcher_background">#4F46E5</color>
 </resources>

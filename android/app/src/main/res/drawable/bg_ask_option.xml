@@ -4,16 +4,16 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#E6EBF2" />
+            <solid android:color="@color/surface" />
             <corners android:radius="9dp" />
-            <stroke android:width="1dp" android:color="#C9D2DD" />
+            <stroke android:width="1dp" android:color="@color/divider" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#F3F6FA" />
+            <solid android:color="@color/card" />
             <corners android:radius="9dp" />
-            <stroke android:width="1dp" android:color="#DCE3EB" />
+            <stroke android:width="1dp" android:color="@color/divider" />
         </shape>
     </item>
 </selector>

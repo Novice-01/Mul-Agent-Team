@@ -1,36 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 产物消息：这不是一段话，是一个能拿下来的文件。样式刻意和气泡不同。 -->
+<!-- 产物消息：不是一段话，是一个能拿下来的文件，所以做成一张卡片。
+     去掉头像之后，它和正文一样从左边基线起，靠卡片边框区分「这是附件」。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingTop="5dp"
-    android:paddingEnd="12dp"
-    android:paddingBottom="5dp">
-
-    <TextView
-        android:id="@+id/avatar"
-        android:layout_width="38dp"
-        android:layout_height="38dp"
-        android:background="@drawable/bg_avatar"
-        android:gravity="center"
-        android:textColor="#FFFFFF"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="6dp">
 
     <LinearLayout
         android:id="@+id/artWrap"
-        android:layout_width="0dp"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_bubble_other"
+        android:background="@drawable/bg_pill"
         android:orientation="vertical"
         android:paddingStart="12dp"
-        android:paddingTop="9dp"
+        android:paddingTop="10dp"
         android:paddingEnd="12dp"
-        android:paddingBottom="9dp">
+        android:paddingBottom="10dp">
 
         <ImageView
             android:id="@+id/artThumb"

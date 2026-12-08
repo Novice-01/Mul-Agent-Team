@@ -2,6 +2,6 @@
 <!-- 顶部那根小横条：告诉用户这层可以往下拖走。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#E0E2E6" />
+    <solid android:color="@color/divider" />
     <corners android:radius="2dp" />
 </shape>

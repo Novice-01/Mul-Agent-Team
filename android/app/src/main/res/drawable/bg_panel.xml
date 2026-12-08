@@ -2,6 +2,6 @@
 <!-- 成员面板：从右边滑出来，只圆左上角 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#FFFFFF" />
+    <solid android:color="@color/card" />
     <corners android:topLeftRadius="16dp" android:bottomLeftRadius="16dp" />
 </shape>

@@ -1,14 +1,13 @@
 package com.agentroom.app
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.agentroom.app.net.Artifact
 
 /**
@@ -19,17 +18,21 @@ import com.agentroom.app.net.Artifact
  * 全都摊开会让一条消息占三屏，纯摘要又让人没法查证，所以默认给一行，
  * 想看哪一层就点哪一层。
  *
+ * 视觉照 t3code 的 work log：不套卡片、不加背景，就是一条条 26dp 高的
+ * 细行，左边一个 20dp 图标槽，文字用次要色。套背景的话，一屏里会出现
+ * 「消息块 + 步骤卡 + 代码块」三种边框互相打架；细行反而更清楚——
+ * 它们本来就是主线的旁注，不该和正文抢层级。
+ *
  * 摘要里失败永远单独计数并标红：埋在折叠里的一次失败，
  * 比不显示更糟——用户会以为全跑通了。
  */
 object WorkLogView {
 
-    private const val INK = "#3F454C"
-    private const val SUB = "#8A8F99"
-    private const val BAD = "#C0392B"
-    private const val BRAND = "#1A7FD4"
-    private const val BG = "#F4F6F8"
-    private const val OUT_BG = "#FBFBFC"
+    /** 行高，和 t3code 的 min-h-6（24dp）对齐；这里给 26dp 更好按 */
+    private val ROW_H = 26f
+
+    /** 图标槽宽度：文字从 20dp 之后开始 */
+    private val GUTTER = 20f
 
     fun build(
         ctx: Context,
@@ -45,98 +48,99 @@ object WorkLogView {
 
         val bad = WorkLog.hasFailure(items)
         val running = WorkLog.isRunning(items)
+        val failures = items.count { it.state == WorkLog.State.FAILED }
 
         val head = LinearLayout(ctx)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
-        head.setPadding(dp(ctx, 9f), dp(ctx, 7f), dp(ctx, 9f), dp(ctx, 7f))
-        head.background = rounded(ctx, 8f, BG)
+        head.minimumHeight = dp(ctx, ROW_H)
         head.isClickable = true
         head.setOnClickListener { onToggle() }
 
-        // 摘要前那个小符号：跑着是跳动的点，失败是叉，正常是折线
-        val mark = TextView(ctx)
-        mark.text = when {
-            running -> "●"
-            bad -> "✕"
-            else -> "≡"
-        }
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-        mark.setTextColor(Color.parseColor(if (bad) BAD else if (running) BRAND else SUB))
-        mark.setPadding(0, 0, dp(ctx, 6f), 0)
-        head.addView(mark)
+        head.addView(mark(ctx, if (running) WorkLog.Action.THINK else WorkLog.Action.OTHER,
+            when {
+                bad -> R.color.danger
+                running -> R.color.brand
+                else -> R.color.sub
+            }))
 
         val title = TextView(ctx)
-        title.text = if (running) "正在执行 · " + WorkLog.summary(items) else WorkLog.summary(items)
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        title.setTextColor(Color.parseColor(if (bad) BAD else if (running) BRAND else INK))
-        title.maxLines = 2
+        title.text = WorkLog.summary(items)
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        title.setTextColor(ContextCompat.getColor(ctx, if (running) R.color.ink else R.color.sub))
+        title.maxLines = 1
+        title.ellipsize = android.text.TextUtils.TruncateAt.END
         title.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         head.addView(title)
 
-        val chev = TextView(ctx)
-        chev.text = if (open) "▾" else "▸"
-        chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-        chev.setTextColor(Color.parseColor(SUB))
-        chev.setPadding(dp(ctx, 6f), 0, 0, 0)
-        head.addView(chev)
+        val tail = TextView(ctx)
+        tail.text = when {
+            bad -> "$failures 失败"
+            running -> "运行中"
+            else -> if (open) "收起" else "展开"
+        }
+        tail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        tail.setTextColor(
+            ContextCompat.getColor(
+                ctx,
+                when {
+                    bad -> R.color.danger
+                    running -> R.color.brand
+                    else -> R.color.hint
+                }
+            )
+        )
+        tail.setPadding(dp(ctx, 8f), 0, 0, 0)
+        head.addView(tail)
 
         box.addView(head)
         if (!open) return box
 
         val body = LinearLayout(ctx)
         body.orientation = LinearLayout.VERTICAL
-        body.setPadding(dp(ctx, 2f), dp(ctx, 4f), 0, 0)
+        val blp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        blp.topMargin = dp(ctx, 2f)
+        body.layoutParams = blp
         box.addView(body)
 
         items.forEachIndexed { i, item ->
             val row = LinearLayout(ctx)
             row.orientation = LinearLayout.VERTICAL
-            row.setPadding(0, dp(ctx, 3f), 0, dp(ctx, 3f))
 
             val line = LinearLayout(ctx)
             line.orientation = LinearLayout.HORIZONTAL
-            line.gravity = Gravity.TOP
+            line.gravity = Gravity.CENTER_VERTICAL
+            line.minimumHeight = dp(ctx, ROW_H)
 
-            val st = TextView(ctx)
-            st.text = when (item.state) {
-                WorkLog.State.RUNNING -> "●"
-                WorkLog.State.FAILED -> "✕"
-                WorkLog.State.STOPPED -> "–"
-                WorkLog.State.OK -> "·"
-                WorkLog.State.NEUTRAL -> "·"
+            // 失败优先于一切：一条红比一行正常色有用
+            val tone = when (item.state) {
+                WorkLog.State.FAILED -> R.color.danger
+                WorkLog.State.RUNNING -> R.color.brand
+                WorkLog.State.STOPPED -> R.color.hint
+                else -> R.color.sub
             }
-            st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            st.setTextColor(
-                Color.parseColor(
-                    when (item.state) {
-                        WorkLog.State.RUNNING -> BRAND
-                        WorkLog.State.FAILED -> BAD
-                        else -> SUB
-                    }
-                )
-            )
-            st.setPadding(dp(ctx, 4f), 0, dp(ctx, 6f), 0)
-            line.addView(st)
+            line.addView(mark(ctx, item.action, tone))
 
             val label = TextView(ctx)
             label.text = item.label
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             label.setTextColor(
-                Color.parseColor(
-                    when (item.state) {
-                        WorkLog.State.FAILED -> BAD
-                        WorkLog.State.RUNNING -> BRAND
-                        else -> INK
+                ContextCompat.getColor(
+                    ctx,
+                    if (item.state == WorkLog.State.OK || item.state == WorkLog.State.NEUTRAL) {
+                        R.color.ink
+                    } else {
+                        tone
                     }
                 )
             )
-            if (item.action == WorkLog.Action.COMMAND || item.action == WorkLog.Action.READ ||
-                item.action == WorkLog.Action.SEARCH
-            ) {
-                label.typeface = Typeface.MONOSPACE
-            }
-            label.setLineSpacing(dp(ctx, 2f).toFloat(), 1f)
+            // 命令用等宽：命令行里空格和引号是信息的一部分，比例字体看不出对齐
+            if (item.action == WorkLog.Action.COMMAND) label.typeface = Typeface.MONOSPACE
+            label.maxLines = 2
+            label.ellipsize = android.text.TextUtils.TruncateAt.END
             label.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             line.addView(label)
 
@@ -144,46 +148,58 @@ object WorkLogView {
             if (expandable) {
                 val more = TextView(ctx)
                 more.text = if (i in openSteps) "收起" else "输出"
-                more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                more.setTextColor(Color.parseColor(BRAND))
-                more.setPadding(dp(ctx, 6f), 0, dp(ctx, 4f), 0)
+                more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                more.setTextColor(ContextCompat.getColor(ctx, R.color.hint))
+                more.setPadding(dp(ctx, 8f), 0, 0, 0)
                 line.addView(more)
                 line.isClickable = true
                 line.setOnClickListener { onStep(i) }
             }
-
             row.addView(line)
 
             if (expandable && i in openSteps) {
+                // 输出体：缩进到图标槽之后，左边一条发丝线当引线。
+                // 不用背景块——几段输出连着看时一格格灰底会把眼睛切碎。
+                val wrap = LinearLayout(ctx)
+                wrap.orientation = LinearLayout.HORIZONTAL
+                val wlp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                wlp.marginStart = dp(ctx, GUTTER)
+                wlp.bottomMargin = dp(ctx, 6f)
+                wrap.layoutParams = wlp
+
+                val rail = View(ctx)
+                rail.setBackgroundColor(ContextCompat.getColor(ctx, R.color.divider))
+                val rlp = LinearLayout.LayoutParams(dp(ctx, 1f), LinearLayout.LayoutParams.MATCH_PARENT)
+                rlp.marginEnd = dp(ctx, 10f)
+                rail.layoutParams = rlp
+                wrap.addView(rail)
+
                 val out = TextView(ctx)
                 out.text = item.detail
                 out.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 out.typeface = Typeface.MONOSPACE
-                out.setTextColor(Color.parseColor(INK))
+                out.setTextColor(ContextCompat.getColor(ctx, R.color.sub))
                 out.setTextIsSelectable(true)
                 out.setLineSpacing(dp(ctx, 2f).toFloat(), 1f)
-                out.setPadding(dp(ctx, 10f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
-                out.background = rounded(ctx, 6f, OUT_BG)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                out.layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                 )
-                lp.topMargin = dp(ctx, 4f)
-                lp.marginStart = dp(ctx, 12f)
-                out.layoutParams = lp
-                row.addView(out)
+                wrap.addView(out)
+                row.addView(wrap)
             }
 
             // 完整输出 / 变更文件落盘后只留一个入口，不把几 MB 内容塞进消息
-            // （服务端已经截断并落到产物里，这里点开就是下载/预览）
             val atts = listOfNotNull(item.step.artifact) + item.step.artifacts
             for (a in atts) {
                 if (a.id.isEmpty()) continue
                 val link = TextView(ctx)
                 link.text = "↓ ${a.name}（${ChatAdapter.sizeText(a.size)}）"
-                link.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                link.setTextColor(Color.parseColor(BRAND))
-                link.setPadding(dp(ctx, 22f), dp(ctx, 3f), 0, dp(ctx, 3f))
+                link.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                link.setTextColor(ContextCompat.getColor(ctx, R.color.brand))
+                link.setPadding(dp(ctx, GUTTER), dp(ctx, 2f), 0, dp(ctx, 2f))
                 link.setOnClickListener { onArtifact(a, false) }
                 row.addView(link)
             }
@@ -193,11 +209,26 @@ object WorkLogView {
         return box
     }
 
-    private fun rounded(ctx: Context, r: Float, color: String): GradientDrawable {
-        val g = GradientDrawable()
-        g.cornerRadius = dp(ctx, r).toFloat()
-        g.setColor(Color.parseColor(color))
-        return g
+    /**
+     * 图标槽。t3code 用的是 SVG 线条图标，这里用同族的几何字符：
+     * 命令行 `❯`、读文件 `▤`、搜索 `◎`、改文件 `✎`、思考 `◦`。
+     * 都是单字符、等宽对齐，换字号也不会跑位。
+     */
+    private fun mark(ctx: Context, action: WorkLog.Action, colorRes: Int): TextView {
+        val v = TextView(ctx)
+        v.text = when (action) {
+            WorkLog.Action.COMMAND -> "❯"
+            WorkLog.Action.READ -> "▤"
+            WorkLog.Action.SEARCH -> "◎"
+            WorkLog.Action.EDIT -> "✎"
+            WorkLog.Action.THINK -> "◦"
+            else -> "·"
+        }
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        v.setTextColor(ContextCompat.getColor(ctx, colorRes))
+        v.gravity = Gravity.CENTER
+        v.layoutParams = LinearLayout.LayoutParams(dp(ctx, GUTTER), LinearLayout.LayoutParams.WRAP_CONTENT)
+        return v
     }
 
     private fun dp(ctx: Context, v: Float): Int =

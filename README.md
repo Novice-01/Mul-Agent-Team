@@ -136,7 +136,7 @@ Codex、WorkBuddy、Antigravity 各是一个独立应用，彼此不通信，人
 chatroom/      共享内核：服务、调度、会话适配、CDP 驱动、面板接口、手机端页面
 server-win/    Windows 服务端：安装、开机自启、无窗口启动、打包 exe
 server-mac/    macOS 服务端：安装、launchd 自启、AgentRoom.app
-android/       安卓客户端：原生 Kotlin，QQ 风格群聊界面
+android/       安卓客户端：原生 Kotlin，界面参考 t3code（无气泡时间线 + 深色）
 packaging/     发行包构建脚本：build_mac.py 薄壳包，frozen_mac/ 自包含包（PyInstaller）
 wecom-bridge/  企业微信桥：在企业微信里发指令，结果推到群里
 ```
@@ -294,8 +294,8 @@ agent 想主动交文件，在自己的会话里调 MCP 工具 `room_upload(path
 HTML / SVG 一律不内联预览，避免 agent 输出里的脚本变成 XSS。
 图片按文件头识别（不看扩展名），缩略图按 id 缓存在服务端；
 装了 Pillow 会降采样到 480px，没装就退回原图预览，功能不中断。
-- agent 还没开始吐字、或者中途停住想事情（跑命令、推理）时，气泡里是三个点上下呼吸
-  的**「执行中」**；一有内容就让位给正文。静默超过 1.5 秒才会亮，字在流动时不会闪。
+- agent 还没开始吐字、或者中途停住想事情（跑命令、推理）时，消息下方是一行**「执行中」**；
+  一有内容就让位给正文。静默超过 1.5 秒才会亮，字在流动时不会闪。
 
 服务端存消息时带一个 `fmt` 字段（`markdown` / `plain`），渲染方式由服务端声明，
 客户端不靠猜。流式输出期间走纯文本，答完再整体渲染一次（半截的代码围栏会让样式反复横跳）。
