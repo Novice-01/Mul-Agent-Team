@@ -48,16 +48,29 @@ python room_context_selftest.py   # 派活前缀：off 原话直发 / brief / fu
 git tag v2.2.1 && git push origin v2.2.1
 ```
 
-推 tag 会触发 `.github/workflows/release.yml`，三个 job 并行：
+推 tag 会触发 `.github/workflows/release.yml`，四个 job：
 
 | job | 跑在哪 | 产物 |
 |---|---|---|
+| `meta` | ubuntu-latest | 读 `VERSION`，判断这次是 tag 还是手动跑 |
 | `mac` | macos-latest | `AgentRoom-<ver>-mac.dmg`、`-mac.tar.gz`（PyInstaller 自包含，内含 Python） |
 | `win` | windows-latest | `AgentRoom-<ver>-win64.zip`（PyInstaller，含 python 运行时） |
 | `android` | ubuntu-latest | `AgentRoom-<ver>.apk`（现编 tsnet 的 AAR + gradle assembleDebug） |
+| `publish` | ubuntu-latest | 最后统一建 Release，`needs` 上面三个 |
 
-三端都成功后，四件资产挂到同一个 Release 上。**任何一端失败，这一版就不算发完**——
-去 Actions 看日志，或者手动重跑单个 job。
+**三段齐发是硬规矩，不是倡议。** 前三个 job 只上传 artifact，不碰 Release；
+`publish` 要等 mac / win / android 全绿才启动（任何一个失败，这个 job 直接被跳过）。
+它自己也是分步收口的：
+
+1. 攒齐四个文件，缺一个就 `exit 1`
+2. `gh release create --draft` 建**草稿**（草稿不进 `releases/latest`，App 查不到，
+   不会提示一个下不下来的新版本）
+3. `gh release upload --clobber`
+4. 数远端资产，等于 4 才 `--draft=false` 转正
+
+所以「Release 上出现了这版，但 dmg 还没地方下」这种情况在结构上不可能再发生。
+v2.6.36 之前是三个 job 各自挂文件，mac 还在排队时 Release 就以「只有 apk + win」
+的样子公开了——这就是改成单一 `publish` 的原因。
 
 想先验证构建、不想动 Release：Actions 页面手动 `Run workflow`。
 这种情况只出 artifact，不上传（工作流里按 `refs/tags/v*` 判断）。

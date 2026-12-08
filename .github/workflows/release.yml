@@ -11,6 +11,14 @@ name: Release
 #   - push tag v*（正式发版，三端全部上传）
 #   - 手动 workflow_dispatch（只出包传 artifact，不动 Release；拿来验证构建）
 #
+# 发版是「全有或全无」：mac / win / android 三个 job 各自只上传 artifact，
+# 由最后一个 publish job（needs 三个都成功）统一建 Release。它先建草稿、
+# 把四个资产传完、核对数量，最后一步才 --draft=false 让它对外可见。
+# 任何一个平台编失败，publish 直接被跳过，Release 不会出现半成品——
+# v2.6.36 之前是各 job 自己往 Release 挂文件，mac 还在排队时
+# v2.6.36 就已经以「只有 apk + win」的样子公开了，App 的检查更新会立刻
+# 认为新版本可下，但 dmg 还没地方拿。
+#
 # 版本号唯一来源是仓库根目录 VERSION，资产名固定为：
 #   AgentRoom-<ver>-mac.dmg / -mac.tar.gz / -win64.zip / <ver>.apk
 
@@ -74,16 +82,6 @@ jobs:
             packaging/frozen_mac/dist/AgentRoom-*-mac.dmg
             packaging/frozen_mac/dist/AgentRoom-*-mac.tar.gz
 
-      - name: 挂到 Release
-        if: needs.meta.outputs.is_tag == 'yes'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ needs.meta.outputs.ver }}
-          files: |
-            packaging/frozen_mac/dist/AgentRoom-*-mac.dmg
-            packaging/frozen_mac/dist/AgentRoom-*-mac.tar.gz
-          fail_on_unmatched_files: true
-
   # ---------------------------------------------------------------- Windows
   win:
     needs: meta
@@ -137,14 +135,6 @@ jobs:
         with:
           name: win
           path: dist/AgentRoom-*-win64.zip
-
-      - name: 挂到 Release
-        if: needs.meta.outputs.is_tag == 'yes'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ needs.meta.outputs.ver }}
-          files: dist/AgentRoom-*-win64.zip
-          fail_on_unmatched_files: true
 
   # ---------------------------------------------------------------- 安卓
   android:
@@ -263,10 +253,87 @@ jobs:
           name: apk
           path: dist/AgentRoom-*.apk
 
-      - name: 挂到 Release
-        if: needs.meta.outputs.is_tag == 'yes'
-        uses: softprops/action-gh-release@v2
+  # ---------------------------------------------------------------- 发版
+  #
+  # 三端全部成功才走到这里（needs 里任何一个失败，这个 job 直接跳过）。
+  # 先建草稿 → 传资产 → 数一遍 → 才转正。中间任何一步失败，Release 都
+  # 停在草稿状态：App 的 releases/latest 看不到草稿，也就不会提示一个
+  # 下不下来的「新版本」。
+  publish:
+    needs: [meta, mac, win, android]
+    if: needs.meta.outputs.is_tag == 'yes'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
         with:
-          tag_name: v${{ needs.meta.outputs.ver }}
-          files: dist/AgentRoom-*.apk
-          fail_on_unmatched_files: true
+          path: rel
+          merge-multiple: true
+
+      - name: 核对四个资产齐全
+        run: |
+          set -eo pipefail
+          ver="${{ needs.meta.outputs.ver }}"
+          ls -lh rel
+          miss=""
+          for f in "AgentRoom-$ver-mac.dmg" "AgentRoom-$ver-mac.tar.gz" \
+                   "AgentRoom-$ver-win64.zip" "AgentRoom-$ver.apk"; do
+            [ -f "rel/$f" ] || miss="$miss $f"
+          done
+          if [ -n "$miss" ]; then
+            echo "缺资产:$miss"; exit 1
+          fi
+          echo "三端四个资产齐了"
+
+      - name: 从 CHANGELOG 生成发版说明
+        run: |
+          set -eo pipefail
+          python3 - "${{ needs.meta.outputs.ver }}" > body.md <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          s = open('CHANGELOG.md', encoding='utf-8').read()
+          m = re.search(r'^## \[' + re.escape(ver) + r'\][^\n]*\n(.*?)(?=^## \[)', s, re.S | re.M)
+          head = (f"手机端可在 App 内更新（设置 → 检查更新），也可直装 "
+                  f"`AgentRoom-{ver}.apk`；桌面端 mac 用 dmg，Windows 用 zip。\n\n")
+          print(head + (m.group(1).strip() if m else "（CHANGELOG 里没有这一版，见提交记录）"))
+          PY
+          head -5 body.md
+
+      - name: 建草稿 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          ver="${{ needs.meta.outputs.ver }}"
+          if gh release view "v$ver" >/dev/null 2>&1; then
+            echo "v$ver 的 Release 已存在，复用它（不清资产，下面 --clobber 覆盖同名）"
+          else
+            gh release create "v$ver" --draft --verify-tag \
+              --title "$ver" --notes-file body.md
+          fi
+
+      - name: 上传资产
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          ver="${{ needs.meta.outputs.ver }}"
+          gh release upload "v$ver" rel/* --clobber
+          echo "--- 远端资产 ---"
+          gh release view "v$ver" --json assets -q '.assets[] | "\(.name) \(.size)"'
+
+      - name: 核对远端资产再转正
+        # 唯一让 Release 对外可见的一步。前面全绿、这里数出四个，才发。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          ver="${{ needs.meta.outputs.ver }}"
+          n=$(gh release view "v$ver" --json assets -q '.assets | length')
+          echo "远端资产数 = $n"
+          [ "$n" -eq 4 ] || { echo "期望 4 个资产，实际 $n，保持草稿"; exit 1; }
+          gh release edit "v$ver" --draft=false --notes-file body.md
+          gh release view "v$ver" --json tagName,isDraft,assets \
+            -q '.tagName, "draft=\(.isDraft)", (.assets[] | "\(.name) \(.size)")'
+
