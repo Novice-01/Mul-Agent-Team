@@ -370,33 +370,35 @@ def auth(request: Request) -> None:
 
 
 # ---------------------------------------------------------------- 客户端
-@app.get("/", response_class=HTMLResponse)
-async def index() -> str:
-    with open(os.path.join(CLIENT, "index.html"), encoding="utf-8") as f:
+#
+# 网页聊天页（/）已删：这个服务是给「人不在家、只拿手机」的场景用的，
+# 手机上有 App，再多养一份网页聊天界面就要跟着改两套 markdown 渲染和
+# 折叠逻辑。
+#
+# 但桌面控制台 /panel 留着——它是在这台电脑上排查状态用的，和手机端不是
+# 一回事。数据接口在 /api/panel，只认本机来源。
+#
+# 现在 / 只回一句话，免得有人拿浏览器打开看到 404 以为服务挂了。
+@app.get("/")
+async def index():
+    return {
+        "ok": True,
+        "service": "Agent Room",
+        "version": panel_api.VERSION,
+        "hint": "消息请用 Agent Room App；电脑上排查状态打开 /panel。",
+    }
+
+
+@app.get("/panel", response_class=HTMLResponse)
+async def panel():
+    """桌面控制台页面。数据接口在 /api/panel，只认本机来源。"""
+    with open(os.path.join(CLIENT, "panel.html"), encoding="utf-8") as f:
         return f.read()
-
-
-@app.get("/manifest.json")
-async def manifest():
-    return FileResponse(os.path.join(CLIENT, "manifest.json"), media_type="application/manifest+json")
 
 
 @app.get("/icon.svg")
 async def icon():
     return FileResponse(os.path.join(CLIENT, "icon.svg"), media_type="image/svg+xml")
-
-
-@app.get("/md.js")
-async def md_js():
-    """客户端自带的 markdown 渲染器。公开可取：它是代码，不是数据。"""
-    return FileResponse(os.path.join(CLIENT, "md.js"), media_type="text/javascript")
-
-
-@app.get("/panel", response_class=HTMLResponse)
-async def panel():
-    """桌面面板页面。数据接口在 /api/panel，只认本机来源。"""
-    with open(os.path.join(CLIENT, "panel.html"), encoding="utf-8") as f:
-        return f.read()
 
 
 @app.get("/api/state")

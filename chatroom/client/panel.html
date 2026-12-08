@@ -383,7 +383,7 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
   </nav>
   <div class="foot">
     <div id="ver">v1.1</div>
-    <div><a href="/" target="_blank">打开手机版 →</a></div>
+    <div>手机端用 App</div>
   </div>
 </aside>
 
@@ -464,12 +464,12 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
             </div>
           </div>
           <div class="field">
-            <label>手机 / 平板（走隧道，例如 tailscale funnel）</label>
+            <label>手机 / 平板：在 App 里填这个地址</label>
             <div class="row">
               <input type="text" id="urlMobile" readonly>
               <button class="btn" onclick="copyVal('urlMobile')">复制</button>
             </div>
-            <span class="tip" id="urlMobileTip">把 <code>&lt;你的机器&gt;</code> 换成隧道域名；手机加桌面后就是独立 App。</span>
+            <span class="tip" id="urlMobileTip">网页聊天页已移除：这个地址配下面的口令，填进 App 的「设置 → 服务器」。走隧道时把 <code>&lt;你的机器&gt;</code> 换成隧道域名。</span>
           </div>
           <div class="field" style="margin-bottom:0">
             <label>访问口令</label>
@@ -763,7 +763,7 @@ async function rotateToken(){
     history.replaceState(null, '', '/panel?token=' + encodeURIComponent(TOKEN) + '#overview');
     showToken = false;
     document.getElementById('tokenToggle').textContent = '显示';
-    toast('已换新口令，手机端请用新链接重新打开');
+    toast('已换新口令，手机端要用新口令重新连接');
     loadOverview();
   } catch (e) { toast(e.message, true); }
 }
@@ -838,14 +838,14 @@ async function loadTailnet(){
       || ('（未识别到 Tailscale 身份' + (d.error ? '：' + d.error : '，可能是未登录）'));
     // 手机地址：以前这里只会显示 https://<你的机器>.ts.net/——占位符不是地址，
     // 复制过去也打不开。拿到本机 MagicDNS 名后直接给一条能用的真地址。
+    // 不带 token 查询串：这条地址是填进 App 的「服务器设置」，口令走请求头。
     if (d.dns && OV && OV.server) {
       TAILNET_DNS = d.dns;
-      const url = 'http://' + d.dns + ':' + OV.server.port
-        + '/?token=' + encodeURIComponent(OV.config.token);
+      const url = 'http://' + d.dns + ':' + OV.server.port;
       const box = document.getElementById('urlMobile');
       if (box) box.value = url;
       const tip = document.getElementById('urlMobileTip');
-      if (tip) tip.textContent = '这是本机 MagicDNS 地址，手机连着同一个 tailnet 就能直接打开；口令已带上。';
+      if (tip) tip.textContent = '本机 MagicDNS 地址：手机连着同一个 tailnet，在 App 的设置里填这个地址和下面的口令。';
     }
   } catch(e){
     const el = document.getElementById('tailnetEmail');
@@ -918,8 +918,8 @@ async function loadOverview(){
   // 以前这里无条件写占位符，等于把 loadTailnet() 刚填好的真地址又盖回去，
   // 全靠两个 Promise 的先后顺序侥幸看着是对的。
   document.getElementById('urlMobile').value = TAILNET_DNS
-    ? 'http://' + TAILNET_DNS + ':' + s.port + '/?token=' + encodeURIComponent(OV.config.token)
-    : 'https://<你的机器>.ts.net/?token=' + OV.config.token;
+    ? 'http://' + TAILNET_DNS + ':' + s.port
+    : 'https://<你的机器>.ts.net';
   document.getElementById('tokenBox').value = showToken ? OV.config.token : '••••••••••••';
 
   // 提醒

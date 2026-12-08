@@ -37,6 +37,19 @@
             android:textColor="@color/sub"
             android:textSize="11.5sp" />
 
+        <!-- 过程步骤：一行摘要 → 展开一条条 → 再点看输出。
+             放在气泡外面，是因为它讲的是「这段话之前干了什么」，
+             不是这段话的内容；塞进气泡会让两种东西抢同一个边框。 -->
+        <com.agentroom.app.widget.MaxWidthLinearLayout
+            android:id="@+id/workHost"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginBottom="6dp"
+            android:maxWidth="288dp"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
         <!-- 背景挂在 wrapper 上，不挂在文字上：
              markdown 消息要用 rich 里的多个子视图（代码块要横滚），
              背景留在这里，两种展示才长得一样。

@@ -5,11 +5,11 @@
 > **这个目录是共享内核**，不是最终产品形态。
 > 想装成桌面软件请用 `../server-win`（Windows）或 `../server-mac`（macOS），
 > 手机用 `../android`。这里保留的是业务逻辑本体：服务、调度、会话适配、CDP 驱动、
-> 面板接口、手机端页面。两个 server 目录只放平台那一层，靠 `sync-core` 把这里复制过去。
+> 面板接口、桌面控制台页面。两个 server 目录只放平台那一层，靠 `sync-core` 把这里复制过去。
 > 直接在这里跑也完全能用，就是配置和数据会落在代码旁边。
 
 - **服务端**：装 Codex / WorkBuddy / Antigravity 的那台电脑
-- **手机端**：浏览器（加到主屏就是个 App），不需要装任何东西
+- **手机端**：Agent Room App（安卓）。网页聊天页已经删了，`/` 只回一句「请用 App」
 - **桌面控制台**：同一台电脑上的原生窗口，管配置、任务、会话绑定、自检和日志（见第五节）
 
 ## 会话怎么接进来
@@ -210,7 +210,7 @@ WorkBuddy 那边如果不想手动，就用**每分钟**的自动化反复执行
 tailscale funnel --bg 8090
 ```
 
-拿到 `https://你的机器.xxx.ts.net`，手机打开 `.../?token=你的token`，**添加到主屏幕**——有 manifest，会以独立 App 的样子启动，没有地址栏。
+拿到 `https://你的机器.xxx.ts.net`（或直接用 tailnet 的 `100.x` 地址），在 App 的「设置 → 服务器」里填地址和口令即可。
 
 ## 五、桌面控制台（在服务端本机）
 
@@ -263,9 +263,7 @@ chatroom/
   agent_client.py    命令行备用（没 MCP 时用它）
   db.py              SQLite
   client/
-    index.html       手机端
     panel.html       桌面控制台
-    manifest.json    PWA
     icon.svg
   requirements-desktop.txt  桌面窗口依赖（可选）
   selftest.py        HTTP 端到端自测
@@ -527,6 +525,5 @@ python drivers_selftest.py    :: CDP 驱动：注入、点发送、增量读回�
 python antigravity_selftest.py:: 全链路：发消息 → 操控面板 → 回复进房间
 python binding_selftest.py    :: 会话绑定：Codex 带 id、CDP 标题校验
 python panel_selftest.py      :: 桌面面板：权限隔离、配置读写、绑定、任务
-python ui_selftest.py         :: 真浏览器：执行中时机、markdown 渲染、长消息折叠
 python drivers/probe.py --cdp-url http://127.0.0.1:9223 --json   :: 探测选择器
 ```

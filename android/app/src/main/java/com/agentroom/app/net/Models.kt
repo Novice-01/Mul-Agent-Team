@@ -75,6 +75,12 @@ data class Step(
     val exitCode: Int?,
     val artifact: Artifact? = null,
     val artifacts: List<Artifact> = emptyList(),
+    /**
+     * 服务端给的原始状态（in_progress / completed / failed…）。
+     * 各驱动写法不统一，只当线索用：有 exit_code 时以它为准，
+     * 见 WorkLog.stateOf。空串表示服务端没给。
+     */
+    val status: String = "",
 )
 
 /** 群成员。status: online / working / idle / offline */
@@ -136,6 +142,7 @@ object Json {
                     exitCode = if (s.has("exit_code")) s.optInt("exit_code") else null,
                     artifact = s.optJSONObject("artifact")?.let { Artifact.from(it) },
                     artifacts = artList(s.optJSONArray("artifacts")),
+                    status = s.optString("status", ""),
                 )
             )
         }

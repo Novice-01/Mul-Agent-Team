@@ -147,6 +147,15 @@ class ChatAdapter(
     private val expanded = HashSet<Long>()
 
     /**
+     * 被点开的过程步骤（消息 id）。默认收起，只显示一行摘要；
+     * 和 expanded 一样跨重连保留——正在查的那条命令被自动收回去同样烦人。
+     */
+    private val workOpen = HashSet<Long>()
+
+    /** 展开到「输出」这一层的单条步骤：消息 id -> 步骤下标 */
+    private val openSteps = HashMap<Long, MutableSet<Int>>()
+
+    /**
      * 已经点了「选择」、正在等服务端回话的 ask 消息。
      * 弹层是一次性的，靠它挡住「关了弹层再点一次」造成的重复提交（第二次必然 409）。
      * 答完这条消息会变成纯文本，记账在这里就顺手抹掉。
@@ -678,6 +687,8 @@ class ChatAdapter(
     private fun render(h: MsgVH, m: Msg) {
         val folded = shouldFold(m) && m.id !in expanded
         applyFoldRow(h, m, folded)
+        // 过程步骤独立于正文：先摆它，再摆这次说的话。
+        renderWork(h, m)
 
         // 「等你选择」：题面 + 一个入口，选项在下方弹层里。
         // agent 这时候是停住的，不给他点，任务就一直挂在「执行中」。
@@ -735,7 +746,51 @@ class ChatAdapter(
                 }
             }
         }
-        if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps, onArtifact))
+    }
+
+    /**
+     * 过程步骤的三级展开。
+     *
+     * 摘要这一层永远是「N 步 · N 条命令 · N 个文件」这样一行，点开才是逐条，
+     * 再点某一条才出它的输出。步骤多的时候（跑测试、改一堆文件）默认全摊开
+     * 会把一条消息撑成三屏，而九成时候人只想知道「大概干了什么」。
+     *
+     * 只重建 workHost，不整行重绑：切一层就重算一遍 markdown 太浪费了。
+     */
+    private fun renderWork(h: MsgVH, m: Msg) {
+        if (m.steps.isEmpty()) {
+            h.workHost.visibility = View.GONE
+            h.workHost.removeAllViews()
+            return
+        }
+        val items = WorkLog.items(m.steps)
+        if (items.isEmpty()) {
+            h.workHost.visibility = View.GONE
+            h.workHost.removeAllViews()
+            return
+        }
+        val ctx = h.itemView.context
+        h.workHost.visibility = View.VISIBLE
+        h.workHost.removeAllViews()
+        // 还在跑就默认展开：这时候用户最想知道的是「卡在哪一步」
+        val open = m.id in workOpen || WorkLog.isRunning(items)
+        h.workHost.addView(
+            WorkLogView.build(
+                ctx, items, open, openSteps[m.id] ?: emptySet(),
+                onToggle = {
+                    if (!workOpen.remove(m.id)) workOpen.add(m.id)
+                    renderWork(h, m)
+                    h.itemView.requestLayout()
+                },
+                onStep = { i ->
+                    val set = openSteps.getOrPut(m.id) { HashSet() }
+                    if (!set.remove(i)) set.add(i)
+                    renderWork(h, m)
+                    h.itemView.requestLayout()
+                },
+                onArtifact = onArtifact,
+            )
+        )
     }
 
     /** 要不要折叠。行数和字数任一超了就算长——两种长法不一样，见 FOLD_CHARS 的注释 */
@@ -832,6 +887,8 @@ class ChatAdapter(
     class MsgVH(v: View, mine: Boolean) : RecyclerView.ViewHolder(v) {
         /** 背景挂在 wrapper 上：富文本容器里的代码块要整块换背景 */
         val wrap: View = v.findViewById(R.id.bubbleWrap)
+        /** 过程步骤的面板，在气泡外面（见布局注释） */
+        val workHost: LinearLayout = v.findViewById(R.id.workHost)
         val bubble: TextView = v.findViewById(R.id.bubble)
         val rich: LinearLayout = v.findViewById(R.id.rich)
         val think: TextView = v.findViewById(R.id.think)

@@ -493,7 +493,16 @@ class MainActivity : AppCompatActivity(), RoomListener {
         }
         val total = agents.size + 1
         val online = agents.count { it.status != "offline" } + 1
-        setSubtitle(getString(R.string.room_sub, total, online))
+        // 谁在干活就直说。以前这里永远只报人数，agent 跑起来和卡住看起来一样，
+        // 只能靠翻聊天记录猜；多花一行字，省掉「到底动没动」的怀疑。
+        val busy = agents.firstOrNull { it.status == "working" }
+        if (busy != null) {
+            setSubtitle(getString(R.string.room_sub_working, busy.name, total, online))
+            subtitle.setTextColor(ContextCompat.getColor(this, R.color.brand))
+        } else {
+            setSubtitle(getString(R.string.room_sub, total, online))
+            subtitle.setTextColor(ContextCompat.getColor(this, R.color.sub))
+        }
     }
 
     private fun setSubtitle(s: String) = subtitle.setText(s)

@@ -11,13 +11,9 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
-
-HERE = pathlib.Path(__file__).parent
 
 
 def test_blocks() -> None:
@@ -134,22 +130,10 @@ def test_roundtrip() -> None:
     print("  ok  落库带 fmt 与 steps，读回来一字不差")
 
 
-def test_renderer() -> None:
-    node = shutil.which("node")
-    if not node:
-        print("  skip 渲染器自测（没装 node）")
-        return
-    r = subprocess.run([node, str(HERE / "client" / "md_test.js")],
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, (r.stdout + r.stderr)[-800:]
-    print("  ok  " + (r.stdout.strip() or "渲染器自测通过"))
-
-
 def main() -> None:
     test_blocks()
     test_migration()
     test_roundtrip()
-    test_renderer()
     print("保真度自测全部通过")
 
 

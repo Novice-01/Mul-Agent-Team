@@ -355,8 +355,9 @@ async def overview(request: Request):
             "db_path": db_path,
             "db_size": _size(db_path),
             "db_human": _human(_size(db_path)),
-            "url_local": f"http://127.0.0.1:{port}/?token={token}",
-            "url_panel": f"http://127.0.0.1:{port}/panel?token={token}",
+            # 网页聊天页已经删了，`/` 只回一句「请用 App」。本机这一栏
+            # 要给的地址就是控制台自己的，别再给人一个打开只有 JSON 的链接。
+            "url_local": f"http://127.0.0.1:{port}/panel?token={token}",
         },
         "config": {
             "token": token,

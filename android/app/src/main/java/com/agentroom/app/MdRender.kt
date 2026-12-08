@@ -24,7 +24,6 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.agentroom.app.net.Artifact
 
 /**
  * 把 markdown 拆成「文字块 + 代码块」，给安卓端用。
@@ -440,70 +439,6 @@ object MdRender {
         lp.bottomMargin = dp(ctx, 8f)
         v.layoutParams = lp
         return v
-    }
-
-    /** 过程步骤：默认收起，点一下展开。 */
-    fun stepsView(ctx: Context, steps: List<com.agentroom.app.net.Step>,
-                  onArtifact: (Artifact, Boolean) -> Unit): View {
-        val box = LinearLayout(ctx)
-        box.orientation = LinearLayout.VERTICAL
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        lp.topMargin = dp(ctx, 6f)
-        box.layoutParams = lp
-
-        val head = TextView(ctx)
-        head.text = "执行过程（${steps.size} 步）"
-        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        head.setTextColor(Color.parseColor("#5A6068"))
-        head.setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
-        head.setBackgroundColor(Color.parseColor("#F4F6F8"))
-        box.addView(head)
-
-        val body = LinearLayout(ctx)
-        body.orientation = LinearLayout.VERTICAL
-        body.visibility = View.GONE
-        body.setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
-
-        for (s in steps) {
-            val line = TextView(ctx)
-            val mark = when (s.type) {
-                "command" -> "$ "
-                "file" -> "± "
-                "reasoning" -> "… "
-                else -> "· "
-            }
-            line.text = mark + s.title + if (s.detail.isNotBlank()) "\n" + s.detail else ""
-            line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            line.typeface = Typeface.MONOSPACE
-            line.setTextColor(Color.parseColor("#3F454C"))
-            line.setTextIsSelectable(true)
-            line.setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
-            body.addView(line)
-
-            // 完整输出 / 变更文件落盘后，步骤里只留一个下载入口
-            val atts = listOfNotNull(s.artifact) + s.artifacts
-            for (a in atts) {
-                if (a.id.isEmpty()) continue
-                val link = TextView(ctx)
-                link.text = "↓ ${a.name}（${ChatAdapter.sizeText(a.size)}）"
-                link.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                link.setTextColor(Color.parseColor("#1A7FD4"))
-                link.setPadding(dp(ctx, 16f), dp(ctx, 2f), 0, dp(ctx, 3f))
-                link.setOnClickListener { onArtifact(a, false) }
-                body.addView(link)
-            }
-        }
-
-        head.setOnClickListener {
-            body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            head.text = "执行过程（${steps.size} 步）" +
-                if (body.visibility == View.VISIBLE) "  ▾" else ""
-        }
-        box.addView(body)
-        return box
     }
 
     private fun dp(ctx: Context, v: Float): Int =

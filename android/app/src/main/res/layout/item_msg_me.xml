@@ -24,6 +24,15 @@
         android:paddingEnd="12dp"
         android:paddingBottom="10dp">
 
+        <!-- 自己发的不带过程步骤；留这个容器只为两边布局结构一致，
+             adapter 用同一套 findViewById。 -->
+        <LinearLayout
+            android:id="@+id/workHost"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/bubble"
             android:layout_width="wrap_content"
