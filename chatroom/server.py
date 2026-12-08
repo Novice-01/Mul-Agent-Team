@@ -826,6 +826,26 @@ async def scheduler_tick() -> None:
             db.set_agent(a["id"], "offline", "")
             await broadcast({"type": "agents", "data": db.agents()})
 
+    # 凭据闲置太久 → 任务退回队列。
+    #
+    # 场景：会话 A 领了活却在干别的（或者领完就被关了），凭据一直攥着不放。
+    # 以前只能等 stale_after（默认 30 分钟）判负，判负之后这条任务就废了。
+    # 现在先退队列：任务还能被来取的人（通常正是本该干它的会话）接手。
+    # 退回时凭据写成墓碑而不是清空——清空的话旧会话手里那张过期凭据会「复活」。
+    claim_idle = float(SCHED.get("claim_idle", 900))
+    for t in db.release_stale_claims(claim_idle):
+        db.add_event(t.get("assignee"), t["id"], "claim_released",
+                     {"after": int(claim_idle), "session": t.get("session") or ""})
+        span = (f"{int(claim_idle // 60)} 分钟" if claim_idle >= 60
+                else f"{int(claim_idle)} 秒")
+        note = db.add_message(
+            "me", "system",
+            f"{t.get('assignee') or '成员'} 领走「{(t.get('prompt') or '')[:24]}」后 "
+            f"{span}没有动静，任务已退回队列，等下一个来取。",
+            t["id"],
+        )
+        await broadcast({"type": "message", "data": note})
+
     # 领走就再没回音的。协作式 agent 崩了、被关了、或者忘了 room_done，状态会一直
     # 停在 running；改派逻辑只看 queued，不会来救它。没有这道兜底，手机上看到的
     # 就是永远「运行中」——远控最怕的就是这种「看着在跑，其实早死了」。
@@ -834,7 +854,10 @@ async def scheduler_tick() -> None:
         span = (f"{int(stale_after // 60)} 分钟" if stale_after >= 60
                 else f"{int(stale_after)} 秒")
         why = f"领走后 {span}没有回音，判定失败"
-        accepted, _ = db.finish_task(t["id"], t.get("assignee") or "", "failed", error=why)
+        # 带上任务当前的凭据：调度器是「内部接管」，不是某个会话在交结果。
+        # 不带的话会被 claim 那道闸拦下（claim_mismatch），任务永远判不了负。
+        accepted, _ = db.finish_task(t["id"], t.get("assignee") or "", "failed",
+                                     error=why, claim=t.get("claim"))
         if not accepted:
             continue
         db.add_event(t.get("assignee"), t["id"], "task_stale", {"after": int(stale_after)})
@@ -1015,16 +1038,32 @@ async def pull(aid: str, request: Request):
     agent = next((a for a in db.agents() if a["id"] == aid), None)
     if not agent:
         raise HTTPException(404, "unknown agent")
+    body = {}
+    try:
+        body = await request.json() or {}
+    except Exception:
+        pass
+    session = str(body.get("session") or "")
     db.set_agent(aid, "online", None)
     msgs = db.messages_since(agent["cursor"], 50)
     if msgs:
         db.bump_cursor(aid, msgs[-1]["id"])
-    # 取走即标记，否则下一次 room_pull 会把同一条任务再给一遍，重复执行
-    tasks = db.queued_tasks_for(aid)
-    for t in tasks:
-        db.set_task(t["id"], "running", assignee=aid)
+    # 一次只领一条，并且领的时候就发一次性凭据。
+    #
+    # 以前这里是「查 queued → 全部改成 running → 返回」，一次最多给 5 条，
+    # 而且没有「谁领的」这回事：同一台机器开着两个 WorkBuddy 会话时，
+    # 任何一个都会把同一批任务领走，干完再把手上的结论随手交回来。
+    # 现在同一个会话手里已经有一条 running 的，就只把这条还给它（附带原凭据），
+    # 不再多领——一个人同一时刻只该盯一件事。
+    held = db.holding_task(aid, session)
+    if held:
+        db.touch_claim(held["claim"])
+        tasks = [held]
+    else:
+        tasks = db.claim_task(aid, session, 1)
     return {
         "agent": aid,
+        "session": session,
         "messages": msgs,
         "tasks": tasks,
         "peers": [a for a in db.agents() if a["id"] != aid],
@@ -1039,18 +1078,43 @@ async def say(aid: str, request: Request):
     text = (body.get("content") or "").strip()
     if not text:
         raise HTTPException(400, "empty")
-    msg = db.add_message(aid, "agent", text, body.get("task_id"))
-    db.add_event(aid, body.get("task_id"), "message", {"chars": len(text)})
+    tid = body.get("task_id") or None
+    claim = str(body.get("claim") or "")
+    if tid:
+        task = db.get_task(tid)
+        if not task:
+            raise HTTPException(404, "没有这条任务")
+        # 任务带了凭据就必须对上：另一个会话拿着自己的凭据来这条任务底下说话，
+        # 就是「答非所问挂在别人问题下面」的来源。宁可不收，也不进房间。
+        if task.get("claim") and task["claim"] != claim:
+            raise HTTPException(
+                409, f"凭据对不上：{tid} 现在不归你这个会话（先用 room_pull 领）")
+        db.touch_claim(claim)
+    else:
+        # 没指名任务：如果手上正握着一条，就自动挂到它下面，别在房间外面飘着
+        held = db.holding_task(aid, str(body.get("session") or ""))
+        if held:
+            tid = held["id"]
+            db.touch_claim(held["claim"])
+    msg = db.add_message(aid, "agent", text, tid)
+    db.add_event(aid, tid, "message", {"chars": len(text)})
     await broadcast({"type": "message", "data": msg})
-    return {"ok": True, "id": msg["id"]}
+    return {"ok": True, "id": msg["id"], "task_id": tid}
 
 
 @app.post("/api/agents/{aid}/status")
 async def status(aid: str, request: Request):
     auth(request)
     body = await request.json()
+    tid = body.get("task_id") or None
+    claim = str(body.get("claim") or "")
+    if tid:
+        task = db.get_task(tid)
+        if task and task.get("claim") and task["claim"] != claim:
+            raise HTTPException(409, f"凭据对不上：{tid} 不归你这个会话")
+    db.touch_claim(claim)
     db.set_agent(aid, body.get("status") or "working", body.get("activity") or "")
-    db.add_event(aid, body.get("task_id"), "status", {"activity": body.get("activity") or ""})
+    db.add_event(aid, tid, "status", {"activity": body.get("activity") or ""})
     await broadcast({"type": "agents", "data": db.agents()})
     return {"ok": True}
 
@@ -1060,16 +1124,25 @@ async def done(aid: str, request: Request):
     auth(request)
     body = await request.json()
     tid = body.get("task_id")
+    claim = str(body.get("claim") or "")
     result = body.get("result") or ""
 
     if not tid:
-        msg = db.add_message(aid, "agent", result or "(完成，无输出)")
-        db.set_agent(aid, "idle", "")
-        await broadcast({"type": "message", "data": msg})
-        await broadcast({"type": "agents", "data": db.agents()})
-        return {"ok": True, "id": msg["id"]}
+        # 老版本允许「不带任务直接交一句话」，那正是串会话的通道：另一个会话
+        # 随手一句结论会以这个 agent 的名义进房间，看起来像是对上一条问题的回答。
+        # 现在只认手上那条任务；手上没有任务就是没有要交的东西。
+        held = db.holding_task(aid, str(body.get("session") or ""))
+        if not held:
+            raise HTTPException(
+                409, "room_done 要带 task_id 和 claim（先用 room_pull 领任务）")
+        tid, claim = held["id"], held["claim"]
 
-    accepted, why = db.finish_task(tid, aid, "done", result=result)
+    accepted, why = db.finish_task(tid, aid, "done", result=result, claim=claim)
+    if why == "claim_mismatch":
+        db.add_event(aid, tid, "claim_rejected", {})
+        log_note(f"{aid} 拿错凭据交 {tid}，已拒收", "WARNING")
+        raise HTTPException(
+            409, f"凭据对不上：这条任务不是你领的，结果没有写进房间（任务仍归原会话）")
     msg = db.add_message(aid, "agent", result or "(完成，无输出)", tid)
     await broadcast({"type": "message", "data": msg})
 

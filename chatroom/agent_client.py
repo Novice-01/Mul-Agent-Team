@@ -55,8 +55,8 @@ def call(cfg: dict, path: str, payload: dict | None = None) -> dict:
         raise SystemExit(2)
 
 
-def pull(cfg: dict, agent: str) -> dict:
-    return call(cfg, f"/api/agents/{agent}/pull", {})
+def pull(cfg: dict, agent: str, session: str = "") -> dict:
+    return call(cfg, f"/api/agents/{agent}/pull", {"session": session})
 
 
 def format_pull(d: dict) -> str:
@@ -66,6 +66,10 @@ def format_pull(d: dict) -> str:
     if tasks:
         for t in tasks:
             lines.append(f"[{t['id']}] {t['prompt']}")
+            # 凭据要跟着任务一起给出来：交结果（say / done）时得原样带回，
+            # 服务端靠它认「这条任务现在归不归你」。不带就等于没凭据，交不上去。
+            if t.get("claim"):
+                lines.append(f"    claim={t['claim']}（提交结果时带上：room_done task_id=… claim=…）")
     else:
         lines.append("(无)")
 
@@ -116,8 +120,8 @@ def upload(cfg: dict, agent: str, path: str, task_id: str = "",
     })
 
 
-def cmd_pull(cfg: dict, agent: str, as_json: bool) -> None:
-    d = pull(cfg, agent)
+def cmd_pull(cfg: dict, agent: str, as_json: bool, session: str = "") -> None:
+    d = pull(cfg, agent, session)
     print(json.dumps(d, ensure_ascii=False, indent=2) if as_json else format_pull(d))
 
 
@@ -127,10 +131,16 @@ def main() -> None:
     # 值盖掉（argparse 的子命令会把默认值一并写回主 namespace）。
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--task", default=argparse.SUPPRESS, help="关联的任务 id")
+    common.add_argument("--claim", default=argparse.SUPPRESS,
+                        help="room_pull 发的一次性凭据；交结果必须带")
+    common.add_argument("--session", default=argparse.SUPPRESS,
+                        help="会话标识；默认取环境变量 ROOM_SESSION")
 
     ap = argparse.ArgumentParser(description="Agent Room 客户端")
     ap.add_argument("--agent", required=True, help="codex / workbuddy / antigravity")
     ap.add_argument("--task", default=None, help="关联的任务 id")
+    ap.add_argument("--claim", default=None, help="任务凭据（room_pull 给的）")
+    ap.add_argument("--session", default=None, help="会话标识，默认 ROOM_SESSION")
     ap.add_argument("--json", action="store_true", help="输出原始 JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -147,15 +157,18 @@ def main() -> None:
 
     args = ap.parse_args()
     cfg = load_cfg()
+    session = args.session or os.environ.get("ROOM_SESSION") or ""
 
     if args.cmd == "pull":
-        cmd_pull(cfg, args.agent, args.json)
+        cmd_pull(cfg, args.agent, args.json, session)
     elif args.cmd == "say":
         print(json.dumps(call(cfg, f"/api/agents/{args.agent}/say",
-                              {"content": args.text, "task_id": args.task}), ensure_ascii=False))
+                              {"content": args.text, "task_id": args.task,
+                               "claim": args.claim, "session": session}), ensure_ascii=False))
     elif args.cmd == "status":
         print(json.dumps(call(cfg, f"/api/agents/{args.agent}/status",
-                              {"status": "working", "activity": args.text, "task_id": args.task}),
+                              {"status": "working", "activity": args.text, "task_id": args.task,
+                               "claim": args.claim, "session": session}),
                          ensure_ascii=False))
     elif args.cmd == "upload":
         r = upload(cfg, args.agent, args.path, args.task or "", args.name)
@@ -164,7 +177,8 @@ def main() -> None:
         print(f"[已交到房间] {art.get('name')} · {art.get('id')}", file=sys.stderr)
     elif args.cmd == "done":
         r = call(cfg, f"/api/agents/{args.agent}/done",
-                 {"result": args.result, "task_id": args.task})
+                 {"result": args.result, "task_id": args.task,
+                  "claim": args.claim, "session": session})
         print(json.dumps(r, ensure_ascii=False))
         # ok=false 不是错误，是「这条任务已经不归你了」——退出码保持 0，
         # 但要在 stderr 说清楚，脚本/模型才不会以为交成功了。

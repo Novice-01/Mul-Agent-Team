@@ -24,7 +24,7 @@ android {
         applicationId = "com.agentroom.app"
         minSdk = 24
         targetSdk = 33
-        versionCode = 19
+        versionCode = 20
         // 版本号只有一个来源：仓库根目录 VERSION
         versionName = file("../../VERSION").readText().trim()
 

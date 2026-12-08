@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -38,7 +39,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     assignee TEXT,
     result   TEXT,
     error    TEXT,
-    updated  REAL
+    updated  REAL,
+    claim    TEXT,
+    claimed_at REAL,
+    session  TEXT
 );
 -- 产物只存元数据；文件本体在 artifacts/ 目录里，文件名就是 id。
 -- 消息里只带 id，不带内容，WS 帧和重连重放都不会把文件再传一遍。
@@ -135,6 +139,20 @@ def init() -> None:
         mcols = {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
         if "fmt" not in mcols:
             c.execute("ALTER TABLE messages ADD COLUMN fmt TEXT NOT NULL DEFAULT 'plain'")
+        # 老库补列：任务持有凭据。
+        #
+        # 背景（2026-12-08 会话串了）：任务只按「人」分派（assignee=workbuddy），
+        # 同一台机器上开着两个 WorkBuddy 会话时，任何一个 room_pull 都能把活领走，
+        # 干完再随手把手上那份结论交回来——于是「以后发版要三段齐发」这条任务
+        # 收到的是另一个会话「解压 project_work」的结果。
+        # claim 是领取时发的一次性凭据：交回结果时必须原样带回，对不上就拒收。
+        # session 记「是哪个会话领的」，只有一个进程内自增/随机串，够区分同机多会话。
+        tcols = {r["name"] for r in c.execute("PRAGMA table_info(tasks)")}
+        for col, ddl in (("claim", "ALTER TABLE tasks ADD COLUMN claim TEXT"),
+                         ("claimed_at", "ALTER TABLE tasks ADD COLUMN claimed_at REAL"),
+                         ("session", "ALTER TABLE tasks ADD COLUMN session TEXT")):
+            if col not in tcols:
+                c.execute(ddl)
         for aid, name, kind in AGENTS:
             c.execute(
                 "INSERT OR IGNORE INTO agent_state(id,name,kind,status,activity,last_seen,cursor)"
@@ -270,19 +288,28 @@ _TERMINAL = ("done", "failed", "canceled")
 
 
 def finish_task(tid: str, agent_id: str, status: str,
-                result: str | None = None, error: str | None = None) -> tuple[bool, str]:
+                result: str | None = None, error: str | None = None,
+                claim: str | None = None) -> tuple[bool, str]:
     """交结果。只有「当前负责人」能改任务状态，返回 (是否采纳, 原因)。
 
     为什么不能直接 set_task：任务会被改派（手动点改派、或者超时转给兜底成员），
     而原执行者手里那一份迟早也会跑完并把结果交回来。直接覆盖的话最后写的人赢——
     改派方拿到的是一份属于上一个人的结论，同一件事还会被通知两次。
     所以在写之前先过这道闸：负责人对不上、或者已经在终态，就只留消息、不改状态。
+
+    claim 是第二道闸，拦的是另一类错：同一台机器上开着两个同名会话
+    （比如两个 WorkBuddy），A 领了任务，B 把手上无关的结论交过来。
+    任务上有凭据、交上来的对不上，就一律不采纳——这类结果连消息都不该进房间，
+    否则手机上就是一句答非所问的话挂在别人的问题下面。
+    走推送通道（codex）的任务没有凭据，claim 传 None 照旧放行。
     """
     with conn() as c:
-        r = c.execute("SELECT status, assignee FROM tasks WHERE id=?", (tid,)).fetchone()
+        r = c.execute("SELECT status, assignee, claim FROM tasks WHERE id=?", (tid,)).fetchone()
         if not r:
             return False, "no_such_task"
-        cur_status, cur_assignee = r["status"], r["assignee"]
+        cur_status, cur_assignee, cur_claim = r["status"], r["assignee"], r["claim"]
+        if cur_claim and cur_claim != (claim or ""):
+            return False, "claim_mismatch"
         if cur_status in _TERMINAL:
             if cur_assignee == agent_id:
                 return False, f"already_{cur_status}"
@@ -290,7 +317,8 @@ def finish_task(tid: str, agent_id: str, status: str,
         if cur_assignee and cur_assignee != agent_id:
             return False, f"reassigned_to_{cur_assignee}"
         c.execute(
-            "UPDATE tasks SET status=?,result=COALESCE(?,result),error=COALESCE(?,error),updated=? WHERE id=?",
+            "UPDATE tasks SET status=?,result=COALESCE(?,result),error=COALESCE(?,error),updated=? "
+            "WHERE id=?",
             (status, result, error, time.time(), tid),
         )
     return True, ""
@@ -364,6 +392,109 @@ def queued_tasks_for(agent: str, limit: int = 5) -> list:
             (agent, limit),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def claim_task(agent: str, session: str = "", limit: int = 1) -> list:
+    """领取任务并当场发一张一次性凭据（claim）。
+
+    为什么领取和发凭据必须在同一处：`pull` 以前是「先查 queued、再由调用方
+    改成 running」，中间隔着一次 HTTP 往返。同一台机器上开着两个会话时，
+    两条 pull 可以查到同一批 queued——谁最后写谁算，另一条就带着过期的
+    认知继续干。这里用 `UPDATE ... WHERE status='queued'` 的 rowcount 判胜负，
+    只有一个会话能拿到。
+
+    返回的每条任务里带 claim：交回结果（say / done / status）必须原样带回，
+    服务端拿它核对「这条任务现在归不归你」。凭据不匹配就什么都不写。
+    """
+    now = time.time()
+    out: list = []
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM tasks WHERE assignee=? AND status='queued' ORDER BY ts ASC LIMIT ?",
+            (agent, limit),
+        ).fetchall()
+        for r in rows:
+            token = secrets.token_hex(8)
+            cur = c.execute(
+                "UPDATE tasks SET status='running', claim=?, claimed_at=?, session=?, updated=? "
+                "WHERE id=? AND status='queued'",
+                (token, now, session or None, now, r["id"]),
+            )
+            if cur.rowcount != 1:
+                continue          # 被别的会话抢先领走了，跳过
+            t = dict(r)
+            t.update(status="running", claim=token, claimed_at=now,
+                     session=session or None, assignee=agent)
+            out.append(t)
+    for t in out:
+        add_event(agent, t["id"], "task_claimed", {"session": session or ""})
+    return out
+
+
+def task_by_claim(agent: str, claim: str) -> dict | None:
+    """凭据换任务。对不上就是 None——调用方据此拒收，别再退化成「只要 task_id 对就收」。"""
+    if not claim:
+        return None
+    with conn() as c:
+        r = c.execute(
+            "SELECT * FROM tasks WHERE claim=? AND assignee=?", (claim, agent)
+        ).fetchone()
+    return dict(r) if r else None
+
+
+def holding_task(agent: str, session: str) -> dict | None:
+    """这个会话当前手里那条任务（还没有凭据的话不算）。"""
+    with conn() as c:
+        if session:
+            r = c.execute(
+                "SELECT * FROM tasks WHERE assignee=? AND session=? AND status='running' "
+                "AND claim IS NOT NULL ORDER BY ts DESC LIMIT 1",
+                (agent, session),
+            ).fetchone()
+        else:
+            r = c.execute(
+                "SELECT * FROM tasks WHERE assignee=? AND status='running' "
+                "AND claim IS NOT NULL ORDER BY ts DESC LIMIT 1",
+                (agent,),
+            ).fetchone()
+    return dict(r) if r else None
+
+
+def touch_claim(claim: str) -> None:
+    """心跳：只要还在用这张凭据说话，就不算「领了不干」。"""
+    if not claim:
+        return
+    with conn() as c:
+        c.execute("UPDATE tasks SET claimed_at=? WHERE claim=?", (time.time(), claim))
+
+
+def release_stale_claims(seconds: float) -> list:
+    """凭据闲置太久 → 任务退回队列。
+
+    以前只有 stale_running 那道超时（默认 30 分钟才判负），而且判负之后任务
+    就废了。协作式 agent 领了任务却去干别的活时，任务既不该一直算「执行中」，
+    也不该直接判死——退回队列，下一个来取的人（很可能就是本该干它的那个会话）
+    还能接着做。
+    """
+    cutoff = time.time() - seconds
+    out: list = []
+    with conn() as c:
+        rows = c.execute(
+            "SELECT * FROM tasks WHERE status='running' AND claim IS NOT NULL "
+            "AND COALESCE(claimed_at, updated, ts) < ?",
+            (cutoff,),
+        ).fetchall()
+        for r in rows:
+            cur = c.execute(
+                "UPDATE tasks SET status='queued', claim=?, claimed_at=NULL, session=NULL, "
+                "updated=? WHERE id=? AND status='running'",
+                # 墓碑而不是 NULL：清成 NULL 的话，原会话手里那张过期凭据会「复活」
+                # （finish_task 只在 claim 非空时校验），它下次随手一交又盖上来了。
+                ("released:" + secrets.token_hex(4), time.time(), r["id"]),
+            )
+            if cur.rowcount == 1:
+                out.append(dict(r))
+    return out
 
 
 def queued_tasks(limit: int = 50) -> list:

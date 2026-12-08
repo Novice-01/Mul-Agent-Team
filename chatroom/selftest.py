@@ -129,9 +129,16 @@ def main() -> None:
         assert len(pull["peers"]) == 2, pull["peers"]
         print("      同时看到其他成员：", ", ".join(f"{p['name']}={p['status']}" for p in pull["peers"]))
 
-        post("/api/agents/workbuddy/status", {"status": "working", "activity": "正在读目录"})
-        post("/api/agents/workbuddy/say", {"content": "目录里只有两个 csv", "task_id": pull["tasks"][0]["id"]})
-        post("/api/agents/workbuddy/done", {"task_id": pull["tasks"][0]["id"], "result": "已列出 2 个文件"})
+        # 凭据是 pull 发的一次性串，交结果必须原样带回（2026-12-08 起）
+        claim = pull["tasks"][0]["claim"]
+        assert claim, pull
+        post("/api/agents/workbuddy/status",
+             {"status": "working", "activity": "正在读目录",
+              "task_id": pull["tasks"][0]["id"], "claim": claim})
+        post("/api/agents/workbuddy/say",
+             {"content": "目录里只有两个 csv", "task_id": pull["tasks"][0]["id"], "claim": claim})
+        post("/api/agents/workbuddy/done",
+             {"task_id": pull["tasks"][0]["id"], "claim": claim, "result": "已列出 2 个文件"})
         state = get("/api/state")
         senders = [m["sender"] for m in state["messages"]]
         assert "workbuddy" in senders, senders
@@ -146,16 +153,29 @@ def main() -> None:
         assert task_by_id(approved["approved"])["assignee"] == "workbuddy", approved
         print("[6/13] 危险指令拦截后批准，仍归原目标 workbuddy：", approved["approved"])
 
+        # 批准后的那条还排在队列里。现在一次只发一条任务，先把队列腾空，
+        # 否则下面再派的那条要排到它后面，pull 一次拿不到（这正是「一个人
+        # 同一时刻只盯一件事」的预期行为，不是 bug）。
+        while True:
+            drain = post("/api/agents/workbuddy/pull", {})
+            if not drain["tasks"]:
+                break
+            for t in drain["tasks"]:
+                post("/api/agents/workbuddy/done",
+                     {"task_id": t["id"], "claim": t.get("claim"), "result": "（清队列）"})
+
         # 改派之后，原执行者手里那一份迟早会跑完并交回结果。状态不能被它改回去，
         # 否则改派方拿到的是一份属于上一个人的结论（同一件事还会被通知两次）。
         r7 = post("/api/send", {"content": "/w 整理一下昨天的构建日志"})
         t7 = next(t for t in r7["tasks"] if t["assignee"] == "workbuddy")
         pulled7 = post("/api/agents/workbuddy/pull", {})
-        assert any(t["id"] == t7["id"] for t in pulled7["tasks"]), pulled7
+        t7_pulled = next(t for t in pulled7["tasks"] if t["id"] == t7["id"])
+        assert t7_pulled, pulled7
         post(f"/api/panel/tasks/{t7['id']}/action",
              {"action": "reassign", "to": "antigravity"})
         late = post("/api/agents/workbuddy/done",
-                    {"task_id": t7["id"], "result": "旧执行者的结论"})
+                    {"task_id": t7["id"], "claim": t7_pulled["claim"],
+                     "result": "旧执行者的结论"})
         assert late.get("ok") is False, late
         assert "antigravity" in (late.get("ignored") or ""), late
         after = task_by_id(t7["id"])
