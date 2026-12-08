@@ -92,8 +92,16 @@ cd packaging/frozen_mac && ./build.sh --dmg          # ≈ 3 分钟，出 dist/*
 cd dist && COPYFILE_DISABLE=1 tar -czf AgentRoom-<ver>-mac.tar.gz "Agent Room.app"
 ```
 
-上传**必须直连**（`--noproxy '*'`）。`uploads.github.com` 走代理时 TLS 握手就要 5 秒，
-32 MB 传 10 分钟都传不完；直连 632 KB/s，52 秒结束：
+上传**必须直连**。`uploads.github.com` 走代理时 TLS 握手就要 5 秒，
+32 MB 传 10 分钟都传不完；直连 632 KB/s，一分钟内结束。
+`gh` 也认 `NO_PROXY`，把它单独排除掉就行（比裸 curl 省事，会自己找 release）：
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:10809 NO_PROXY=uploads.github.com \
+  gh release upload v<ver> AgentRoom-<ver>-mac.dmg AgentRoom-<ver>-mac.tar.gz
+```
+
+要自己控速/看进度时才用 curl：
 
 ```bash
 TOKEN=$(gh auth token)
@@ -102,6 +110,11 @@ curl -sS --noproxy '*' -X POST -H "Authorization: token $TOKEN" \
   -w "\nHTTP=%{http_code} speed=%{speed_upload}B/s\n" \
   "https://uploads.github.com/repos/<owner>/<repo>/releases/<release-id>/assets?name=AgentRoom-<ver>-mac.dmg"
 ```
+
+**排队中的 job 可能被平台直接取消**（2026-12-08 的 v2.6.36 就这样：`mac` job
+`conclusion=cancelled`、`steps=0`、`runner_name` 为空，即从头到尾没拿到机器）。
+这不是构建失败，别急着重跑整个 run——重跑会把已经传上去的资产再传一遍。
+按上面本机打 dmg、只补传两个资产即可，Release 里其它端不受影响。
 
 两个坑：① `gh release upload --clobber` 是**先删后传**，中途被中断会在 Release 上
 留下 `state=starter` 的半成品——同名再传会 422，必须先用
