@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 我发的：右下角贴着自己头像，所以靠头像那个角（右上）收小，其余圆角 -->
+<!-- 我发的：右下角贴着自己头像，所以靠头像那个角（右上）收小，其余圆角。
+     分组后首/末条的圆角由 ChatAdapter.bubbleBg() 动态覆盖，这里只是默认值。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="@color/bubble_me" />
+    <gradient
+        android:startColor="@color/bubble_me"
+        android:endColor="@color/bubble_me_end"
+        android:angle="315" />
     <corners
-        android:topLeftRadius="16dp"
-        android:topRightRadius="4dp"
-        android:bottomLeftRadius="16dp"
-        android:bottomRightRadius="16dp" />
+        android:topLeftRadius="18dp"
+        android:topRightRadius="6dp"
+        android:bottomLeftRadius="18dp"
+        android:bottomRightRadius="18dp" />
 </shape>

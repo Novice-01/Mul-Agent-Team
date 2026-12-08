@@ -1,20 +1,29 @@
 package com.agentroom.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
 import android.text.style.BackgroundColorSpan
+import android.text.style.ClickableSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.agentroom.app.net.Artifact
 
 /**
@@ -31,15 +40,25 @@ import com.agentroom.app.net.Artifact
  */
 object MdRender {
 
-    class Block(val code: Boolean, val lang: String, val text: String)
+    const val KIND_TEXT = 0
+    const val KIND_CODE = 1
+    const val KIND_TABLE = 2
+    const val KIND_RULE = 3
+
+    class Block(val kind: Int, val lang: String, val text: String) {
+        val code: Boolean get() = kind == KIND_CODE
+    }
 
     private val FENCE_OPEN = Regex("^\\s*(`{3,}|~{3,})\\s*([\\w+#.-]*)\\s*$")
     private val FENCE_ANY = Regex("^\\s*(`{3,}|~{3,})\\s*$")
     private val HEADING = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)\\s*#*\\s*$")
     private val BULLET = Regex("^\\s*([-*+])\\s+(.*)$")
+    private val TASK = Regex("^\\s*([-*+])\\s+\\[([ xX])\\]\\s+(.*)$")
     private val ORDERED = Regex("^\\s*(\\d+[.)])\\s+(.*)$")
+    private val RULE = Regex("^\\s*([-*_])\\s*(\\1\\s*){2,}$")
+    private val TABLE_SEP = Regex("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$")
 
-    /** 按围栏切成块。没有围栏就只有一个文字块。 */
+    /** 按围栏/表格/分割线切成块。剩下的都归文字块。 */
     fun split(src: String): List<Block> {
         val text = src.replace("\r\n", "\n")
         val out = ArrayList<Block>()
@@ -49,13 +68,14 @@ object MdRender {
 
         fun flush() {
             if (buf.isNotEmpty()) {
-                out.add(Block(false, "", buf.toString().trim('\n')))
+                out.add(Block(KIND_TEXT, "", buf.toString().trim('\n')))
                 buf.setLength(0)
             }
         }
 
         while (i < lines.size) {
-            val open = FENCE_OPEN.find(lines[i])
+            val line = lines[i]
+            val open = FENCE_OPEN.find(line)
             if (open != null) {
                 flush()
                 val mark = open.groupValues[1]
@@ -73,10 +93,29 @@ object MdRender {
                     body.append(lines[i]).append('\n')
                     i++
                 }
-                out.add(Block(true, lang, body.toString().trim('\n')))
+                out.add(Block(KIND_CODE, lang, body.toString().trim('\n')))
                 continue
             }
-            buf.append(lines[i]).append('\n')
+            if (RULE.matches(line)) {
+                flush()
+                out.add(Block(KIND_RULE, "", ""))
+                i++
+                continue
+            }
+            // 表格：本行有竖线，下一行是 |---|---| 分隔行
+            if (line.contains('|') && i + 1 < lines.size && TABLE_SEP.matches(lines[i + 1].trim())) {
+                flush()
+                val body = StringBuilder()
+                body.append(line).append('\n').append(lines[i + 1]).append('\n')
+                i += 2
+                while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) {
+                    body.append(lines[i]).append('\n')
+                    i++
+                }
+                out.add(Block(KIND_TABLE, "", body.toString().trim('\n')))
+                continue
+            }
+            buf.append(line).append('\n')
             i++
         }
         flush()
@@ -112,6 +151,12 @@ object MdRender {
                 continue
             }
 
+            val task = TASK.find(line)
+            if (task != null) {
+                val done = task.groupValues[2].isNotBlank()
+                sb.append(if (done) "☑  " else "☐  ").append(inline(task.groupValues[3]))
+                continue
+            }
             val b = BULLET.find(line)
             if (b != null) {
                 sb.append("•  ").append(inline(b.groupValues[2]))
@@ -173,7 +218,24 @@ object MdRender {
                 if (close > i + 1 && close + 1 < s.length && s[close + 1] == '(') {
                     val paren = s.indexOf(')', close + 2)
                     if (paren > close + 1) {
-                        sb.append(s, i + 1, close)      // 只留文字，链接地址扔掉
+                        val label = s.substring(i + 1, close)
+                        val url = s.substring(close + 2, paren)
+                        val start = sb.length
+                        sb.append(label)
+                        sb.setSpan(object : ClickableSpan() {
+                            override fun onClick(widget: View) {
+                                runCatching {
+                                    widget.context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    )
+                                }
+                            }
+
+                            override fun updateDrawState(ds: TextPaint) {
+                                ds.color = 0xFF0A84FF.toInt()
+                                ds.isUnderlineText = false
+                            }
+                        }, start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         i = paren + 1
                         continue
                     }
@@ -207,11 +269,47 @@ object MdRender {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
+        // 让 [文字](链接) 能点开浏览器；没有链接时这行也不会有副作用
+        tv.movementMethod = LinkMovementMethod.getInstance()
         return tv
     }
 
-    /** 代码块：等宽、浅底、不换行、可横向滑动，长按可整段复制。 */
-    fun codeView(ctx: Context, lang: String, body: String): View {
+    /**
+     * 代码块：等宽、浅底、不换行、可横向滑动，右上角可一键复制。
+     *
+     * collapsed=true 且行数多时只给一张「代码块（N 行）」的卡片，
+     * 避免折叠预览把代码截成半截——点了走「展开全文」。
+     */
+    fun codeView(
+        ctx: Context,
+        lang: String,
+        body: String,
+        collapsed: Boolean = false,
+        onExpand: (() -> Unit)? = null,
+    ): View {
+        val lineCount = body.count { it == '\n' } + 1
+        if (collapsed && lineCount > 12 && onExpand != null) {
+            val card = TextView(ctx)
+            card.text = "代码块（${lineCount} 行）· 展开查看"
+            card.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            card.setTextColor(Color.parseColor("#0A84FF"))
+            card.setPadding(dp(ctx, 12f), dp(ctx, 10f), dp(ctx, 12f), dp(ctx, 10f))
+            val cbg = GradientDrawable()
+            cbg.cornerRadius = dp(ctx, 8f).toFloat()
+            cbg.setColor(Color.parseColor("#F6F7F9"))
+            cbg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+            card.background = cbg
+            card.setOnClickListener { onExpand() }
+            val clp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            clp.topMargin = dp(ctx, 6f)
+            clp.bottomMargin = dp(ctx, 2f)
+            card.layoutParams = clp
+            return card
+        }
+
         val wrap = LinearLayout(ctx)
         wrap.orientation = LinearLayout.VERTICAL
         val lp = LinearLayout.LayoutParams(
@@ -223,13 +321,38 @@ object MdRender {
         wrap.layoutParams = lp
 
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(ctx, 6f).toFloat()
+        bg.cornerRadius = dp(ctx, 8f).toFloat()
         bg.setColor(Color.parseColor("#F6F7F9"))
         bg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+        wrap.background = bg
+
+        // 语言 + 复制：复制按钮比让用户长按选中再复制省事得多
+        val header = LinearLayout(ctx)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setPadding(dp(ctx, 10f), dp(ctx, 5f), dp(ctx, 6f), 0)
+
+        val tag = TextView(ctx)
+        tag.text = lang.ifEmpty { "代码" }
+        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        tag.setTextColor(Color.parseColor("#8A8F99"))
+        tag.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(tag)
+
+        val copy = TextView(ctx)
+        copy.text = "复制"
+        copy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        copy.setTextColor(Color.parseColor("#0A84FF"))
+        copy.setPadding(dp(ctx, 8f), dp(ctx, 2f), dp(ctx, 8f), dp(ctx, 2f))
+        copy.setOnClickListener {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("code", body))
+            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+        }
+        header.addView(copy)
 
         val scroll = HorizontalScrollView(ctx)
         scroll.isHorizontalScrollBarEnabled = true
-        scroll.background = bg
 
         val tv = TextView(ctx)
         tv.text = body
@@ -242,16 +365,81 @@ object MdRender {
         tv.setPadding(dp(ctx, 10f), dp(ctx, 8f), dp(ctx, 10f), dp(ctx, 8f))
         scroll.addView(tv)
 
-        if (lang.isNotEmpty()) {
-            val tag = TextView(ctx)
-            tag.text = lang
-            tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            tag.setTextColor(Color.parseColor("#8A8F99"))
-            tag.setPadding(dp(ctx, 10f), dp(ctx, 5f), dp(ctx, 10f), 0)
-            wrap.addView(tag)
-        }
+        wrap.addView(header)
         wrap.addView(scroll)
         return wrap
+    }
+
+    /** 表格：整块横向滚动，表头浅底加粗，列宽按内容撑开 */
+    fun tableView(ctx: Context, raw: String): View {
+        val lines = raw.trim().split("\n").filter { it.contains('|') }
+        if (lines.size < 2) return ruleView(ctx)
+
+        fun cells(line: String): List<String> =
+            line.trim().trim('|').split('|').map { it.trim() }
+
+        val head = cells(lines[0])
+        val rows = lines.drop(2).map { cells(it) }
+
+        val scroll = HorizontalScrollView(ctx)
+        scroll.isHorizontalScrollBarEnabled = true
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 6f)
+        lp.bottomMargin = dp(ctx, 4f)
+        scroll.layoutParams = lp
+
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(ctx, 8f).toFloat()
+        bg.setColor(Color.WHITE)
+        bg.setStroke(dp(ctx, 1f), Color.parseColor("#E6E8EC"))
+        box.background = bg
+
+        box.addView(tableRow(ctx, head, true))
+        for (r in rows) {
+            val div = View(ctx)
+            div.setBackgroundColor(Color.parseColor("#ECEDF0"))
+            box.addView(div, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 1f)
+            ))
+            box.addView(tableRow(ctx, r, false))
+        }
+        scroll.addView(box)
+        return scroll
+    }
+
+    private fun tableRow(ctx: Context, cells: List<String>, header: Boolean): View {
+        val row = LinearLayout(ctx)
+        row.orientation = LinearLayout.HORIZONTAL
+        for (c in cells) {
+            val tv = TextView(ctx)
+            tv.text = inline(c)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            tv.setTextColor(Color.parseColor(if (header) "#3F454C" else "#2E3338"))
+            if (header) tv.setTypeface(null, Typeface.BOLD)
+            tv.setPadding(dp(ctx, 10f), dp(ctx, 7f), dp(ctx, 10f), dp(ctx, 7f))
+            tv.minWidth = dp(ctx, 64f)
+            row.addView(tv)
+        }
+        if (header) row.setBackgroundColor(Color.parseColor("#F6F7F9"))
+        return row
+    }
+
+    /** 分割线 */
+    fun ruleView(ctx: Context): View {
+        val v = View(ctx)
+        v.setBackgroundColor(Color.parseColor("#ECEDF0"))
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(ctx, 1f)
+        )
+        lp.topMargin = dp(ctx, 8f)
+        lp.bottomMargin = dp(ctx, 8f)
+        v.layoutParams = lp
+        return v
     }
 
     /** 过程步骤：默认收起，点一下展开。 */

@@ -54,12 +54,16 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private lateinit var subtitle: TextView
     private lateinit var input: EditText
     private lateinit var btnSend: TextView
+    private lateinit var newMsgs: TextView
 
     /**
      * 已经画在屏幕上、但服务端还没回执的自己那条消息（本地 id 是负数）。
      * 收到服务端广播的同内容消息时按它对掉，免得同一句话出现两遍。
      */
     private val pending = ArrayList<Pair<Long, String>>()
+
+    /** 不在底部时新到的消息条数，用于「↓ N 条新消息」 */
+    private var unread = 0
     private lateinit var btnMore: ImageButton
     private lateinit var panel: View
     private lateinit var scrim: View
@@ -266,6 +270,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         input = findViewById(R.id.input)
         btnSend = findViewById(R.id.btnSend)
         btnMore = findViewById(R.id.btnMore)
+        newMsgs = findViewById(R.id.newMsgs)
         panel = findViewById(R.id.panel)
         scrim = findViewById(R.id.scrim)
         memberList = findViewById(R.id.memberList)
@@ -301,6 +306,20 @@ class MainActivity : AppCompatActivity(), RoomListener {
         list.adapter = adapter
         list.itemAnimator = null   // 流式输出时默认动画会让气泡来回跳
         olderView.setOnClickListener { loadEarlier() }
+
+        newMsgs.setOnClickListener {
+            unread = 0
+            newMsgs.visibility = View.GONE
+            scrollToBottom()
+        }
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (unread > 0 && atBottom()) {
+                    unread = 0
+                    newMsgs.visibility = View.GONE
+                }
+            }
+        })
     }
 
     private fun setupInput() {
@@ -404,7 +423,13 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val stick = atBottom()
         adapter.append(m)
         syncEmpty()
-        if (stick) scrollToBottom()
+        if (stick) {
+            scrollToBottom()
+        } else {
+            unread++
+            newMsgs.text = getString(R.string.new_messages, unread)
+            newMsgs.visibility = View.VISIBLE
+        }
     }
 
     override fun onChunk(id: Long, text: String) {

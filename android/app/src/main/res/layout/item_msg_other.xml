@@ -31,11 +31,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="4dp"
             android:maxLines="1"
             android:ellipsize="end"
             android:textColor="@color/sub"
-            android:textSize="11sp" />
+            android:textSize="11.5sp" />
 
         <!-- 背景挂在 wrapper 上，不挂在文字上：
              markdown 消息要用 rich 里的多个子视图（代码块要横滚），
@@ -52,10 +52,10 @@
             android:background="@drawable/bg_bubble_other"
             android:maxWidth="288dp"
             android:orientation="vertical"
-            android:paddingStart="13dp"
-            android:paddingTop="9dp"
-            android:paddingEnd="13dp"
-            android:paddingBottom="9dp">
+            android:paddingStart="12dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="10dp">
 
             <TextView
                 android:id="@+id/bubble"
@@ -64,7 +64,7 @@
                 android:lineSpacingExtra="3dp"
                 android:textColor="@color/ink"
                 android:textIsSelectable="false"
-                android:textSize="15sp" />
+                android:textSize="15.5sp" />
 
             <!-- markdown 渲染容器：里面按块装普通文字 / 代码块。
                  必须是 wrap_content —— match_parent 会替父容器先要满整行宽。 -->

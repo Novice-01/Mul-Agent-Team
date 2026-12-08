@@ -3,9 +3,13 @@ package com.agentroom.app
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -14,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.RecyclerView
 import com.agentroom.app.net.Artifact
@@ -49,6 +54,9 @@ class ChatAdapter(
 
         /** 比这个间隔久才插一条时间 */
         private const val TIME_GAP = 5 * 60.0
+
+        /** 同一个人连续说话，间隔在这以内就算一组（头像/名字只显示一次） */
+        private const val GROUP_GAP = 3 * 60.0
 
         const val PAYLOAD_TEXT = 1
         const val PAYLOAD_THINK = 2
@@ -148,6 +156,13 @@ class ChatAdapter(
     private var dots = 0
     private var ticker: Runnable? = null
 
+    /** 流式光标：chunk 到了亮一下，静默半秒就灭，像打字机 */
+    private var cursorOn = true
+    private val cursorOff = Runnable {
+        cursorOn = false
+        for (id in live) index[id]?.let { notifyItemChanged(it, PAYLOAD_TEXT) }
+    }
+
     // ------------------------------------------------------------ 数据
 
     fun replaceAll(list: List<Msg>) {
@@ -173,6 +188,10 @@ class ChatAdapter(
         }
         val at = appendRow(m)
         notifyItemInserted(at)
+        // 新消息可能让上一条从「组末」变成「组中」，重算它的圆角和间距
+        if (at > 0 && (rows[at - 1].type == T_ME || rows[at - 1].type == T_OTHER)) {
+            notifyItemChanged(at - 1)
+        }
         if (thinking.isNotEmpty()) startTicker()
     }
 
@@ -249,6 +268,9 @@ class ChatAdapter(
         row.msg = old.copy(content = next)
         live.add(id)
         dropThink(id)                 // 有正文了，动画先撤
+        cursorOn = true
+        handler.removeCallbacks(cursorOff)
+        handler.postDelayed(cursorOff, 500)
         notifyItemChanged(at, PAYLOAD_TEXT)
         armThink(id)                  // 再沉默 1.5 秒又会亮：它可能在想下一句
     }
@@ -260,6 +282,8 @@ class ChatAdapter(
         live.remove(id)
         thinkTimers.remove(id)?.let { handler.removeCallbacks(it) }
         thinking.remove(id)
+        handler.removeCallbacks(cursorOff)
+        cursorOn = false
         // live 一起改掉：这条已经说完了，下次重绑不该再挂执行中状态
         rows[at].msg = old.copy(content = text, fmt = fmt, steps = steps, live = false)
         notifyItemChanged(at)
@@ -280,11 +304,27 @@ class ChatAdapter(
         thinkTimers.clear()
         live.clear()
         thinking.clear()
+        handler.removeCallbacks(cursorOff)
+        cursorOn = true
         ticker?.let { handler.removeCallbacks(it) }
         ticker = null
     }
 
-    private fun thinkLabel(): String = "执行中" + "·".repeat(dots % 4)
+    /** 「执行中」后面三个点逐个亮，比一行省略号更像在干活 */
+    private fun thinkLabel(): CharSequence {
+        val sb = SpannableStringBuilder("执行中 ")
+        val phase = dots % 3
+        for (i in 0 until 3) {
+            val start = sb.length
+            sb.append("●")
+            val alpha = if (i == phase) 0xFF else 0x45
+            sb.setSpan(
+                ForegroundColorSpan((alpha shl 24) or 0x8A8F99),
+                start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return sb
+    }
 
     /** 静默地收起（不触发重绑），调用方一般紧接着就会整行刷新 */
     private fun dropThink(id: Long) {
@@ -417,10 +457,33 @@ class ChatAdapter(
             }
             is MsgVH -> {
                 val m = row.msg ?: return
+                val pos = holder.bindingAdapterPosition
+                val first = pos < 0 || !sameGroup(neighborMsg(pos, -1), m)
+                val last = pos < 0 || !sameGroup(m, neighborMsg(pos, 1))
+                val ctx = holder.itemView.context
+
                 holder.avatar.text = initial(m.sender)
                 // 用 tint 而不是 setBackgroundColor：后者会把圆形 drawable 换成纯色方块
                 holder.avatar.backgroundTintList = ColorStateList.valueOf(colorFor(m.sender))
+                // 组内后续消息不再重复头像；INVISIBLE 而不是 GONE，气泡才能和首条对齐
+                holder.avatar.visibility = if (first) View.VISIBLE else View.INVISIBLE
                 holder.name?.text = m.sender
+                holder.name?.setTextColor(
+                    ColorUtils.blendARGB(colorFor(m.sender), ContextCompat.getColor(ctx, R.color.ink), 0.3f)
+                )
+                holder.name?.visibility = if (first) View.VISIBLE else View.GONE
+
+                // 组内收紧、组间留白：一眼能看出哪几条是同一个人连着说的
+                holder.itemView.setPaddingRelative(
+                    dp(ctx, 12f),
+                    dp(ctx, if (first) 8f else 2f),
+                    dp(ctx, 12f),
+                    dp(ctx, if (last) 8f else 2f)
+                )
+                holder.wrap.background = bubbleBg(ctx, m.mine, first, last)
+                // 本地占位气泡还没拿到服务端回执：压暗一点，表示「在发」
+                holder.wrap.alpha = if (m.id < 0) 0.65f else 1f
+
                 holder.wrap.setOnLongClickListener {
                     onLongPress(m)
                     true
@@ -429,6 +492,63 @@ class ChatAdapter(
                 render(holder, m)
             }
         }
+    }
+
+    /** 找上一条/下一条消息行。时间分隔、系统提示跳过；artifact 会打断分组 */
+    private fun neighborMsg(pos: Int, dir: Int): Msg? {
+        var i = pos + dir
+        while (i in rows.indices) {
+            when (rows[i].type) {
+                T_ME, T_OTHER -> return rows[i].msg
+                T_TIME, T_SYSTEM -> i += dir
+                else -> return null
+            }
+        }
+        return null
+    }
+
+    /** 同一个人、3 分钟内算一组 */
+    private fun sameGroup(a: Msg?, b: Msg?): Boolean {
+        if (a == null || b == null) return false
+        if (a.sender != b.sender) return false
+        return kotlin.math.abs(b.ts - a.ts) <= GROUP_GAP
+    }
+
+    /**
+     * 气泡背景。分组后首/末条贴头像那侧收小、末条底部收口，
+     * 中间几条看起来才像一列，而不是一串独立方块。
+     */
+    private fun bubbleBg(ctx: Context, mine: Boolean, first: Boolean, last: Boolean): GradientDrawable {
+        val g = GradientDrawable()
+        val r = dp(ctx, 18f).toFloat()
+        val s = dp(ctx, 6f).toFloat()
+        val tl: Float
+        val tr: Float
+        val br: Float
+        val bl: Float
+        if (mine) {
+            tl = r
+            tr = if (first) s else r
+            br = if (last) s else r
+            bl = r
+        } else {
+            tl = if (first) s else r
+            tr = r
+            br = r
+            bl = if (last) s else r
+        }
+        g.cornerRadii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+        if (mine) {
+            g.colors = intArrayOf(
+                ContextCompat.getColor(ctx, R.color.bubble_me),
+                ContextCompat.getColor(ctx, R.color.bubble_me_end)
+            )
+            g.orientation = GradientDrawable.Orientation.TL_BR
+        } else {
+            g.setColor(ContextCompat.getColor(ctx, R.color.bubble_other))
+            g.setStroke(dp(ctx, 1f), ContextCompat.getColor(ctx, R.color.bubble_stroke))
+        }
+        return g
     }
 
     /**
@@ -594,13 +714,25 @@ class ChatAdapter(
         // 预算不能是「全文减一点点」：1225 字的正文只藏 25 字，展开看着像没反应。
         var budget = if (folded) previewBudget(m.content.length) else Int.MAX_VALUE
         for (b in MdRender.split(m.content)) {
-            if (budget <= 0) break
-            val body = if (b.text.length > budget) b.text.take(budget) else b.text
-            budget -= b.text.length
-            if (b.code) {
-                h.rich.addView(MdRender.codeView(ctx, b.lang, body))
-            } else if (body.isNotBlank()) {
-                h.rich.addView(MdRender.textView(ctx, MdRender.span(body)))
+            when (b.kind) {
+                MdRender.KIND_CODE -> {
+                    // 代码块不按字数截断：折叠时给「N 行」卡片，展开后整块显示
+                    h.rich.addView(MdRender.codeView(ctx, b.lang, b.text, folded) { toggleFold(m) })
+                    budget -= b.text.length
+                }
+                MdRender.KIND_TABLE -> {
+                    h.rich.addView(MdRender.tableView(ctx, b.text))
+                    budget -= 120
+                }
+                MdRender.KIND_RULE -> h.rich.addView(MdRender.ruleView(ctx))
+                else -> {
+                    if (budget <= 0) break
+                    val body = if (b.text.length > budget) b.text.take(budget) else b.text
+                    budget -= b.text.length
+                    if (body.isNotBlank()) {
+                        h.rich.addView(MdRender.textView(ctx, MdRender.span(body)))
+                    }
+                }
             }
         }
         if (m.steps.isNotEmpty()) h.rich.addView(MdRender.stepsView(ctx, m.steps, onArtifact))
@@ -674,8 +806,11 @@ class ChatAdapter(
     }
 
     /** agent 正在跑、还一个字没出的时候给个占位，不然是个空气泡 */
-    private fun display(m: Msg): String =
-        if (m.content.isEmpty() && m.kind == "agent") "…" else m.content
+    private fun display(m: Msg): String {
+        val base = if (m.content.isEmpty() && m.kind == "agent") "…" else m.content
+        // 流式时在末尾挂一个光标；灭的时候用等宽空格占位，避免整行文字左右跳
+        return if (m.id in live) base + (if (cursorOn) " ▍" else "   ") else base
+    }
 
     class TimeVH(v: View) : RecyclerView.ViewHolder(v) {
         val text: TextView = v.findViewById(R.id.time)

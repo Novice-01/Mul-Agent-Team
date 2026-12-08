@@ -107,6 +107,7 @@
     <string name="more_title">更多</string>
     <string name="more_upload">上传文件</string>
     <string name="more_upload_todo">上传文件即将支持</string>
+    <string name="new_messages">↓ %1$d 条新消息</string>
 
     <!-- 「等你选择」：气泡里一个入口，选项从下方弹层选 -->
     <string name="ask_entry">选择（%1$d 项）</string>
