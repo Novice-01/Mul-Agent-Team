@@ -35,17 +35,11 @@ NEW = "01a29999-2222-7000-8000-bbbbbbbbbbbb"     # 更近的一条
 GONE = "01a2dead-3333-7000-8000-cccccccccccc"    # 只有 id，没有文件
 
 FAKE = '''#!/usr/bin/env python3
-import os, sys
+import json, os, sys
 
 home = os.environ["CODEX_HOME"]
 marker = os.path.join(home, "daemon.up")
 args = sys.argv[1:]
-
-if args[-1:] == ["--help"]:
-    # 真 codex 有 app-server 子命令；这台假的不认。available() 因此判「不能双向」，
-    # 接管才会走「投递」分支——否则这条自测的结果会跟着本机装没装 codex 变。
-    print("error: unrecognized subcommand 'app-server'", file=sys.stderr)
-    sys.exit(2)
 
 if args[:3] == ["app-server", "daemon", "version"]:
     if not os.path.exists(marker):
@@ -57,6 +51,23 @@ if args[:3] == ["app-server", "daemon", "version"]:
 if args[:3] == ["app-server", "daemon", "start"]:
     open(marker, "w").write("1")
     print("started")
+    sys.exit(0)
+
+if args[:1] == ["app-server"]:
+    # 双向通道的最小实现：接管会真起一次并握手（codex_app_server.verify），
+    # 回一个 initialize 的 result 就算通过；没有这个分支，接管必须当场失败。
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            m = json.loads(line)
+        except Exception:
+            continue
+        if m.get("method") == "initialize":
+            sys.stdout.write(json.dumps({"id": m.get("id"),
+                                         "result": {"userAgent": "fake"}}) + "\\n")
+            sys.stdout.flush()
     sys.exit(0)
 
 print("unknown args: " + repr(args), file=sys.stderr)
@@ -124,7 +135,7 @@ def read_cfg(path: str) -> dict:
 
 
 def case_auto_pick(cfg_path: str) -> None:
-    """没绑会话 → 自动选最近一条，顺手把 app-server 拉起来。"""
+    """没绑会话 → 自动选最近一条，并真起一次 app-server 验证双向。"""
     code, d = call("/api/panel/codex/takeover", {})
     assert code == 200, (code, d)
     assert d["thread"] == NEW, d
@@ -132,21 +143,21 @@ def case_auto_pick(cfg_path: str) -> None:
 
     texts = " / ".join(s["text"] for s in d["steps"])
     assert "自动选了最近一条" in texts, texts
-    assert "app-server 已拉起" in texts, texts       # 一开始 marker 不存在
+    assert "握手通过" in texts, texts                 # 接管是真起一次，不是看 --help
+    assert "双向" in texts, texts
 
     cfg = read_cfg(cfg_path)
-    assert cfg["session_mode"]["codex"] == "queue", cfg["session_mode"]
-    assert d.get("mode") == "queue", d          # 接管回包要说清最终走哪条
-    assert "手机上答不了" in texts, texts        # 投递要当场讲代价，别让人以为有审批
+    assert cfg["session_mode"]["codex"] == "app-server", cfg["session_mode"]
+    assert d.get("mode") == "app-server", d          # 回包要说清最终走哪条
     assert cfg["sessions"]["codex"]["id"] == NEW, cfg["sessions"]
     assert cfg["sessions"]["codex"]["label"] == "最近的对话", cfg["sessions"]
 
-    # 概览那侧要立刻能看到「可以发」，否则用户点完还得自己再确认一遍
+    # 概览那侧要立刻能看到「审批会到手机」，否则用户点完还得自己再确认一遍
     code, ov = call("/api/panel/overview")
     cq = ov["codex_queue"]
     assert cq["enabled"] and cq["thread"] == NEW, cq
-    assert "可以发" in cq["hint"], cq["hint"]
-    print("[1/5] 没绑会话 → 自动选最近一条 + 拉起 app-server + 写成投递")
+    assert "直接送到手机" in cq["hint"], cq["hint"]
+    print("[1/6] 没绑会话 → 自动选最近一条 + 真起一次 app-server 握手 + 写成双向")
     print("     " + texts)
 
 
@@ -167,7 +178,7 @@ def case_keep_bound(cfg_path: str) -> None:
     assert t["current"] == OLD, t
     assert [r["id"] for r in t["targets"]][0] == NEW, "列表应该最近在前"
     assert any(r["current"] for r in t["targets"]), t
-    print("[2/5] 已绑会话被沿用；下拉把「当前」标出来，列表最近在前")
+    print("[2/6] 已绑会话被沿用；下拉把「当前」标出来，列表最近在前")
 
 
 def case_gone(cfg_path: str) -> None:
@@ -179,7 +190,7 @@ def case_gone(cfg_path: str) -> None:
     assert "找不到 rollout" in detail, detail
     after = read_cfg(cfg_path)["sessions"]["codex"]
     assert after == before, f"拒绝之后配置却被改了：{before} -> {after}"
-    print("[3/5] id 过期 → 当场拒绝，配置原样不动")
+    print("[3/6] id 过期 → 当场拒绝，配置原样不动")
     print("     " + str(detail)[:110])
 
 
@@ -217,11 +228,44 @@ def case_name_first(cfg_path: str) -> None:
     assert code == 200, (code, d)
     assert d["label"] == "持气率预测 (3)", d
     assert read_cfg(cfg_path)["sessions"]["codex"]["label"] == "持气率预测 (3)"
-    print("[5/5] 名字优先用桌面版侧栏的 name；换目标时旧名字不残留")
+    print("[6/6] 名字优先用桌面版侧栏的 name；换目标时旧名字不残留")
+
+
+def case_broken_channel(cfg_path: str) -> None:
+    """app-server 起不来时必须当场拒绝，不能静默写成「投递」。
+
+    这是这一版改动的全部要点：一条答不了审批的通道不该被当成「接管成功」，
+    否则用户要等到第一次被审批卡住，才发现手机上根本没有卡片。
+    """
+    before = read_cfg(cfg_path)
+    cfg = dict(before)
+    cfg["codex_cmd"] = ["/bin/false", "exec", "{prompt}"]     # 秒退，握手必然失败
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    code, _ = call("/api/panel/reload", {}, "POST")
+    assert code == 200, code
+
+    code, d = call("/api/panel/codex/takeover", {"thread": OLD})
+    assert code == 400, (code, d)
+    detail = d.get("detail") if isinstance(d, dict) else str(d)
+    assert "起不了 app-server" in detail, detail
+    after = read_cfg(cfg_path)
+    assert after["session_mode"]["codex"] == before["session_mode"]["codex"], \
+        f"拒绝之后通道被改了：{before['session_mode']} -> {after['session_mode']}"
+    assert after["sessions"]["codex"] == before["sessions"]["codex"], \
+        f"拒绝之后绑定被改了：{before['sessions']['codex']} -> {after['sessions']['codex']}"
+
+    # 恢复，后面的 case 还要用
+    cfg["codex_cmd"] = before["codex_cmd"]
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    call("/api/panel/reload", {}, "POST")
+    print("[4/6] app-server 起不来 → 当场拒绝，配置原样不动")
+    print("     " + str(detail)[:110])
 
 
 def case_legacy_cdp(cfg_path: str) -> None:
-    """老配置残留 codex: cdp：写不进去、概览照样按投递判、接管能改回来。"""
+    """老配置残留 codex: cdp：接口拒绝、概览照样按双向判、接管能改回来。"""
     cfg = read_cfg(cfg_path)
     cfg["session_mode"]["codex"] = "cdp"
     with open(cfg_path, "w", encoding="utf-8") as f:
@@ -232,21 +276,20 @@ def case_legacy_cdp(cfg_path: str) -> None:
     assert code == 400, (code, d)
     assert "CDP" in str(d.get("detail")), d
 
-    # 文件里残留的值：概览不能显示「没启用」，得按投递查并说明怎么修。
+    # 文件里残留的值：codex 恒走 app-server，概览不能因为一个死值就显示「没启用」。
     # 直接改盘上的文件不会动到内存里的配置，先让服务重读一次——这也正是
     # 「有人手改 config.json」时的真实路径。
     code, _ = call("/api/panel/reload", {}, "POST")
     assert code == 200, code
     code, ov = call("/api/panel/overview")
     cq = ov["codex_queue"]
-    assert cq["enabled"], cq
-    assert "CDP" in cq["hint"] and "一键接管" in cq["hint"], cq["hint"]
+    assert cq["enabled"] and cq["mode"] == "app-server", cq
 
     # 一键接管把它改回来
     code, d = call("/api/panel/codex/takeover", {"thread": OLD})
     assert code == 200, (code, d)
-    assert read_cfg(cfg_path)["session_mode"]["codex"] == "queue"
-    print("[4/5] codex 的 cdp 残留：接口拒绝、概览按投递判、一键接管改回 queue")
+    assert read_cfg(cfg_path)["session_mode"]["codex"] == "app-server"
+    print("[5/6] codex 的 cdp 残留：接口拒绝、概览按双向判、一键接管改回 app-server")
 
 
 def main() -> None:
@@ -293,8 +336,9 @@ def main() -> None:
             case_auto_pick(cfg_path)
             case_keep_bound(cfg_path)
             case_gone(cfg_path)
-            case_name_first(cfg_path)
+            case_broken_channel(cfg_path)
             case_legacy_cdp(cfg_path)
+            case_name_first(cfg_path)
             print("\n一键接管验证通过。")
         finally:
             proc.terminate()

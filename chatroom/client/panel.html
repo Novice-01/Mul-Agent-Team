@@ -1157,16 +1157,13 @@ function renderSessionCards(){
     const sp = sess[aid] || {};
     // 缺省通道和后端 sessions.mode_of 对齐：Codex 是双工，其余是协作式
     let mode = modes[aid] || (aid === 'codex' ? 'duplex' : 'cooperative');
-    // 老配置里可能还留着 codex: cdp。桌面版不允许调试端口，这条走不通，
-    // 后端已经把它改判成投递；界面不能还显示「CDP 直控」，否则会对着假状态排查。
-    if (aid === 'codex' && mode === 'cdp') mode = 'queue';
+    // 后端对 codex 只认一条：app-server（双向）。queue 是单向投递，答不了审批，
+    // 已经在通道层拿掉了；配置里残留的 cdp 也不再显示成「CDP 直控」。
     // Antigravity：以后端判的为准。它配置里写 cdp 也可能实际走接口（不重启那条）。
     if (aid === 'antigravity' && AGY_MODE) mode = AGY_MODE;
     if (aid === 'antigravity' && mode === 'duplex') mode = 'hub';
-    // Codex 只有两条路：投递（进桌面版会话，能同时看到）和双工（后台跑，看不见）。
-    // cdp 不再出现在选项里——那是死路，以前摆出来等于让人自己撞墙。
     if (aid === 'codex' && CODEX_MODE) mode = CODEX_MODE;
-    const modeList = aid === 'codex' ? ['app-server', 'queue', 'duplex']
+    const modeList = aid === 'codex' ? ['app-server']
                    : (aid === 'antigravity' ? ['hub', 'cooperative', 'cdp']
                                             : ['duplex', 'cooperative', 'cdp']);
 
@@ -1195,7 +1192,7 @@ function renderSessionCards(){
             <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="01a22ce5-..."></div>
           <div class="field"><label>显示名</label>
             <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-          <span class="tip">双向 = 房间自己起 codex 进程，能收选择题和审批（默认，一键接管就选它）；投递 = 消息塞进这条活会话，桌面版看得见但手机上答不了；双工 = 服务端起 codex exec，界面里看不见。留空 id 则自己新开一条。</span>
+          <span class="tip">双向 = 房间自己起 codex 进程，选择题和审批直接送到手机（唯一目标，一键接管就选它）。留空 id 则自己新开一条。</span>
         </details>
       </div>`;
     }

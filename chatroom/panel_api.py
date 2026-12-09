@@ -19,7 +19,6 @@ import json
 import os
 import platform
 import shutil
-import subprocess
 import time
 import urllib.request
 from datetime import datetime
@@ -36,7 +35,7 @@ _ctx: dict = {}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 # 各成员可选的通道。queue 是「投递到一条活着的会话」，只有 codex 提供入口。
-MODES_ALLOWED = ("duplex", "cooperative", "cdp", "queue", "hub")
+MODES_ALLOWED = ("duplex", "cooperative", "cdp", "queue", "hub", "app-server")
 
 
 def _detect_version() -> str:
@@ -202,10 +201,11 @@ def _db_path() -> str:
 
 
 def _codex_queue_state(cfg: dict) -> dict:
-    """投递通道现在的处境，一句话讲清「能不能发、为什么不能」。
+    """当前通道的处境，一句话讲清「能不能发、为什么不能」。
 
-    这些判断以前留给用户记（「先切走那个会话」「daemon 别停」），记不住就
-    只看到「执行中」。放到概览里，面板和手机端能直接显示当前状态。
+    codex 现在恒走 app-server（见 sessions.mode_of）：只有它接得住审批和
+    选择题。queue 只在 AGENTROOM_CODEX_CHANNEL 强制时出现，是诊断路径——
+    面板照实说「这轮答不了审批」，别让人以为功能坏了。
     """
     # 用 mode_of 而不是照抄配置：配置写 queue，实际可能已经走 app-server
     # （能双向就双向，见 sessions.mode_of）。照抄会让概览说「投递、等桌面版接手」，
@@ -220,9 +220,7 @@ def _codex_queue_state(cfg: dict) -> dict:
                          "（房间里给它单开一条线程，不占你桌面版那条）")
         return state
     if mode != "queue":
-        fallback = getattr(_sessions, "CODEX_FALLBACK_WHY", "")
-        if fallback and (cfg.get("session_mode") or {}).get("codex") in ("queue", "duplex", None):
-            state["hint"] = f"双向通道没起来（{fallback}），这轮只能投递——选择题得你上电脑点"
+        state["hint"] = f"通道 {mode or '未设置'} 不认识，点「一键接管」重配"
         return state
     try:
         from drivers import rollout
@@ -242,16 +240,13 @@ def _codex_queue_state(cfg: dict) -> dict:
         return state
 
     if state["pending"]:
-        state["hint"] = (f"有 {state['pending']} 条消息还挂在 codex 队列里没被接手——"
-                         f"打开 Codex 桌面版，或在自检里把 app-server 拉起来")
+        state["hint"] = (f"被强制成投递（诊断用），有 {state['pending']} 条消息还挂在"
+                         f"队列里没被接手——这轮答不了审批")
     elif state["owner"] == "Codex 桌面版":
-        state["hint"] = ("Codex 桌面版正占着这条会话的写锁；发消息前把它切走（点回项目列表）更稳。"
-                         "占着也不是一定失败，只是可能要等一下")
+        state["hint"] = ("被强制成投递（诊断用），答不了审批；Codex 桌面版正占着这条会话的写锁，"
+                         "发消息前把它切走更稳")
     else:
-        state["hint"] = "可以发：消息会直接进 Codex 桌面版那条会话"
-    if (cfg.get("session_mode") or {}).get("codex") == "cdp":
-        state["hint"] = ("配置里还写着 CDP——Codex 桌面版不允许调试端口，这条走不通，"
-                         "已按投递处理；点「一键接管」把配置改回来")
+        state["hint"] = "被强制成投递（诊断用），能发过去，但答不了审批——要审批就到电脑前点"
     return state
 
 
@@ -457,7 +452,7 @@ async def put_sessions(request: Request):
             # cdp 对 codex 是死路：桌面版 allowDevtools=false，调试端口只在启动
             # 瞬间开一下就关，探不到页面。写进配置只会让人以为「配好了但不通」。
             if mode == "cdp" and aid == "codex":
-                raise HTTPException(400, "codex 不能走 CDP（桌面版不允许调试端口），用「投递」")
+                raise HTTPException(400, "codex 不能走 CDP（桌面版不允许调试端口），用双向（app-server）")
             # hub 是 Antigravity 自己的本地接口，别家没有；写上去等于永远派不出去。
             if mode == "hub" and aid != "antigravity":
                 raise HTTPException(400, f"{aid} 没有本地接口通道（只有 Antigravity 有）")
@@ -546,43 +541,11 @@ async def scan_sessions(request: Request, limit: int = 20):
 
 
 # ---------------------------------------------------------------- Codex 接管
-# Codex 只有两条真通道，别的都是死路：
-#   queue  —— 消息进你桌面版那条会话（你在项目底下能同时看到），前提是
-#             app-server 活着、那条会话的文件还在。
-#   duplex —— 服务端自己起进程，回复干净，但界面上看不见（问「为什么手机发的
-#             话桌面版没有」时，答案就是走了这条）。
-# cdp 对 Codex 是死路：桌面版 allowDevtools=false，--remote-debugging-port 只在
-# 启动瞬间打印一行就关。以前面板把这个选项摆出来，还让人「自己带调试端口打开」，
-# 等于指了条走不通的路。现在 codex 卡片只有一个按钮，后台把这几件事一次做完。
-
-def _codex_exe(cfg: dict) -> str:
-    return str((cfg.get("codex_cmd") or ["codex"])[0])
-
-
-def _daemon_probe(exe: str) -> tuple[bool, str]:
-    try:
-        out = subprocess.run([exe, "app-server", "daemon", "version"],
-                             capture_output=True, text=True, timeout=25)
-    except Exception as exc:
-        return False, str(exc)
-    blob = (out.stdout or "") + (out.stderr or "")
-    ok = out.returncode == 0 and "Error:" not in blob and '"' in blob
-    return ok, blob.strip()[:240]
-
-
-def _daemon_up(cfg: dict) -> tuple[bool, str]:
-    """app-server 在不在；不在就拉一次。桌面版开着时这一步是幂等的。"""
-    exe = _codex_exe(cfg)
-    ok, blob = _daemon_probe(exe)
-    if ok:
-        return True, "app-server 已在跑"
-    try:
-        subprocess.run([exe, "app-server", "daemon", "start"],
-                       capture_output=True, text=True, timeout=90)
-    except Exception as exc:
-        return False, f"拉不起 app-server：{exc}"
-    ok, blob = _daemon_probe(exe)
-    return (True, "app-server 已拉起") if ok else (False, f"app-server 起不来：{blob or '无输出'}")
+# Codex 只有一条能答审批的路：app-server（双向）。queue（投递进桌面版那条）是
+# 单向的——消息进得去、答案出不来，它停下来问「放行吗」时我们只能等到超时，
+# 所以那不是「另一种通道」，而是缺了审批的降级，不再作为接管目标。
+# cdp 是死路：桌面版 allowDevtools=false，调试端口只在启动瞬间开一下就关。
+# 面板上 codex 只有一个操作：接管。后台认会话、真起一次 app-server、绑上去。
 
 
 @router.get("/codex/targets")
@@ -599,8 +562,8 @@ async def codex_targets(request: Request, limit: int = 12):
         raise HTTPException(400, f"扫描失败：{exc}")
     for r in rows:
         r["current"] = str(r.get("id") or "") == cur
-    # 回的是「真正会走哪条通道」，不是配置里写的字面值：codex 的 cdp 会被
-    # sessions.mode_of 改判成投递，界面照着显示才不会自相矛盾。
+    # 回的是「真正会走哪条通道」，不是配置里写的字面值：codex 恒走
+    # app-server（见 sessions.mode_of），界面照着显示才不会自相矛盾。
     try:
         import sessions as _sessions
         mode = _sessions.mode_of("codex", cfg)
@@ -612,7 +575,7 @@ async def codex_targets(request: Request, limit: int = 12):
 
 @router.post("/codex/takeover")
 async def codex_takeover(request: Request):
-    """一键接管：认会话 → 查文件 → 拉 daemon → 写成投递 → 回显能不能发。
+    """一键接管：认会话 → 查文件 → 真起一次 app-server → 绑成双向通道。
 
     目标会话的挑法有三层，越靠前越优先：请求里指名的 → 已经绑过的 →
     本机最近用过的那条。全都没有就直说「先去桌面版开一个」，不去瞎猜。
@@ -669,22 +632,21 @@ async def codex_takeover(request: Request):
     # 不是它叫什么。真要看文件名去 rollout 目录。
     steps.append({"ok": True, "text": "会话文件找到了，这条会话能被读到"})
 
-    # 接管选哪条通道，不该由用户去 config 里写。
-    # 「能双向就双向」：双向才答得了审批和选择题，而这是接管之后唯一要的
-    # 效果；投递只在这台 codex 没有 app-server 子命令时才用，并且当场说清
-    # 代价（手机上答不了，得去电脑前点）—— 别让人以为接管完就什么都有了。
+    # 接管只做一件事：真起一次 app-server，通了才写配置。
+    #
+    # 不通就当场拒绝，不写任何东西。这不是苛刻，是唯一诚实的选项：审批和
+    # 选择题只走这条双向通道，退回投递等于「接管成功」但少了用户唯一要的
+    # 那半功能，而且要等到第一次被卡住才发现。
     import codex_app_server
-    bidi, why = await asyncio.to_thread(codex_app_server.available, cfg)
-    if bidi:
-        cfg.setdefault("session_mode", {})["codex"] = "app-server"
-        steps.append({"ok": True, "text": "通道：双向 —— 它要你选/要你点头会直接送到手机"})
-    else:
-        # 投递才需要 daemon 来接手，双向是我们自己起进程，不用它
-        ok, msg = await asyncio.to_thread(_daemon_up, cfg)
-        steps.append({"ok": ok, "text": msg})
-        cfg.setdefault("session_mode", {})["codex"] = "queue"
-        steps.append({"ok": False,
-                      "text": f"通道：投递（{why}）—— 能派活，但需要审批时手机上答不了"})
+    ok, why = await codex_app_server.verify(cfg)
+    if not ok:
+        raise HTTPException(
+            400,
+            f"这台 codex 起不了 app-server（{why}）。审批和选择题只走这条双向通道，"
+            f"先升级 ChatGPT / codex-cli 再接管；配置没有改动。")
+    cfg.setdefault("session_mode", {})["codex"] = "app-server"
+    steps.append({"ok": True, "text": "通道：双向 —— 真起了一次并握手通过，"
+                                       "它要你选/要你点头会直接送到手机"})
     sess = dict(cfg.get("sessions") or {})
     spec = dict(sess.get("codex") or {})
     spec["id"] = want

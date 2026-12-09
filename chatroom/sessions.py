@@ -1247,18 +1247,12 @@ class CooperativeSession:
 
 # 配置里没写 session_mode 时的兜底。Codex 没有入站接口，它自己不会来 room_pull，
 # 按协作式处理等于把任务投进队列再没人取——旧配置（没有 codex 这一项）就会卡死。
-# 所以它的兜底是双工：至少还能起 `codex exec` 把话送到。
 DEFAULT_MODE = {"codex": "duplex"}
 
-# codex 没能走成双向时的原因（「codex 版本太老」「被判死了」…）。
-# 面板和自检读它来解释「为什么没有选择题」，比让人猜好。
-CODEX_FALLBACK_WHY = ""
-
-# Codex 能走的通道就两种。cdp 在这里是死路：桌面版（ChatGPT.app）把
-# allowDevtools 关着，--remote-debugging-port 只在启动瞬间打印一行就关，
-# 探不到页面；写进配置的人会以为「配好了」，实际每次派活都超时。
-# 与其报错，不如改判成投递——它至少能把话送进同一条会话，还能从 rollout 读回。
-CODEX_MODES = ("queue", "duplex")
+# Codex 只有一条能答审批的路：app-server。queue 是单向投递（话进得去、答案
+# 出不来），它不该被当成「可选通道」——那是静默失效。能不能跑起来由
+# codex_app_server.verify 在接管/派活时真起一次判定，当场报错。
+CODEX_MODES = ("app-server",)
 
 # Antigravity 能走的通道：
 #   hub          —— 它自己 language_server 的本地接口，开着就能投，不重启
@@ -1270,24 +1264,18 @@ ANTIGRAVITY_MODES = ("hub", "cooperative", "cdp")
 def mode_of(agent_id: str, cfg: dict) -> str:
     """某成员当前的通道。面板展示和真正派活必须用同一个判断，否则会对着假状态排查。"""
     mode = (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
-    # Codex：能双向就双向，不叫人去改配置。
+    # Codex 恒走 app-server，不再问「能不能」。
     #
-    # queue 是单向投递——话塞得进去，答案出不来。所以「要不要你点」这类问题
-    # 它挂在那条 WAITING 上等，等到超时（要么你去电脑前点，要么这一轮白跑）。
-    # app-server 是唯一有回答通道的接法，而它只是「codex 有没有这个子命令」的
-    # 客观问题，不是用户该记的开关：起得来就走它，起不来退回投递。
-    # 老配置里 codex: cdp 早就是死路了（桌面版关着 devtools），一并在这里收掉。
+    # queue 是单向投递：话塞得进去，答案出不来，它停下来问「放行吗」时我们
+    # 只能等到超时。也就是说它不是「另一种通道」，是「缺了审批的降级」。
+    # 所以这里直接给 app-server；真起不来会在接管和派活时当场报错，而不是
+    # 悄悄换一条答不了审批的管子——那种失败用户要等一小时才发现。
+    # AGENTROOM_CODEX_CHANNEL=queue 只留给自测和诊断强制指定。
     if agent_id == "codex":
-        try:
-            from codex_app_server import available
-            ok, why = available(cfg)
-        except Exception as exc:  # 探不通就当没有，别因为一句探测把派活打死
-            ok, why = False, f"探测失败：{exc}"
-        if ok:
-            return "app-server"
-        # 探不到就把原因留给面板/自检显示，否则用户只看到「没有选择题」而没有线索
-        global CODEX_FALLBACK_WHY
-        CODEX_FALLBACK_WHY = why
+        force = (os.environ.get("AGENTROOM_CODEX_CHANNEL") or "").strip().lower()
+        if force in ("queue", "cooperative", "duplex"):
+            return "queue"
+        return "app-server"
     # Antigravity 的三条路各有前提，这里按「现在真的能用哪条」判，而不是照抄配置：
     #
     #   hub         接口在（桌面版开着）+ 手里有会话 → 直接投，不用重启
@@ -1295,8 +1283,6 @@ def mode_of(agent_id: str, cfg: dict) -> str:
     #               只有 hub 彻底不可用（应用没开 / 老版本没这个接口）时才值得走，
     #               否则为了一个通道去中断用户手上的活（启动器拉起来的还得重来一遍）
     #   cooperative 没绑会话就没法投；退回队列等人工接手，别把任务直接判失败
-    if agent_id == "codex" and mode == "cdp":
-        return "queue"
     if agent_id == "antigravity" and mode in ("cdp", "cooperative"):
         spec = (cfg.get("sessions") or {}).get(agent_id) or {}
         bound = str(spec.get("id") or "").strip()

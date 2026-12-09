@@ -4,6 +4,35 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.45] - 2026-12-09
+
+### Removed
+
+- **codex 的「能不能双向」判定整段删掉。** 那是个 `codex app-server --help`
+  探测：只证明「有这个词」，不证明它跑得起来；更糟的是判不通时静默退回投递——
+  一条答不了审批的通道。「一键接管」于是会在少了一半功能的情况下显示成功，
+  用户要等到第一次被卡住才发现手机上没卡片。现在 `sessions.mode_of` 对 codex
+  恒返回 `app-server`，不再有分支；`AGENTROOM_CODEX_CHANNEL` 只留给自测/诊断。
+
+### Changed
+
+- **接管改为「真起一次」。** `codex_app_server.available/_probe` →
+  `async verify(cfg)`：起真进程、发 `initialize`、拿到回包才算通过。接管时
+  失败直接 400 并说明「先升级 ChatGPT / codex-cli」，**配置一个字都不写**。
+- `codex_live_selftest` 同步改用 `verify`。
+
+### Fixed
+
+- `MODES_ALLOWED` 漏了 `app-server`：面板上把 codex 通道选成双向会被
+  `/api/sessions` 回 400。2.6.44 加了这个选项，校验表却没跟上。
+- 删掉随投递一起作废的 `_daemon_up` / `_daemon_probe` 与相关面板文案。
+
+### Added
+
+- `codex_takeover_selftest` 新增一条：app-server 起不来时接管必须当场拒绝、
+  配置原样不动（用 `/bin/false` 当 codex，握手必然失败）。原「投递分支」
+  的断言全部改成双向。
+
 ## [2.6.44] - 2026-12-09
 
 ### Changed

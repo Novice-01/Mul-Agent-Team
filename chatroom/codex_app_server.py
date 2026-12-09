@@ -24,16 +24,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import subprocess
-import time
 from typing import Callable
 
 ASK_METHOD = "item/tool/requestUserInput"
-
-# 「这台机器上的 codex 到底认不认 app-server」的答案缓存：命令 → (问到的时间, 结论, 原因)。
-# 面板一次刷新会连着问好几遍「codex 走哪条通道」，每次都 fork 一个 codex 太浪费。
-_CHAN_CACHE: dict[tuple, tuple[float, bool, str]] = {}
-_CHAN_TTL = 120.0
 
 
 def cmd_of(cfg: dict) -> list[str]:
@@ -49,53 +42,32 @@ def cmd_of(cfg: dict) -> list[str]:
     return base + ["app-server"]
 
 
-def available(cfg: dict) -> tuple[bool, str]:
-    """codex 这条通道能不能双向。返回 (能用, 为什么)。
+async def verify(cfg: dict) -> tuple[bool, str]:
+    """真起一次 app-server 并完成握手，通了才算这台机器能答审批。
 
-    为什么需要问这一句：queue 是单向投递——消息进得去，答案出不来，所以
-    「要不要你点」这类问题它答不了。app-server 是唯一能答的通道，可是老版本
-    codex 根本没有这个子命令，硬切会让每次派活都失败。于是判一句再定，
-    起得来就双向、起不来就退回投递，让用户不必记这个开关。
+    以前这里是 `codex app-server --help` 看有没有这个子命令——那只证明
+    「有这个词」，不证明它跑得起来；更糟的是，判不通就静默退回投递，用户
+    要等到第一次被审批卡住才发现手机上根本没有卡片。所以现在起真进程、
+    `initialize` 拿到回包才算通过，失败就带着原因当场报出来（接管直接拒绝），
+    而不是换一条答不了审批的管子继续装作能用。
     """
     force = (os.environ.get("AGENTROOM_CODEX_CHANNEL") or "").strip().lower()
-    if force in ("queue", "cooperative"):
-        return False, f"AGENTROOM_CODEX_CHANNEL={force}"
-    if force in ("app-server", "appserver"):
-        return True, f"AGENTROOM_CODEX_CHANNEL={force}"
-    if cfg.get("app_server_cmd"):
-        # 显式给了启动命令就是「我说了算」，不再去探——测试用的假服务端经不起 --help
-        return True, "配置里指定了 app_server_cmd"
-
-    exe = cmd_of(cfg)
-    key = tuple(exe) + (str(cfg.get("app_server_model") or ""),)
-    now = time.time()
-    hit = _CHAN_CACHE.get(key)
-    if hit and now - hit[0] < _CHAN_TTL:
-        return hit[1], hit[2]
-    ok, why = _probe(exe)
-    _CHAN_CACHE[key] = (now, ok, why)
-    return ok, why
-
-
-def _probe(exe: list[str]) -> tuple[bool, str]:
-    """`codex app-server --help`：认得这个子命令就退出 0。
-
-    只探子命令存不存在，不起真服务——真起来会占住一条 thread，而这里只是
-    想知道「有没有这个口」。3 秒足够，慢就是不对劲。
-    """
+    if force in ("queue", "cooperative", "duplex"):
+        return False, f"AGENTROOM_CODEX_CHANNEL={force} 强制成投递（自测/诊断用）"
+    srv = CodexAppServer("codex", cfg)
     try:
-        out = subprocess.run(exe + ["--help"], capture_output=True, text=True, timeout=3)
-    except FileNotFoundError:
-        return False, f"没找到 {exe[0]}"
-    except subprocess.TimeoutExpired:
-        return False, "问 --help 超时（codex 卡住了？）"
-    except OSError as exc:
-        return False, f"起不来：{exc}"
-    blob = (out.stdout or "") + (out.stderr or "")
-    if out.returncode != 0:
-        first = next((ln.strip() for ln in blob.splitlines() if ln.strip()), "")
-        return False, f"这个 codex 没有 app-server 子命令" + (f"（{first[:60]}）" if first else "")
-    return True, "app-server 可用"
+        await asyncio.wait_for(srv.start(),
+                               timeout=float(cfg.get("app_server_probe_timeout") or 20))
+    except asyncio.TimeoutError:
+        return False, "起 app-server 超时（20 秒没握手回包）"
+    except Exception as exc:
+        return False, str(exc) or exc.__class__.__name__
+    finally:
+        try:
+            await srv.close()
+        except Exception:
+            pass
+    return True, "app-server 起得来，握手通过"
 
 
 

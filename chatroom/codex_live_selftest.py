@@ -33,7 +33,7 @@ async def main() -> int:
         "sessions": {"codex": {"id": ""}},
     }
     print("codex:", CODEX)
-    print("可用（双向）:", C.available(cfg))
+    print("verify（真起一次+握手）:", await C.verify(cfg))
 
     sess = C.CodexAppServer("codex", cfg)
     await sess.start()

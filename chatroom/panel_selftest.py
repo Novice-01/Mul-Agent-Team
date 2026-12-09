@@ -121,7 +121,7 @@ def main() -> None:
         assert code == 200, ov
         assert ov["server"]["port"] == PORT
         assert len(ov["agents"]) == 3
-        assert ov["sessions"]["codex"] == "duplex"
+        assert ov["sessions"]["codex"] == "app-server"
         assert ov["config"]["token"] == TOKEN
         print(f"[3/9] 概览：{len(ov['agents'])} 个成员，"
               f"{ov['stats']['messages']} 条消息，数据库 {ov['server']['db_human']}")

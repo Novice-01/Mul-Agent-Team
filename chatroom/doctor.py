@@ -185,12 +185,16 @@ def check_codex_queue(cfg: dict) -> None:
     """
     mode = _mode_of("codex", cfg)
     if mode == "app-server":
-        # 双向通道：不用等桌面版来接手，也就不查队列；但要确认它真起得来，
-        # 否则「能答审批」这句承诺是空的。
+        # 双向通道：不查队列、不等桌面版接手。这里不做真探测——自检会被
+        # 频繁跑，起一个 app-server 太贵；真正「起不起得来」在接管和派活时
+        # 当场验证（codex_app_server.verify），失败会直接报错，不会静默降级。
         import codex_app_server
-        ok, why = codex_app_server.available(cfg)
-        add(OK if ok else WARN, "Codex app-server（双向）",
-            "能接住选择题/审批" if ok else f"配成双向但起不来：{why}")
+        exe = codex_app_server.cmd_of(cfg)
+        if os.path.isabs(exe[0]) and not os.path.exists(exe[0]):
+            add(BAD, "Codex 通道（双向）", f"找不到 {exe[0]}，派活会失败")
+        else:
+            add(OK, "Codex 通道（双向）",
+                "能接住选择题/审批；起不来时接管与派活会当场报错")
         return
     if mode != "queue":
         return

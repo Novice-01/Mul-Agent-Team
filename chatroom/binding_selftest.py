@@ -151,26 +151,27 @@ def test_resume_failure_modes() -> None:
 
 
 async def test_codex_cdp() -> None:
-    """Codex 的 cdp 是死路，老配置要按投递处理（别再把任务派进一个打不开的端口）。"""
+    """Codex 只有一条通道：app-server。cdp 是死路，残留值也不再改判成投递。"""
     base = {"workdir": tempfile.mkdtemp()}
 
-    # 默认仍是原来的 duplex（`codex exec`），老配置改不改都能跑
+    # 不论配置写什么（默认、duplex、queue、cdp），都只能走 app-server——
+    # 另外几条都答不了审批，属于静默失效。
     d = sessions.build("codex", base)
-    assert isinstance(d, sessions.DuplexSession), f"默认通道被改了：{type(d).__name__}"
+    assert isinstance(d, sessions.CodexAppServerSession), f"默认通道被改了：{type(d).__name__}"
 
     # 桌面版 allowDevtools=false，--remote-debugging-port 只在启动瞬间开一下就关，
-    # 所以 cdp 探不到页面。配置里残留这个值时按投递处理：至少能把话送进同一条
-    # 会话，还能从 rollout 读回来。写进配置的动作由面板接口挡掉（见自测 4）。
+    # 所以 cdp 探不到页面。残留这个值也只是个死值，实际仍走 app-server；
+    # 写进配置的动作本身由面板接口挡掉（见自测 4）。
     cfg_cdp = dict(base, session_mode={"codex": "cdp"},
                    drivers={"codex": {"cdp_url": "http://127.0.0.1:9224",
                                       "input": "#prompt", "send": "#send", "reply": "body"}})
     c = sessions.build("codex", cfg_cdp)
-    assert isinstance(c, sessions.CodexQueueSession), f"cdp 残留没改判：{type(c).__name__}"
+    assert isinstance(c, sessions.CodexAppServerSession), f"cdp 残留没改判：{type(c).__name__}"
     assert c.agent_id == "codex"
     # 别家不受影响：workbuddy 的 cdp 仍然是真的 CDP
     w = sessions.build("workbuddy", dict(base, session_mode={"workbuddy": "cdp"}))
     assert isinstance(w, sessions.CDPSession), type(w).__name__
-    print("[8/10] codex 的 cdp 残留改判为投递；workbuddy 的 cdp 不变")
+    print("[8/10] codex 的 cdp 残留不再起作用（恒走 app-server）；workbuddy 的 cdp 不变")
 
     # Codex 已经不在 CDP 成员表里了：桌面版关掉了 allowDevtools，那条路走不通。
     # 留个空壳（launchable=False + 让用户自己带调试端口）只会把人领到死胡同，
