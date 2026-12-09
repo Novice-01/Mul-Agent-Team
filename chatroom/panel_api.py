@@ -1000,6 +1000,16 @@ async def tasks(request: Request, status: str = "", limit: int = 100):
     guard(request)
     dbm = _ctx["db"]
     rows = dbm.recent_tasks(min(max(limit, 1), 500), status or None)
+    # 把 blocked 任务对应的 approval 消息 id 带上，面板才能走 /api/approve
+    # （审批要写回消息为「已批准/已拒绝」，老 task action 做不到这件事）。
+    with dbm.conn() as c:
+        approvals = {
+            r["task_id"]: r["id"] for r in c.execute(
+                "SELECT id, task_id FROM messages WHERE kind='approval' AND fmt='approval'"
+            ).fetchall()
+        }
+    for t in rows:
+        t["approval_id"] = approvals.get(t["id"], "")
     return {"ok": True, "count": len(rows), "tasks": rows, "counts": dbm.task_counts()}
 
 

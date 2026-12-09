@@ -954,12 +954,21 @@ async function loadTasks(){
   const rows = d.tasks.map(t => {
     const ops = [];
     if (t.status === 'blocked') {
-      ops.push(`<button class="btn sm primary" onclick="taskAction('${t.id}','approve')">批准</button>`);
-      ops.push(`<button class="btn sm danger" onclick="taskAction('${t.id}','cancel')">取消</button>`);
+      // 新的权限模式会发一条 kind=approval 的消息，审批走 /api/approve；
+      // 老版本 blocked 任务没有 approval 消息，退回原来的 task approve。
+      const mid = t.approval_id || '';
+      if (mid) {
+        ops.push(`<button class="btn sm primary" onclick="approvalAction('${mid}',true)">允许</button>`);
+        ops.push(`<button class="btn sm danger" onclick="approvalAction('${mid}',false)">拒绝</button>`);
+      } else {
+        ops.push(`<button class="btn sm primary" onclick="taskAction('${t.id}','approve')">批准</button>`);
+        ops.push(`<button class="btn sm danger" onclick="taskAction('${t.id}','cancel')">取消</button>`);
+      }
     } else if (['queued', 'running'].includes(t.status)) {
       ops.push(`<button class="btn sm" onclick="taskAction('${t.id}','reassign','codex')">改派 Codex</button>`);
       ops.push(`<button class="btn sm danger" onclick="taskAction('${t.id}','cancel')">取消</button>`);
     } else {
+      ops.push(`<button class="btn sm" onclick="showCheckpoint('${t.id}')">看改动</button>`);
       ops.push(`<button class="btn sm" onclick="taskAction('${t.id}','retry')">重跑</button>`);
     }
     const result = t.result || t.error || '';
@@ -980,6 +989,39 @@ async function taskAction(tid, action, to){
     toast(action === 'cancel' ? '已取消' : action === 'approve' ? '已批准，开始执行' : '已重新入队');
     loadTasks();
     if (tab === 'overview') loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+/* t3code 风格：权限审批、逐 turn 的 diff / 回滚 */
+async function approvalAction(mid, allow){
+  try {
+    await api('/approve', { method: 'POST', body: { id: Number(mid), allow } });
+    toast(allow ? '已批准，开始执行' : '已拒绝');
+    loadTasks();
+    if (tab === 'overview') loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function showCheckpoint(tid){
+  try {
+    const d = await api('/tasks/' + encodeURIComponent(tid) + '/checkpoint');
+    if (!d.available) { toast('这条任务没有文件快照（工作目录不是 git 仓库）', true); return; }
+    const files = (d.files || []).map(f => `${f.path}  +${f.add} -${f.del}`).join('\n')
+      || '这一轮没有文件改动';
+    const text = `这一轮改了什么（${tid}）\n\n${files}\n\n--- diff ---\n${(d.diff || '').slice(0, 12000)}`;
+    // 用新窗口展示 diff：控制台没有弹窗组件，而 diff 是可读文本，独立窗口
+    // 还能让人一边看改动一边在任务页操作。
+    const w = window.open('', '_blank');
+    if (w) {
+      w.document.write(`<meta charset="utf-8"><title>这一轮改了什么 · ${esc(tid)}</title>
+        <body style="font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;background:#0d1117;color:#c9d1d9;padding:20px;white-space:pre-wrap">${esc(text)}</body>`);
+      w.document.close();
+    }
+    if (!confirm('回滚会覆盖这一轮改过的文件，并删掉期间新增的文件。现在回滚？')) return;
+    try {
+      const r = await api('/tasks/' + encodeURIComponent(tid) + '/rollback', { method: 'POST' });
+      toast(r.message, !r.ok); loadTasks();
+    } catch (e) { toast(e.message, true); }
   } catch (e) { toast(e.message, true); }
 }
 

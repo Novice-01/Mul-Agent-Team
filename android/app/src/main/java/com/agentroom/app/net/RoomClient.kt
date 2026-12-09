@@ -567,6 +567,94 @@ class RoomClient(baseUrl: String, token: String,
         })
     }
 
+    /**
+     * 权限审批：允许/拒绝一条危险指令。和 answer 一样不能长超时——
+     * 手机信号差时 15 秒还没回就当没送出去，让用户能再点一次。
+     */
+    fun approve(id: Long, allow: Boolean, onDone: (String?) -> Unit) {
+        val body = JSONObject().put("id", id).put("allow", allow).toString()
+        val req = Request.Builder()
+            .url("$base/api/approve")
+            .header("x-token", token)
+            .post(body.toRequestBody(jsonType))
+            .build()
+        val call = api.newCall(req)
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    when {
+                        it.isSuccessful -> post { onDone(null) }
+                        it.code == 409 || it.code == 404 -> post { onDone("这条审批已经处理过了") }
+                        it.code == 401 -> post { onDone("口令不对") }
+                        else -> post { onDone("服务端返回 ${it.code}") }
+                    }
+                }
+            }
+        })
+    }
+
+    /** 查这个 turn 的文件改动。没有快照时 available=false，UI 别显示回滚。 */
+    fun checkpoint(taskId: String, onDone: (JSONObject?, String?) -> Unit) {
+        val req = Request.Builder()
+            .url("$base/api/tasks/" + java.net.URLEncoder.encode(taskId, "UTF-8") + "/checkpoint")
+            .header("x-token", token)
+            .get().build()
+        val call = api.newCall(req)
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(null, e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = it.body?.string().orEmpty()
+                    when {
+                        it.isSuccessful -> post {
+                            onDone(runCatching { JSONObject(text) }.getOrNull(), null)
+                        }
+                        it.code == 401 -> post { onDone(null, "口令不对") }
+                        else -> post { onDone(null, "服务端返回 ${it.code}") }
+                    }
+                }
+            }
+        })
+    }
+
+    /** 回滚到任务开始前。成功返回 (null, 结果文案)，失败返回 (错误, null)。 */
+    fun rollback(taskId: String, onDone: (String?, String?) -> Unit) {
+        val req = Request.Builder()
+            .url("$base/api/tasks/" + java.net.URLEncoder.encode(taskId, "UTF-8") + "/rollback")
+            .header("x-token", token)
+            .post("{}".toRequestBody(jsonType))
+            .build()
+        val call = api.newCall(req)
+        call.timeout().timeout(20, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(e.message ?: "网络错误", null) }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = it.body?.string().orEmpty()
+                    if (it.isSuccessful) {
+                        val msg = runCatching { JSONObject(text).optString("message") }
+                            .getOrDefault("已回滚")
+                        post { onDone(null, msg) }
+                    } else {
+                        post { onDone("服务端返回 ${it.code}", null) }
+                    }
+                }
+            }
+        })
+    }
+
     private fun post(block: () -> Unit) {
         main.post(block)
     }

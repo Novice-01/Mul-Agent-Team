@@ -160,7 +160,12 @@ def init() -> None:
         tcols = {r["name"] for r in c.execute("PRAGMA table_info(tasks)")}
         for col, ddl in (("claim", "ALTER TABLE tasks ADD COLUMN claim TEXT"),
                          ("claimed_at", "ALTER TABLE tasks ADD COLUMN claimed_at REAL"),
-                         ("session", "ALTER TABLE tasks ADD COLUMN session TEXT")):
+                         ("session", "ALTER TABLE tasks ADD COLUMN session TEXT"),
+                         # turn 检查点：git 隐藏引用名（见 checkpoints.py）。
+                         # 存引用名而不是 commit sha，回滚时 rev-parse 一次即可，
+                         # 也方便 gc 后判断「快照已经没了」。
+                         ("checkpoint_before", "ALTER TABLE tasks ADD COLUMN checkpoint_before TEXT"),
+                         ("checkpoint_after", "ALTER TABLE tasks ADD COLUMN checkpoint_after TEXT")):
             if col not in tcols:
                 c.execute(ddl)
         for aid, name, kind in AGENTS:
@@ -275,6 +280,13 @@ def create_task(prompt: str, assignee: str | None) -> dict:
         )
     add_event(None, tid, "task_created", {"prompt": prompt, "assignee": assignee})
     return {"id": tid, "ts": now, "prompt": prompt, "status": "queued", "assignee": assignee}
+
+
+def set_checkpoint(tid: str, phase: str, commit_sha: str | None) -> None:
+    """记下这个 turn 的快照 commit。commit_sha=None 表示这个仓库不支持快照。"""
+    col = "checkpoint_before" if phase == "before" else "checkpoint_after"
+    with conn() as c:
+        c.execute(f"UPDATE tasks SET {col}=? WHERE id=?", (commit_sha or "", tid))
 
 
 def set_task(tid: str, status: str, result: str | None = None, error: str | None = None, assignee: str | None = None) -> None:

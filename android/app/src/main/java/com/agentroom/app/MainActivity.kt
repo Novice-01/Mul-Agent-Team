@@ -287,7 +287,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
 
     private fun setupList() {
         adapter = ChatAdapter(
-            { m -> copyMessage(m) },
+            { m -> messageActions(m) },
             { a, inline -> openArtifact(a, inline) },
             { a, iv -> client.loadThumb(a.id) { bmp ->
                 iv.post { if (iv.tag == a.id) iv.setImageBitmap(bmp) }
@@ -297,6 +297,14 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     if (err != null) {
                         toast("选择没送出去：$err")
                         adapter.rebind(m.id)
+                    }
+                }
+            },
+            { id, allow ->
+                client.approve(id, allow) { err ->
+                    if (err != null) {
+                        toast("审批没送出去：$err")
+                        adapter.rebind(id)
                     }
                 }
             },
@@ -692,6 +700,63 @@ class MainActivity : AppCompatActivity(), RoomListener {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("agentroom", m.content))
         toast(getString(R.string.copy_msg))
+    }
+
+    /**
+     * 长按一条消息：复制，或者看这一轮 agent 改了哪些文件（t3code 的 checkpoint）。
+     * 没有 task_id / 没快照的消息不显示第二项，免得点了没反应。
+     */
+    private fun messageActions(m: Msg) {
+        val items = mutableListOf(getString(R.string.copy_msg))
+        if (m.taskId.isNotBlank() && !m.mine) items += "看这一轮改了什么"
+        AlertDialog.Builder(this)
+            .setTitle(m.sender.ifBlank { "消息" })
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which == 0) copyMessage(m) else showCheckpoint(m.taskId)
+            }
+            .show()
+    }
+
+    private fun showCheckpoint(taskId: String) {
+        client.checkpoint(taskId) { data, err ->
+            if (err != null) {
+                toast("查改动失败：$err")
+                return@checkpoint
+            }
+            if (data == null || !data.optBoolean("available")) {
+                toast("这条任务没有文件快照（工作目录不是 git 仓库）")
+                return@checkpoint
+            }
+            val files = data.optJSONArray("files")
+            val lines = StringBuilder("这一轮改了什么（${taskId.take(16)}）\n\n")
+            if (files == null || files.length() == 0) {
+                lines.append("没有文件改动\n")
+            } else {
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    lines.append("${f.optString("path")}  +${f.optString("add")} -${f.optString("del")}\n")
+                }
+            }
+            lines.append("\n${data.optString("diff").take(3000)}")
+
+            AlertDialog.Builder(this)
+                .setTitle("这一轮改了什么")
+                .setMessage(lines.toString())
+                .setPositiveButton("回滚到任务开始前") { _, _ ->
+                    AlertDialog.Builder(this)
+                        .setTitle("确认回滚？")
+                        .setMessage("会覆盖这一轮改过的文件，并删掉期间新增的文件。这一步不能撤销。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确认回滚") { _, _ ->
+                            client.rollback(taskId) { e, msg ->
+                                if (e != null) toast("回滚失败：$e") else toast(msg ?: "已回滚")
+                            }
+                        }
+                        .show()
+                }
+                .setNegativeButton("关闭", null)
+                .show()
+        }
     }
 
     // ------------------------------------------------------------ 设置

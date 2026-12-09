@@ -26,8 +26,11 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 import artifacts
+import checkpoints
 import db
 import panel_api
+import permissions
+import providers
 import sessions
 import tailscale_auth
 from drivers import profiles as driver_profiles
@@ -191,8 +194,15 @@ HUB_PEER: dict[WebSocket, str] = {}
 # 细节），按任务 id 会把两次的答案串起来。人可能几分钟才看到，所以这里不限时，
 # 驱动那边也会把等待时间从 timeout 里扣掉。
 PENDING_ANSWERS: dict[int, asyncio.Future] = {}
+# 权限审批：和 ask 一样用消息 id 当键，值是 True/False（批准/拒绝）。
+# 分开存是因为回答方式不同：ask 要点第几个选项，approval 只有允许/拒绝。
+PENDING_APPROVALS: dict[int, asyncio.Future] = {}
 db.init()
-SESSIONS = {aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
+# Driver/Adapter 双注册表：SESSIONS 仍按 agent id 索引，但实例由注册表解析，
+# 上层代码（派活/调度）一行不用改；配置里换驱动时 adapter 会自动重建。
+ADAPTERS = providers.AdapterRegistry()
+INSTANCES = providers.InstanceRegistry(CFG)
+SESSIONS = {aid: ADAPTERS.get(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")}
 # 双工/CDP 的会话共用输入框和一条 WebSocket：两条任务同时 ask() 会互相打断、
 # 结果串线。每个 agent 一个「正在跑」标记，串行执行；协作式不走这里。
 # 用同步 bool 而不是 asyncio.Lock：检查和占位之间不能有 await，否则两条
@@ -272,8 +282,13 @@ def apply_config(new_cfg: dict) -> None:
         float(acfg.get("cache_seconds") or 10),
     )
 
+    # 配置重载：注册表负责按新 driver 重建 adapter，并清掉旧实例（否则面板
+    # 显示新通道、实际还在用旧的那个对象，排查起来最费劲）。
     SESSIONS.clear()
-    SESSIONS.update({aid: sessions.build(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")})
+    ADAPTERS.snapshot()  # 触发一次，下面用 drop 清掉每个旧 adapter
+    for aid in ("codex", "workbuddy", "antigravity"):
+        ADAPTERS.drop(aid)
+    SESSIONS.update({aid: ADAPTERS.get(aid, CFG) for aid in ("codex", "workbuddy", "antigravity")})
 
     SCHED.clear()
     SCHED.update({**DEFAULT_CFG["scheduler"], **(CFG.get("scheduler") or {})})
@@ -630,6 +645,9 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     db.set_task(tid, "running", assignee=agent_id)
     db.set_agent(agent_id, "working", f"执行 {tid}")
     db.add_event(agent_id, tid, "task_started", {"prompt": task["prompt"]})
+    # turn 开始前打快照。失败（不是 git 仓库）就留空，UI 不显示回滚按钮。
+    before = checkpoints.snapshot(CFG.get("workdir", ""), tid, "before")
+    db.set_checkpoint(tid, "before", before)
     await broadcast({"type": "agents", "data": db.agents()})
 
     stream_msg = db.add_message(agent_id, "agent", "", task_id=tid, meta={"stream": True})
@@ -694,6 +712,9 @@ async def run_duplex(task: dict, agent_id: str) -> None:
                                    result=text if ok else None,
                                    error=None if ok else text)
     status = ("done" if ok else "failed") if accepted else "superseded"
+    # turn 结束后打快照，和 before 配成一对；diff 就是这一轮 agent 真正改的东西。
+    after = checkpoints.snapshot(CFG.get("workdir", ""), tid, "after")
+    db.set_checkpoint(tid, "after", after)
     db.set_agent(agent_id, "idle", "")
     if accepted:
         db.add_event(agent_id, tid, "task_done" if ok else "task_failed", {"chars": len(text)})
@@ -992,13 +1013,21 @@ async def send(request: Request):
     if not targets:
         return {"ok": True, "tasks": []}
 
-    if CFG.get("require_approval") and DANGER.search(content):
-        task = db.create_task(content, targets[0])
+    # 权限模式：四档由 permissions.for_agent 决定，push 在 full 下也每次问。
+    # 拦下来的指令先建 blocked 任务，再发一条 approval 消息，等人点允许/拒绝。
+    target = targets[0]
+    mode = permissions.for_agent(CFG, target)
+    blocked, reason = permissions.should_block(content, mode)
+    if blocked:
+        task = db.create_task(content, target)
         db.set_task(task["id"], "blocked")
-        note = db.add_message("me", "system",
-                              f"这条指令涉及危险操作，已拦截。回复 yes 执行。\n{content[:120]}", task["id"])
-        await broadcast({"type": "message", "data": note})
-        return {"ok": True, "blocked": task["id"]}
+        meta = permissions.approval_message(content, reason, target, mode, task["id"])
+        note = db.add_message("me", "approval",
+                              f"{reason}\n{content[:120]}", task["id"],
+                              meta=meta, fmt="approval")
+        await broadcast({"type": "message",
+                         "data": {**note, "meta": meta}})
+        return {"ok": True, "blocked": task["id"], "approval": note["id"]}
 
     created = []
     for aid in targets:
@@ -1035,7 +1064,110 @@ async def answer(request: Request):
     return {"ok": True}
 
 
+@app.post("/api/approve")
+async def approve(request: Request):
+    """批准/拒绝一条权限请求。
+
+    body: {"id": <approval 消息 id>, "allow": true/false}
+    批准后原来的 blocked 任务回到队列并派给原目标；拒绝则判失败，正文记下决定。
+    和 /api/answer 一样立刻返回，不 await 派发（手机 20 秒会超时）。
+    """
+    auth(request)
+    body = await request.json()
+    try:
+        mid = int(body.get("id") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "id 必须是整数")
+    allow = bool(body.get("allow"))
+    with db.conn() as c:
+        row = c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
+    if not row or row["kind"] != "approval" or row["fmt"] != "approval":
+        raise HTTPException(404, "unknown approval")
+    meta = json.loads(row["meta"] or "{}")
+    tid = meta.get("task") or row["task_id"]
+    task = db.get_task(tid) if tid else None
+    if not task or task["status"] != "blocked":
+        raise HTTPException(409, "这条审批已经处理过了")
+    target = task.get("assignee") or meta.get("agent") or "codex"
+    if allow:
+        db.set_task(tid, "queued", assignee=target)
+        text = f"已批准（{target}）：{task['prompt'][:80]}"
+        db.add_event(target, tid, "approval_granted", {"mode": meta.get("mode")})
+    else:
+        db.finish_task(tid, target, "failed", error="用户拒绝了这条权限请求")
+        text = f"已拒绝（{target}）：{task['prompt'][:80]}"
+        db.add_event(target, tid, "approval_denied", {"mode": meta.get("mode")})
+    db.set_message_content(mid, text, "plain",
+                           meta={**meta, "decision": "allow" if allow else "deny"})
+    await broadcast({"type": "final", "id": mid, "text": text, "fmt": "plain",
+                     "steps": [], "task": tid, "agent": target, "status": "done"})
+    if allow:
+        fresh = db.get_task(tid)
+        asyncio.create_task(dispatch_bg(fresh, target))
+    return {"ok": True, "approved": allow, "task": tid}
+
+
 # ---------------------------------------------------------------- agent 端
+# ---------------------------------------------------------------- Provider 注册表
+@app.get("/api/providers")
+async def provider_registry(request: Request):
+    """面板用：有哪些驱动、每个 agent 现在解析成哪个驱动、跑着哪个 adapter。"""
+    auth(request)
+    instances = INSTANCES.all()
+    live = ADAPTERS.snapshot()
+    return {
+        "ok": True,
+        "drivers": providers.drivers(),
+        "instances": [
+            {"agent": i.agent_id, "driver": i.driver_id, "label": i.label}
+            for i in instances
+        ],
+        "adapters": live,
+        "permissions": {a["id"]: permissions.for_agent(CFG, a["id"])
+                        for a in db.agents()},
+    }
+
+
+# ---------------------------------------------------------------- 检查点 / 回滚
+@app.get("/api/tasks/{tid}/checkpoint")
+async def task_checkpoint(tid: str, request: Request):
+    """这个 turn 改了什么。没有快照时返回 available=false，UI 别显示按钮。"""
+    auth(request)
+    task = db.get_task(tid)
+    if not task:
+        raise HTTPException(404, "unknown task")
+    wd = CFG.get("workdir", "")
+    before = task.get("checkpoint_before") or checkpoints.peek(wd, tid, "before")
+    after = task.get("checkpoint_after") or checkpoints.peek(wd, tid, "after")
+    return {
+        "ok": True,
+        "task": tid,
+        "available": bool(before and after and checkpoints.available(wd)),
+        "before": before,
+        "after": after,
+        "files": checkpoints.changed_files(wd, tid, "after") if before and after else [],
+        "diff": checkpoints.diff(wd, tid, "after") if before and after else "",
+    }
+
+
+@app.post("/api/tasks/{tid}/rollback")
+async def task_rollback(tid: str, request: Request):
+    """把工作副本恢复到这个 turn 开始前。破坏性操作，调用方必须显式确认。"""
+    auth(request)
+    task = db.get_task(tid)
+    if not task:
+        raise HTTPException(404, "unknown task")
+    ok, msg = checkpoints.rollback(CFG.get("workdir", ""), tid)
+    if ok:
+        db.set_checkpoint(tid, "after", "")
+        db.add_event(None, tid, "task_rollback", {"to": task.get("checkpoint_before")})
+        note = db.add_message("me", "system", f"已回滚任务 {tid} 的文件改动：{msg}", tid)
+        await broadcast({"type": "message", "data": note})
+    else:
+        log_note(f"回滚 {tid} 失败：{msg}", "WARNING")
+    return {"ok": ok, "message": msg}
+
+
 @app.post("/api/agents/{aid}/pull")
 async def pull(aid: str, request: Request):
     auth(request)
@@ -1088,6 +1220,13 @@ async def pull(aid: str, request: Request):
         tasks = [held]
     else:
         tasks = db.claim_task(aid, session, 1)
+    # 协作式任务在本地领走的那一刻打 before 快照——agent 可能马上就改文件了。
+    # 已经领过的（held）不重复打，否则会盖掉真正干活前的状态。
+    for t in tasks:
+        if not t.get("checkpoint_before") and t.get("status") == "running":
+            before = checkpoints.snapshot(CFG.get("workdir", ""), str(t["id"]), "before")
+            db.set_checkpoint(str(t["id"]), "before", before)
+            t["checkpoint_before"] = before
     return {
         "agent": aid,
         "session": session,
@@ -1168,6 +1307,12 @@ async def done(aid: str, request: Request):
                 409, "room_done 要带 task_id 和 claim（先用 room_pull 领任务）")
         tid, claim = held["id"], held["claim"]
 
+    # 协作式任务交结果时打 after 快照。before 在 pull 时打；没有 before 就
+    # 不打 after——缺一半的 diff 比没有 diff 更容易误导人。
+    held_before = db.get_task(tid) or {}
+    if held_before.get("checkpoint_before"):
+        after = checkpoints.snapshot(CFG.get("workdir", ""), str(tid), "after")
+        db.set_checkpoint(str(tid), "after", after)
     accepted, why = db.finish_task(tid, aid, "done", result=result, claim=claim)
     if why == "claim_mismatch":
         db.add_event(aid, tid, "claim_rejected", {})

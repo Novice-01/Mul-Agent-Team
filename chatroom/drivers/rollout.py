@@ -27,7 +27,11 @@
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows 没有 fcntl：锁探测退化成「查不到锁」，不影响派活
+    fcntl = None
+
 import json
 import os
 import sqlite3
@@ -147,6 +151,8 @@ def locked(thread_id: str) -> bool:
     except OSError:
         return False
     try:
+        if fcntl is None:
+            return False
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         fcntl.flock(fd, fcntl.LOCK_UN)
         return False

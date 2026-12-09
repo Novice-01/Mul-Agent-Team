@@ -27,6 +27,13 @@ data class Msg(
      * 顺序就是服务端给 agent 看的顺序，回传时只回序号。
      */
     val options: List<String> = emptyList(),
+    /** 权限审批：fmt=="approval" 时带任务号；已批准/拒绝后 decision 非空 */
+    val approvalTask: String = "",
+    val approvalMode: String = "",
+    val approvalDecision: String = "",
+    val approvalReason: String = "",
+    /** 服务端 task_id：长按「看这一轮改动」要用 */
+    val taskId: String = "",
 ) {
     val mine: Boolean get() = sender == "me"
     val isSystem: Boolean get() = kind == "system"
@@ -34,6 +41,9 @@ data class Msg(
     val isMarkdown: Boolean get() = fmt == "markdown"
     /** 需要人来点一下：题面 + 选项已经推过来了，agent 正卡在这里等 */
     val isAsk: Boolean get() = fmt == "ask"
+    /** 权限请求：显示「允许 / 拒绝」，点完走 /api/approve */
+    val isApproval: Boolean get() = fmt == "approval"
+    val approvalPending: Boolean get() = isApproval && approvalDecision.isEmpty()
 }
 
 /** 产物。文件按 id 存在服务端，手机点下载/预览时才去取。 */
@@ -105,6 +115,11 @@ object Json {
         live = metaObj(o.opt("meta"))?.optBoolean("stream", false) ?: false,
         artifact = metaObj(o.opt("meta"))?.optJSONObject("artifact")?.let { Artifact.from(it) },
         options = strList(metaObj(o.opt("meta"))?.optJSONArray("options")),
+        approvalTask = metaObj(o.opt("meta"))?.optString("task", "") ?: "",
+        approvalMode = metaObj(o.opt("meta"))?.optString("mode", "") ?: "",
+        approvalDecision = metaObj(o.opt("meta"))?.optString("decision", "") ?: "",
+        approvalReason = metaObj(o.opt("meta"))?.optString("reason", "") ?: "",
+        taskId = o.optString("task_id", ""),
     )
 
     /** 字符串数组（选项、标签这类），脏数据直接跳过，不影响整条消息 */

@@ -41,6 +41,8 @@ class ChatAdapter(
     private val onThumb: (Artifact, ImageView) -> Unit,
     /** 「等你选择」：点了第几个选项。回传的只是序号，选项文字由服务端保管。 */
     private val onAnswer: (Msg, Int) -> Unit = { _, _ -> },
+    /** 权限审批：消息 id + 允许/拒绝 */
+    private val onApprove: (Long, Boolean) -> Unit = { _, _ -> },
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -585,6 +587,58 @@ class ChatAdapter(
     }
 
     /**
+     * 权限审批：题面 + 两个按钮。允许/拒绝都只发一次（点了就先关按钮），
+     * 服务端会把这条消息改成「已批准/已拒绝」并推 final，届时整条重绘。
+     */
+    private fun renderApproval(h: MsgVH, m: Msg) {
+        h.fold.visibility = View.GONE
+        h.think.visibility = View.GONE
+        h.bubble.visibility = View.GONE
+        h.rich.visibility = View.VISIBLE
+        h.rich.removeAllViews()
+
+        val ctx = h.itemView.context
+        h.rich.addView(MdRender.textView(ctx, MdRender.span(m.content)))
+        if (!m.approvalPending) return   // 已处理：服务端会把它改成 plain，这里是兜底
+
+        val row = LinearLayout(ctx)
+        row.orientation = LinearLayout.HORIZONTAL
+        val padH = dp(ctx, 12f)
+        val padV = dp(ctx, 7f)
+        val allow = TextView(ctx)
+        allow.text = "允许"
+        allow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        allow.setTextColor(Color.WHITE)
+        allow.background = ContextCompat.getDrawable(ctx, R.drawable.bg_send)
+        allow.setPadding(padH, padV, padH, padV)
+        allow.isClickable = true
+        allow.setOnClickListener {
+            row.removeAllViews()
+            onApprove(m.id, true)
+        }
+        val deny = TextView(ctx)
+        deny.text = "拒绝"
+        deny.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        deny.setTextColor(ContextCompat.getColor(ctx, R.color.sub))
+        deny.background = ContextCompat.getDrawable(ctx, R.drawable.bg_input)
+        deny.setPadding(padH, padV, padH, padV)
+        deny.isClickable = true
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.marginStart = dp(ctx, 8f)
+        deny.layoutParams = lp
+        deny.setOnClickListener {
+            row.removeAllViews()
+            onApprove(m.id, false)
+        }
+        row.addView(allow)
+        row.addView(deny)
+        h.rich.addView(row)
+    }
+
+    /**
      * 选项弹层。底部升起、带蒙层，点空白/取消就关，什么都不发。
      * 选中一行立刻关掉弹层再回传——弹层留在上面会让人以为还没提交。
      */
@@ -665,6 +719,11 @@ class ChatAdapter(
         // agent 这时候是停住的，不给他点，任务就一直挂在「执行中」。
         if (m.isAsk) {
             renderAsk(h, m)
+            return
+        }
+        // 权限审批：允许 / 拒绝，走 /api/approve。和 ask 一样是「等人点一下」。
+        if (m.isApproval) {
+            renderApproval(h, m)
             return
         }
         // 已经不是 ask 了（服务端把答案写回正文）：这笔账到此为止

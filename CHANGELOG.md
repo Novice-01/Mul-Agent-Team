@@ -4,6 +4,25 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.39] - 2026-12-09
+
+### Added
+
+- **每个 turn 一个检查点，一键回滚**（参考 t3code 的 checkpointing）。服务端的
+  git 工作副本在任务开始前/结束后各打一个隐藏引用快照（`refs/agentroom/checkpoints`），
+  不污染 `git log`、不动用户暂存区；快照含未跟踪文件。控制台任务页「看改动」、
+  手机长按消息「看这一轮改了什么」都能看逐行 diff 并确认回滚。
+- **权限模式**：Supervised / Auto-accept edits / Auto / Full access 四档，按 agent
+  配置；危险指令不再只有「回复 yes」，而是发一条带「允许 / 拒绝」的审批消息，
+  两端都能批。`git push` 在 Full access 下也每次都问（本地 hook 每次可能不同）。
+- **Driver / Adapter 双注册表**：配置（哪个 agent 用哪种接法）和活实例（真正跑着的
+  adapter）分开管，上层只按 agent id 路由；新增接法只需注册一个 driver，
+  重载配置时 adapter 按新驱动重建。
+
+### Fixed
+
+- `drivers/rollout.py` 在 Windows 上缺 `fcntl` 直接导入失败，加了退化处理。
+
 ## [2.6.38] - 2026-12-08
 
 ### Fixed
