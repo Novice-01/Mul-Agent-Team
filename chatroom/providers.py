@@ -58,6 +58,9 @@ def bootstrap() -> None:
     register_driver(Driver("cdp", "CDP 接管", "duplex",
                            lambda aid, cfg: sessions.CDPSession(aid, cfg),
                            ("cdp_url",), "要带调试端口重开"))
+    register_driver(Driver("app-server", "Codex app-server", "duplex",
+                           lambda aid, cfg: sessions.CodexAppServerSession(aid, cfg),
+                           note="双向 JSON-RPC，唯一能回答选择题的 Codex 通道"))
     register_driver(Driver("hub", "Antigravity 本地接口", "cooperative",
                            lambda aid, cfg: sessions.AntigravityHubSession(aid, cfg),
                            note="投给它自己的 language_server，不重启"))

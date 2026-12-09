@@ -506,6 +506,46 @@ class DuplexSession:
         _save_state(state)
 
 
+class CodexAppServerSession:
+    """走 app-server 双向 JSON-RPC 的 Codex 通道。
+
+    存在的唯一理由：选择题（request_user_input）只有这条通道答得了。
+    queue 能投任务但答不了题，exec 能看事件但没法回话，桌面版又不给 CDP。
+    其余行为（正文、步骤、超时）都沿用现有约定，上层不用知道区别。
+    """
+
+    kind = "duplex"
+
+    def __init__(self, agent_id: str, cfg: dict):
+        self.agent_id = agent_id
+        self.cfg = cfg
+        self.last_fmt = "markdown"
+        self.last_steps: list[dict] = []
+        self.last_error = ""
+        self._sess = None
+
+    def _ensure(self):
+        if self._sess is None:
+            import codex_app_server
+            self._sess = codex_app_server.CodexAppServer(self.agent_id, self.cfg)
+        return self._sess
+
+    async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
+        sess = self._ensure()
+        # 任务号要带进 app-server，命令/文件步骤才能挂到这条任务上
+        sess.task_id = getattr(self, "task_id", "")
+        text, ok = await sess.run(prompt, on_chunk, on_prompt)
+        self.last_steps = list(getattr(sess, "last_steps", []) or [])
+        self.last_fmt = "markdown" if ok else "plain"
+        self.last_error = "" if ok else text
+        return text, ok
+
+    async def close(self) -> None:
+        if self._sess is not None:
+            await self._sess.close()
+            self._sess = None
+
+
 class CodexQueueSession:
     """投递式通道：把消息塞进 codex 那个活着的会话，再从 rollout 把回复读回来。
 
@@ -1043,6 +1083,10 @@ def mode_of(agent_id: str, cfg: dict) -> str:
     mode = (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
     if agent_id == "codex" and mode == "cdp":
         return "queue"
+    # app-server 是 Codex 唯一能回答选择题的通道（见 codex_app_server.py）。
+    # 显式配了才走，不自动切换——它要求 app-server 能被服务端起起来。
+    if agent_id == "codex" and mode == "app-server":
+        return "app-server"
     # Antigravity 的三条路各有前提，这里按「现在真的能用哪条」判，而不是照抄配置：
     #
     #   hub         接口在（桌面版开着）+ 手里有会话 → 直接投，不用重启
@@ -1066,6 +1110,8 @@ def build(agent_id: str, cfg: dict):
     mode = mode_of(agent_id, cfg)
     if mode == "cdp":
         sess = CDPSession(agent_id, cfg)
+    elif mode == "app-server":
+        sess = CodexAppServerSession(agent_id, cfg)
     elif mode == "hub":
         sess = AntigravityHubSession(agent_id, cfg)
     elif mode == "queue":

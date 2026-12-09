@@ -4,6 +4,21 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.41] - 2026-12-09
+
+### Added
+
+- **Codex 的选择题终于能答了**（新通道 `app-server`）。Codex 的
+  `request_user_input` 一直以结构化事件形式存在（`questions[].options[]` 带
+  label/description），但 `codex exec` 是单向的、`codex queue` 投递答不了题、
+  桌面版又不给 CDP。现在服务端直接起 `codex app-server` 走双向 JSON-RPC：
+  收到 `item/tool/requestUserInput` 就转成手机上的选择题面板，答完用
+  `{answers: {<question id>: {answers: [...]}}}` 回写，agent 继续跑。
+  配置 `session_mode.codex = "app-server"` 启用；不配仍是原来的投递通道。
+- 新增 `chatroom/codex_app_server.py`（stdio JSON-RPC 客户端）与
+  `app_server_selftest.py`（假 app-server 验证握手 → 投任务 → 收选择题 →
+  回答案 → 收正文全链路）。
+
 ## [2.6.40] - 2026-12-09
 
 ### Changed
