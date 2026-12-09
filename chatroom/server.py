@@ -847,7 +847,8 @@ async def dispatch(task: dict, agent_id: str) -> None:
             # 任务仍是 queued，跑完上一条再回来接着派。
             note = db.add_message(
                 "me", "system",
-                f"{agent_id} 正在忙，任务已排队，等它这条干完会自动开始。",
+                f"{agent_id} 正在忙，任务已排队，等它这条干完会自动开始。"
+                f"（长按这条可以撤回）",
                 task["id"],
             )
             await broadcast({"type": "message", "data": note})
@@ -1258,6 +1259,37 @@ async def task_rollback(tid: str, request: Request):
     else:
         log_note(f"回滚 {tid} 失败：{msg}", "WARNING")
     return {"ok": ok, "message": msg}
+
+
+@app.post("/api/tasks/{tid}/cancel")
+async def task_cancel(tid: str, request: Request):
+    """撤回一条还没开跑的任务。手机端长按消息就能用。
+
+    只对排队中的有效。已经开始跑的那条撤不回来：服务端没有中断对方进程的
+    能力（codex 的 app-server 在跑、Antigravity 在 IDE 里跑），把状态标成
+    canceled 只是骗自己——活还在继续，下一条还会读到它的中间产物。与其给
+    一个假的「已撤回」，不如当场说清楚，让人等它这一条结束。
+    """
+    auth(request)
+    task = db.get_task(tid)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+    status = str(task.get("status") or "")
+    if status == "canceled":
+        return {"ok": True, "status": "canceled", "already": True}
+    if status in ("done", "failed"):
+        raise HTTPException(409, "这条任务已经结束了，撤不回")
+    if status == "running":
+        raise HTTPException(409, "已经在跑了，撤不回来——等它这条结束")
+    db.set_task(tid, "canceled")
+    db.add_event(task.get("assignee"), tid, "canceled", {"by": "phone"})
+    fresh = db.get_task(tid) or task
+    note = db.add_message(
+        "me", "system",
+        f"已撤回排队中的任务：{(fresh.get('prompt') or '')[:60]}", tid)
+    await broadcast({"type": "message", "data": note})
+    await broadcast({"type": "task", "data": fresh})
+    return {"ok": True, "status": "canceled"}
 
 
 @app.post("/api/agents/{aid}/pull")

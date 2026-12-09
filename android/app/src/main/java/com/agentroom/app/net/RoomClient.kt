@@ -722,6 +722,41 @@ class RoomClient(baseUrl: String, token: String,
         })
     }
 
+    /**
+     * 撤回一条还在排队的任务。成功返回 (null, "已撤回")，失败返回 (原因, null)。
+     *
+     * 服务端只对 queued 有效：已经在跑的那条它撤不回来，会用 409 说清楚原因。
+     * 所以这里要把 detail 原样带出来——「已经在跑了，撤不回来」比「服务端返回 409」
+     * 有用得多。
+     */
+    fun cancelTask(taskId: String, onDone: (String?, String?) -> Unit) {
+        val req = Request.Builder()
+            .url("$base/api/tasks/" + java.net.URLEncoder.encode(taskId, "UTF-8") + "/cancel")
+            .header("x-token", token)
+            .post("{}".toRequestBody(jsonType))
+            .build()
+        val call = api.newCall(req)
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(e.message ?: "网络错误", null) }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = it.body?.string().orEmpty()
+                    if (it.isSuccessful) {
+                        post { onDone(null, "已撤回") }
+                    } else {
+                        val why = runCatching { JSONObject(text).optString("detail") }
+                            .getOrDefault("")
+                        post { onDone(why.ifBlank { "服务端返回 ${it.code}" }, null) }
+                    }
+                }
+            }
+        })
+    }
+
     private fun post(block: () -> Unit) {
         main.post(block)
     }

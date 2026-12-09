@@ -346,6 +346,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
                     unread = 0
                     newMsgs.visibility = View.GONE
                 }
+                // 胶囊是浮层，不跟着滚，所以每次滚动都要重算它该不该露
+                syncOlderPill()
             }
         })
     }
@@ -397,7 +399,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         oldestId = 0L
         hasOlder = false
         loadingOlder = false
-        olderView.visibility = View.GONE
+        syncOlderPill()
         adapter.clear()
         syncEmpty()
         setSubtitle(getString(R.string.status_connecting))
@@ -428,7 +430,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
         adapter.replaceAll(messages)
         oldestId = messages.firstOrNull()?.id ?: 0L
         hasOlder = oldestId > 0
-        olderView.visibility = if (hasOlder) View.VISIBLE else View.GONE
+        syncOlderPill()
         syncEmpty()
         renderMembers()
         renderSubtitle()
@@ -548,9 +550,35 @@ class MainActivity : AppCompatActivity(), RoomListener {
         return layoutManager.findLastVisibleItemPosition() >= adapter.itemCount - 2
     }
 
+    /** 列表停在最顶上（或者还不够一屏）。决定「加载更早」入口该不该露出来。 */
+    private fun atTop(): Boolean {
+        if (adapter.itemCount == 0) return true
+        return !list.canScrollVertically(-1)
+    }
+
+    /**
+     * 「加载更早」入口的显隐。
+     *
+     * 它是浮在列表上的一个小胶囊，一直摆着就会盖住正文——滚到中间时它压在
+     * 某条消息上，看着像渲染坏了（12-10 那张截图就是）。所以只在真的在顶部、
+     * 且上面还有历史时才露；正在加载时也留着，让人看见它还在转。
+     */
+    private fun syncOlderPill() {
+        olderView.visibility = if (hasOlder && (atTop() || loadingOlder)) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+    }
+
     private fun scrollToBottom() {
         if (adapter.itemCount == 0) return
-        list.post { list.scrollToPosition(adapter.itemCount - 1) }
+        list.post {
+            list.scrollToPosition(adapter.itemCount - 1)
+            // 滚到底这一步可能不触发 onScrolled（纯布局定位），所以自己收一次尾，
+            // 否则「加载更早」胶囊会停在刚才「在顶部」时算出来的状态上
+            syncOlderPill()
+        }
     }
 
     /**
@@ -611,7 +639,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             hasOlder = more
             loadingOlder = false
             olderView.setText(R.string.load_older)
-            olderView.visibility = if (hasOlder) View.VISIBLE else View.GONE
+            syncOlderPill()
             val shift = adapter.itemCount - beforeCount
             if (first >= 0 && shift > 0) {
                 list.post { layoutManager.scrollToPositionWithOffset(first + shift, offset) }
@@ -621,7 +649,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
             loadingOlder = false
             hasOlder = true          // 失败要留入口重试
             olderView.setText(R.string.older_failed)
-            olderView.visibility = View.VISIBLE
+            syncOlderPill()
         })
     }
 
@@ -761,12 +789,40 @@ class MainActivity : AppCompatActivity(), RoomListener {
      * 没有 task_id / 没快照的消息不显示第二项，免得点了没反应。
      */
     private fun messageActions(m: Msg) {
-        val items = mutableListOf(getString(R.string.copy_msg))
-        if (m.taskId.isNotBlank() && !m.mine) items += "看这一轮改了什么"
+        // 用「文案 -> 动作」配对，而不是按下标猜：选项会随消息类型增减，
+        // 按下标 if/else 迟早错位（加一项就得改三个地方）。
+        val acts = mutableListOf<Pair<String, () -> Unit>>()
+        acts += getString(R.string.copy_msg) to { copyMessage(m) }
+        if (m.taskId.isNotBlank() && !m.mine) {
+            acts += "看这一轮改了什么" to { showCheckpoint(m.taskId) }
+        }
+        // 只有自己发的指令、以及系统提示才给撤回。agent 回复上的 taskId 指的是
+        // 「产生这条回复的那个任务」，早就跑完了，点了只会得到一句「已经结束」。
+        if (m.taskId.isNotBlank() && (m.mine || m.kind == "system")) {
+            acts += "撤回这条任务" to { confirmCancel(m) }
+        }
         AlertDialog.Builder(this)
             .setTitle(m.sender.ifBlank { "消息" })
-            .setItems(items.toTypedArray()) { _, which ->
-                if (which == 0) copyMessage(m) else showCheckpoint(m.taskId)
+            .setItems(acts.map { it.first }.toTypedArray()) { _, which -> acts[which].second() }
+            .show()
+    }
+
+    /**
+     * 撤回排队中的任务。
+     *
+     * 先问一句，是因为它删的是「你刚发出的那条指令」，误触代价比复制大。
+     * 已经开跑的那条服务端会拒绝，并把原因带回来——那句「已经在跑了，撤不回来」
+     * 原样弹出，比「操作失败」有用。
+     */
+    private fun confirmCancel(m: Msg) {
+        AlertDialog.Builder(this)
+            .setTitle("撤回这条任务？")
+            .setMessage("撤回后它不会再被执行。已经在跑的那条撤不回来，会当场告诉你。")
+            .setNegativeButton("算了", null)
+            .setPositiveButton("撤回") { _, _ ->
+                client.cancelTask(m.taskId) { err, msg ->
+                    if (err != null) toast(err) else toast(msg ?: "已撤回")
+                }
             }
             .show()
     }

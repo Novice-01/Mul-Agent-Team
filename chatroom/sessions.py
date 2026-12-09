@@ -1164,7 +1164,16 @@ class AntigravityHubSession:
         begin = time.time()
         seen = start
         answer = ""
-        quiet = 0
+        # 正文按「步号 → 该步最新正文」攒着，最后按步号拼起来。
+        # 不能只留最后一步：一轮回复常被拆成好几段 PLANNER_RESPONSE（先讲结论、
+        # 去调个工具、回来再补一段），只留最后一段，前面说的整段就没了。
+        # 也不能按字符串追加：同一步在流式过程中会反复读到「变长的新版本」，
+        # 原样追加会把同一句话叠好几遍。
+        chunks: dict[int, str] = {}
+        idle_since = 0.0     # 从哪一刻起 runState 就不在跑了
+        # 非运行状态要持续这么久才算「真说完了」。设小了就会在半截处收工，
+        # 设大了只是慢一点收工（正文已经在了，用户看着一样）。
+        settle = float(self.cfg.get("agy_settle") or 3.0)
         nudged = False
         # 已经问过人的步序号：同一题只弹一次，答不回去（服务端报错）也不再重复弹
         asked: set[int] = set()
@@ -1194,9 +1203,14 @@ class AntigravityHubSession:
                     done = False
                 if done:
                     # 人思考的时间不该算进超时，答完把计时和「还在想」的提示都重置
-                    begin, quiet, nudged = time.time(), 0, True
+                    begin, nudged = time.time(), True
+                    idle_since = 0.0
 
-            for s in tail[max(0, seen - offset):]:
+            for i, s in enumerate(tail):
+                gidx = offset + i
+                # 投递之前就存在的步属于上一轮对话，不能混进这次答复
+                if gidx < start:
+                    continue
                 if s.get("type") != "CORTEX_STEP_TYPE_PLANNER_RESPONSE":
                     continue
                 if s.get("status") == "CORTEX_STEP_STATUS_ERROR":
@@ -1204,19 +1218,24 @@ class AntigravityHubSession:
                     continue
                 txt = self._text_of(s)
                 if txt:
-                    answer = txt
+                    chunks[gidx] = txt              # 同一步覆盖成最新版本
+            if chunks:
+                answer = "\n\n".join(chunks[k] for k in sorted(chunks))
             total = offset + len(tail)
             if total > seen:
-                seen, quiet = total, 0
-            else:
-                quiet += 1
+                seen = total
 
-            # running 是权威信号；它一变 IDLE 就说明这一轮真的结束了
-            if answer and state and state != "RUN_STATE_RUNNING":
-                return answer, True
-            # 拿不到状态（列表里没有这条）时退一步：有答案且两轮没新步就算了
-            if answer and not state and quiet >= 2:
-                return answer, True
+            # 只有「不在跑」持续够久才算说完。看到一次 IDLE 就收工是不够的：
+            # Antigravity 在一轮里换段、或者转去调工具时，runState 会短暂闪一下
+            # IDLE/WAITING，那一瞬间正文只写到一半——12-10 那几条断在
+            # "直接从 `2.1" 就是这么来的。一旦它又回到 RUNNING，计时清零。
+            if state == "RUN_STATE_RUNNING":
+                idle_since = 0.0
+            else:
+                if not idle_since:
+                    idle_since = time.time()
+                if answer and time.time() - idle_since >= settle:
+                    return answer, True
 
             now = time.time()
             if not nudged and now - begin > float(self.cfg.get("agy_nudge") or 25):
