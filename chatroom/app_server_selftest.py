@@ -14,6 +14,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+# 状态文件必须一开始就指到临时目录：scenario 2 会写「房间自己的线程」，
+# 写到真实的 sessions_state.json 里，就会让下一次跑到「已保存」分支而漏测。
+os.environ["CHATROOM_STATE"] = os.path.join(tempfile.mkdtemp(prefix="codex-state-"),
+                                            "state.json")
+
 import codex_app_server
 
 FAKE = r'''#!__PY__
@@ -34,9 +39,18 @@ for line in sys.stdin:
     if method == "initialize":
         send({"id": mid, "result": {"userAgent": "fake"}})
     elif method == "thread/resume":
-        send({"id": mid, "result": {"threadId": p.get("threadId")}})
+        if p.get("threadId") == "thr-busy":
+            # 桌面版正握着这条线程：协议只允许一个写者
+            send({"id": mid, "error": {"code": -32600,
+                 "message": "thread thr-busy already has an active writer"}})
+        else:
+            send({"id": mid, "result": {"threadId": p.get("threadId")}})
+    elif method == "thread/start":
+        send({"id": mid, "result": {"thread": {"id": "thr-own"}}})
     elif method == "turn/start":
         send({"id": mid, "result": {"turnId": "turn-1"}})
+        send({"method": "item/completed", "params": {
+            "item": {"type": "agent_message", "text": "线程：" + str(p.get("threadId"))}}})
         if not asked:
             asked = True
             send({"id": 9001, "method": "item/tool/requestUserInput", "params": {
@@ -48,13 +62,23 @@ for line in sys.stdin:
                                 {"label": "B 方案", "description": "稳"}],
                 }],
             }})
-    elif mid is not None and "result" in m:
+    elif mid is not None and mid == 9001 and "result" in m:
         # 这是客户端对选择题的回应
         ans = (m.get("result") or {}).get("answers") or {}
         picked = ((ans.get("q1") or {}).get("answers") or [])
-        answered = bool(picked)
         send({"method": "item/completed", "params": {
             "item": {"type": "agent_message", "text": "你选了：" + "/".join(picked) if picked else "没选"}
+        }})
+        # 接着要一条命令的审批：应答必须是 {"decision": ...}
+        send({"id": 9002, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": p.get("threadId"), "turnId": "turn-1", "itemId": "item-2",
+            "command": "rm -rf /tmp/agentroom-x", "cwd": "/tmp",
+            "reason": "清理临时目录",
+        }})
+    elif mid is not None and mid == 9002 and "result" in m:
+        decision = (m.get("result") or {}).get("decision")
+        send({"method": "item/completed", "params": {
+            "item": {"type": "agent_message", "text": "审批结果：" + str(decision)}
         }})
         send({"method": "turn/completed", "params": {"turnId": "turn-1"}})
 '''
@@ -84,6 +108,8 @@ def main():
 
         async def on_prompt(question, options, spec):
             prompts.append((question, options, spec))
+            if options and options[0] == "允许一次":
+                return {"choices": [0]}          # 允许一次 → accept
             return {"choices": [1], "custom": ""}   # 选 B 方案
 
         async def go():
@@ -108,6 +134,41 @@ def main():
         # 回答案进了 result，走的是 JSON-RPC response（不是 queue）
         assert sess._next_id >= 4, sess._next_id  # initialize + resume + turn/start
         print("[3/4] 握手/恢复/投任务三步都走了 OK")
+
+        # 审批：卡要弹到手机上，回给 app-server 的必须是 {"decision": "accept"}
+        assert len(prompts) == 2, prompts
+        cmd_q, cmd_opts, cmd_spec = prompts[1]
+        assert "rm -rf /tmp/agentroom-x" in cmd_q, cmd_q
+        assert cmd_opts == ["允许一次", "本会话都允许", "拒绝", "中断"], cmd_opts
+        assert cmd_spec["dismissible"] is False, cmd_spec
+        assert "审批结果：accept" in text, text
+        print("[4/4] 命令审批弹到手机，允许 → decision=accept OK")
+
+        # ---- 场景二：绑定线程被桌面版占着 → 房间自己开一条，题照答 ----
+        cfg2 = dict(cfg)
+        cfg2["sessions"] = {"codex": {"id": "thr-busy"}}
+        sess2 = codex_app_server.CodexAppServer("codex", cfg2)
+        chunks2, prompts2 = [], []
+
+        async def on_chunk2(text):
+            chunks2.append(text)
+
+        async def on_prompt2(question, options, spec):
+            prompts2.append((question, options, spec))
+            return {"choices": [0]}
+
+        async def go2():
+            text, ok = await sess2.run("测试任务", on_chunk2, on_prompt2)
+            await sess2.close()
+            return text, ok
+
+        text2, ok2 = asyncio.run(go2())
+        assert ok2, text2
+        assert "线程：thr-own" in text2, text2          # 写的是房间自己那条
+        assert prompts2, "换线程后选择题也得照弹"
+        assert any("房间自己的" in c for c in chunks2), chunks2
+        assert "没绑会话" not in text2, text2
+        print("[5/5] 绑定线程被桌面版占着 → 房间自开一条，选择题照样弹 OK")
 
         print("app-server selftest: ALL PASS")
 

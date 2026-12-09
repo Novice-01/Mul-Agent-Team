@@ -832,6 +832,13 @@ HUB_LS = "exa.language_server_pb.LanguageServerService/"
 HUB_CONV = "product.v1.ConversationService/"
 _HUB_CACHE: list = [0.0, None]
 
+# 「它要你选」在 Antigravity 里不是弹窗，而是轨迹里一条停在 WAITING 的步。
+# 不认这一步，hub 通道遇到提问只会一路等到 timeout，手机上什么也看不到——
+# 而人是被卡在电脑前的。三种 WAITING 都算「还没答」：QUEUED/PENDING 是排队的那一瞬。
+CORTEX_ASK_STEP = "CORTEX_STEP_TYPE_ASK_QUESTION"
+CORTEX_WAITING = ("CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_PENDING",
+                  "CORTEX_STEP_STATUS_QUEUED")
+
 
 def hub_endpoint() -> tuple[str, str] | None:
     """当前活着的 Antigravity 接口地址和 CSRF token；没开就 None。
@@ -963,6 +970,164 @@ class AntigravityHubSession:
     def _text_of(step: dict) -> str:
         return str((step.get("plannerResponse") or {}).get("response") or "").strip()
 
+    # ------------------------------------------------------------ 提问 / 审批
+    @staticmethod
+    def _questions_of(step: dict) -> list[dict]:
+        """把一条提问步里的题面摊平成统一结构。
+
+        两个来源：等待态的 `askQuestion.questions`（服务端已经给选项编了 id），
+        以及 `metadata.toolCall.argumentsJson`（模型原始入参，选项只有文字）。
+        后者是兜底——旧版本步里没有 askQuestion 字段时靠它，别在两处写两套口径。
+        """
+        holder = step.get("askQuestion") or {}
+        if not holder:
+            holder = (step.get("requestedInteraction") or {}).get("askQuestion") or {}
+        raw = list(holder.get("questions") or [])
+        if not raw:
+            blob = ((step.get("metadata") or {}).get("toolCall") or {}).get("argumentsJson") or ""
+            try:
+                raw = list((json.loads(blob) or {}).get("questions") or [])
+            except (TypeError, ValueError):
+                raw = []
+        out = []
+        for q in raw:
+            if not isinstance(q, dict):
+                continue
+            opts = []
+            for i, o in enumerate(q.get("options") or []):
+                if isinstance(o, dict):
+                    opts.append({"id": str(o.get("id") or i + 1),
+                                 "text": str(o.get("text") or o.get("label") or "")})
+                else:
+                    opts.append({"id": str(i + 1), "text": str(o)})
+            out.append({"question": str(q.get("question") or ""),
+                        "multiSelect": bool(q.get("isMultiSelect") or q.get("is_multi_select")),
+                        "options": opts})
+        return out
+
+    @staticmethod
+    def _pick(answer, count: int) -> tuple[list[int], str, bool]:
+        """把 on_prompt 的三种返回（整数 / dict / 跳过）统一成 (序号, 自定义, 是否跳过)。"""
+        if isinstance(answer, dict):
+            raw = answer.get("choices")
+            if raw is None and "choice" in answer:
+                raw = [answer["choice"]]
+            picks = [int(c) for c in (raw or [])
+                     if isinstance(c, int) and 0 <= c < count]
+            return picks, str(answer.get("custom") or "").strip(), bool(answer.get("dismiss"))
+        if isinstance(answer, int) and 0 <= answer < count:
+            return [answer], "", False
+        return [], "", True
+
+    async def _handle_cascade_interaction(self, traj: str, index: int,
+                                          field: str, body: dict) -> None:
+        """把一次用户交互回写给 Antigravity。
+
+        载荷是照 language_server 的 proto 拼的：CascadeUserInteraction 用轨迹 id +
+        步序号定位「哪一题」，oneof 里放 askQuestion / permission / runCommand。
+        """
+        await self._rpc(HUB_LS + "HandleCascadeUserInteraction",
+                        {"cascadeId": self.cascade_id,
+                         "interaction": {"trajectoryId": traj,
+                                         "stepIndex": int(index),
+                                         field: body}},
+                        timeout=30)
+
+    async def _answer_waiting(self, step: dict, index: int,
+                              on_prompt, on_chunk=None) -> bool:
+        """一步停在 WAITING：把题面交给手机，拿回答案再回写。返回是否真的答了。"""
+        if not on_prompt:
+            return False
+        meta = step.get("metadata") or {}
+        traj = str((meta.get("sourceTrajectoryStepInfo") or {}).get("trajectoryId") or "")
+
+        # ① 选择题：一问一答（多问就依次问，最后一次性回写）
+        if step.get("type") == CORTEX_ASK_STEP:
+            questions = self._questions_of(step)
+            if not questions:
+                return False
+            responses = []
+            stop = False
+            for q in questions:
+                opts = q.get("options") or []
+                labels = [o["text"] for o in opts]
+                ids = [o["id"] for o in opts]
+                if stop:
+                    # 前面已经跳过：后面几题直接标 skipped，别连着弹卡片烦人
+                    picks, custom, dismissed = [], "", True
+                else:
+                    spec = {"options": [{"label": t, "description": ""} for t in labels],
+                            "multiSelect": q["multiSelect"],
+                            "allowCustomAnswer": True, "dismissible": True}
+                    answer = await on_prompt(q["question"] or "（它想问你一件事）",
+                                             labels, spec)
+                    picks, custom, dismissed = self._pick(answer, len(labels))
+                    if dismissed:
+                        stop = True
+                resp = {"question": q["question"],
+                        "selectedOptionIds": [ids[i] for i in picks],
+                        "skipped": bool(dismissed)}
+                if custom:
+                    resp["writeInResponse"] = custom
+                responses.append(resp)
+            await self._handle_cascade_interaction(
+                traj, index, "askQuestion", {"responses": responses})
+            if on_chunk:
+                ret = on_chunk("_（答案已回给 Antigravity，它接着往下做）_")
+                if asyncio.iscoroutine(ret):
+                    await ret
+            return True
+
+        # ② 权限：它想动一个需要点头的动作（命令 / 写盘 / 联网）
+        req = step.get("requestedInteraction") or {}
+        perm = req.get("permission")
+        if isinstance(perm, dict):
+            res = perm.get("resource") or {}
+            what = (str(perm.get("actionDescription") or "").strip()
+                    or f"{res.get('action','')} {res.get('target','')}".strip()
+                    or "它想执行一个需要你点头的操作")
+            reason = str(perm.get("reason") or "").strip()
+            body = f"{what}\n\n{reason}".strip()
+            answer = await on_prompt(body, ["允许", "拒绝"],
+                                     {"options": [{"label": "允许", "description": "只这一次"},
+                                                  {"label": "拒绝", "description": "不让它做"}],
+                                      "multiSelect": False, "allowCustomAnswer": False,
+                                      "dismissible": False})
+            picks, _custom, _d = self._pick(answer, 2)
+            allow = bool(picks) and picks[0] == 0
+            await self._handle_cascade_interaction(
+                traj, index, "permission",
+                {"allow": allow, "scope": "PERMISSION_SCOPE_ONCE"})
+            if on_chunk:
+                ret = on_chunk("_（已答复：%s）_" % ("允许" if allow else "拒绝"))
+                if asyncio.iscoroutine(ret):
+                    await ret
+            return True
+
+        # ③ 跑命令确认（部分策略下每条命令都问一次）
+        run = req.get("runCommand")
+        if isinstance(run, dict):
+            line = str(run.get("proposedCommandLine")
+                       or (step.get("runCommand") or {}).get("commandLine") or "").strip()
+            answer = await on_prompt(line or "它想跑一条命令",
+                                     ["执行", "不要执行"],
+                                     {"options": [{"label": "执行", "description": ""},
+                                                  {"label": "不要执行", "description": ""}],
+                                      "multiSelect": False, "allowCustomAnswer": False,
+                                      "dismissible": False})
+            picks, _custom, _d = self._pick(answer, 2)
+            ok = bool(picks) and picks[0] == 0
+            await self._handle_cascade_interaction(
+                traj, index, "runCommand",
+                {"confirm": ok, "submittedCommandLine": line})
+            if on_chunk:
+                ret = on_chunk("_（已答复：%s）_" % ("执行" if ok else "不要执行"))
+                if asyncio.iscoroutine(ret):
+                    await ret
+            return True
+
+        return False
+
     # ------------------------------------------------------------ 执行
     async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
         self.last_error = ""
@@ -1001,6 +1166,8 @@ class AntigravityHubSession:
         answer = ""
         quiet = 0
         nudged = False
+        # 已经问过人的步序号：同一题只弹一次，答不回去（服务端报错）也不再重复弹
+        asked: set[int] = set()
         while True:
             await asyncio.sleep(every)
             offset = max(0, seen - 2)
@@ -1010,6 +1177,24 @@ class AntigravityHubSession:
             except RuntimeError as exc:
                 self.last_error = str(exc)
                 return f"[读回复失败] {exc}", False
+
+            # 停在 WAITING 的步就是「它要你选」。先答完再读正文：这时候还没有正文。
+            for i, s in enumerate(tail):
+                gidx = offset + i
+                if gidx < seen or gidx in asked:
+                    continue
+                if s.get("status") not in CORTEX_WAITING:
+                    continue
+                asked.add(gidx)
+                try:
+                    done = await self._answer_waiting(s, gidx, on_prompt, on_chunk)
+                except RuntimeError as exc:
+                    # 答不回去不能把整条任务判死：它那边还停在等，人在桌面上还能答
+                    self.last_error = str(exc)
+                    done = False
+                if done:
+                    # 人思考的时间不该算进超时，答完把计时和「还在想」的提示都重置
+                    begin, quiet, nudged = time.time(), 0, True
 
             for s in tail[max(0, seen - offset):]:
                 if s.get("type") != "CORTEX_STEP_TYPE_PLANNER_RESPONSE":

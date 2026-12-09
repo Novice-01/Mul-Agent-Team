@@ -4,6 +4,43 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.43] - 2026-12-09
+
+### Added
+
+- **Antigravity 也会问了。** 以前 hub 通道只认 `PLANNER_RESPONSE`，它一旦停下来
+  等你回答，服务端就一路等到 timeout，手机上只看到「执行中」然后半截话。
+  真实的等待态是轨迹里一条 `CORTEX_STEP_TYPE_ASK_QUESTION` + `STATUS_WAITING`，
+  答案要用 `HandleCascadeUserInteraction`（轨迹 id + 步序号 + `askQuestion`）
+  回写。现在单选题、多选、自定义补充、跳过、以及一次问好几件事都接住了；
+  「要动命令/写盘」的 permission 与 runCommand 确认也会弹到手机上。
+- 新增 `chatroom/ask_hub_selftest.py`：假 hub 跑真的 `AntigravityHubSession`，
+  单选 / 多选+自定义 / 跳过 / 多问 / 审批五条路各走一遍。
+
+### Fixed
+
+- **Codex 的审批以前是替人拒绝的。** `_handle_approval` 没有 UI 时直接回 `"decline"`，
+  而且回的是裸字符串——按 `CommandExecutionRequestApprovalResponse` 的 schema，
+  应答必须是 `{"decision": …}`，形状根本对不上。现在弹「允许一次 / 本会话都允许 /
+  拒绝 / 中断」，回 `accept` / `acceptForSession` / `decline` / `cancel`；
+  `item/fileChange/requestApproval` 一并接住。
+- **Codex 的正文以前永远是「(无输出)」。** app-server 的 item 类型是 camelCase
+  （`agentMessage` / `commandExecution`…），代码按 snake_case 匹配，一条都命中不了。
+  统一在收口处改名，顺带把「只有报错没有正文」判成失败——以前会当成成功返回。
+- `turn/start` 现在显式带 `model`：不传就用全局默认，本机实测直接
+  404 `Model "gpt-image-2" is not supported`，而 `codex exec` 那条路是用 `-m` 指定的。
+- **绑定线程被 Codex 桌面版占着时不再卡死。** app-server 只允许一个写者，
+  桌面版开着那条会话就回 `already has an active writer`；带历史 fork 要重灌整条
+  轨迹（实测 >280 秒没回）。现在改为开一条「房间自己的」线程并把 id 记进
+  `sessions_state.json`，下一轮接着用；消息里会明说这件事，免得人在桌面上
+  找不到自己刚派的那句话。
+
+### Notes
+
+- `session_mode.codex` 设成 `app-server` 才能答题（`queue` 是单向投递）。
+  桌面版占着原会话时，房间的 codex 活会落在它自己那条线程里；想共用一条，
+  把桌面版里那条会话关掉再发。
+
 ## [2.6.42] - 2026-12-09
 
 ### Fixed

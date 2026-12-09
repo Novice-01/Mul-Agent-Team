@@ -51,6 +51,8 @@ class CodexAppServer:
         self.last_fmt = "plain"
         self.started_at = 0.0
         self._agent_text: list[str] = []
+        # 这一轮的报错（模型 404、重连失败…）。有正文时当噪音，没正文时它才是结论。
+        self._errors: list[str] = []
         self._turn_done: asyncio.Future | None = None
         self._lock = asyncio.Lock()
 
@@ -69,6 +71,26 @@ class CodexAppServer:
         cmd = self.cfg.get("codex_cmd") or ["codex", "exec", "{prompt}"]
         base, _ = sessions._resolve(str(cmd[0]))
         return base + ["app-server"]
+
+    @property
+    def model(self) -> str:
+        """这一轮用哪个模型。
+
+        必须显式传：app-server 的 turn/start 不传 model 时会用全局默认，而
+        `~/.codex/config.toml` 里的默认未必是能用的那个（本机实测直接
+        404 Model "gpt-image-2" is not supported）。`codex exec` 那条老路
+        是用 `-m` 指定的，这里就从同一处取，两条通道才不会各说各话。
+        """
+        explicit = str(self.cfg.get("app_server_model") or "").strip()
+        if explicit:
+            return explicit
+        cmd = [str(x) for x in (self.cfg.get("codex_cmd") or [])]
+        for i, tok in enumerate(cmd[:-1]):
+            if tok in ("-m", "--model"):
+                nxt = cmd[i + 1]
+                if not nxt.startswith("{") and not nxt.startswith("-"):
+                    return nxt
+        return ""
 
     def _id(self) -> int:
         i = self._next_id
@@ -132,8 +154,16 @@ class CodexAppServer:
             # 服务端向我们要答案：转给上层 on_prompt，回写 JSON-RPC response
             asyncio.create_task(self._handle_ask(mid, msg.get("params") or {}))
             return
-        if method == "item/commandExecution/requestApproval":
-            asyncio.create_task(self._handle_approval(mid, msg.get("params") or {}))
+        # 三种审批走同一个决策字段（accept / acceptForSession / decline / cancel）
+        if method in ("item/commandExecution/requestApproval",
+                      "item/fileChange/requestApproval"):
+            asyncio.create_task(self._handle_approval(mid, msg.get("params") or {},
+                                                      method=method))
+            return
+        if method == "item/permissions/requestApproval":
+            # 「额外权限」的应答是一个 GrantedPermissionProfile，形状复杂到没法
+            # 在手机上拼。空授权 = 不额外放权，等于按原沙箱继续，不假装同意。
+            asyncio.create_task(self._handle_permissions(mid, msg.get("params") or {}))
             return
         # 通知：正文增量 / turn 结束
         await self._handle_notification(method, msg.get("params") or {})
@@ -205,14 +235,83 @@ class CodexAppServer:
         qid = str(q.get("id") or "")
         self.respond(request_id, {"answers": {qid: {"answers": picked}}})
 
-    async def _handle_approval(self, request_id: object, params: dict) -> None:
-        """命令审批：没有专门 UI 时按服务端要求回 accept/decline/cancel。"""
-        self.respond(request_id, "decline")
+    async def _handle_approval(self, request_id: object, params: dict,
+                               method: str = "item/commandExecution/requestApproval") -> None:
+        """命令审批：弹一张卡问人，别再替人拒绝。
+
+        上一版没有 UI 就直接回 "decline"，两个问题都真的：一是人在手机上什么
+        都看不到，命令被无声拒掉，只能从失败结果里猜；二是应答必须是
+        {"decision": ...}（见 CommandExecutionRequestApprovalResponse），裸字符串
+        根本对不上 schema。
+        """
+        cmd = str(params.get("command") or "").strip()
+        cwd = str(params.get("cwd") or "").strip()
+        reason = str(params.get("reason") or "").strip()
+        if method == "item/fileChange/requestApproval" and not cmd:
+            files = params.get("files") or params.get("paths") or []
+            shown = "、".join(str(f) for f in list(files)[:5]) if isinstance(files, (list, tuple)) else str(files)
+            cmd = ("它要改这些文件：" + shown) if shown else "它要改几个文件"
+        if not self._on_prompt:
+            self.respond(request_id, {"decision": "decline"})
+            return
+        body = cmd or "（它想执行一个需要你同意的操作）"
+        if cwd:
+            body += f"\n\n目录：{cwd}"
+        if reason:
+            body += f"\n原因：{reason}"
+        labels = ["允许一次", "本会话都允许", "拒绝", "中断"]
+        spec = {
+            "options": [
+                {"label": labels[0], "description": "只放这一条"},
+                {"label": labels[1], "description": "同类命令不再问"},
+                {"label": labels[2], "description": "它换个做法"},
+                {"label": labels[3], "description": "这一轮直接停"},
+            ],
+            "multiSelect": False,
+            "allowCustomAnswer": False,
+            "dismissible": False,
+        }
+        answer = await self._on_prompt(body, labels, spec)
+        pick = None
+        if isinstance(answer, dict):
+            raw = answer.get("choices")
+            if raw is None and "choice" in answer:
+                raw = [answer["choice"]]
+            for c in (raw or []):
+                if isinstance(c, int) and 0 <= c < len(labels):
+                    pick = c
+                    break
+        elif isinstance(answer, int) and 0 <= answer < len(labels):
+            pick = answer
+        decision = ("accept", "acceptForSession", "decline", "cancel")[pick if pick is not None else 2]
+        self.respond(request_id, {"decision": decision})
+
+    async def _handle_permissions(self, request_id: object, params: dict) -> None:
+        """额外权限申请：回一个空授权（不放权），按原沙箱继续。
+
+        应答要的是 GrantedPermissionProfile，形状复杂到没法在手机上拼；
+        空授权等于「不给额外权限」，比假装同意安全，也不会把这一轮卡死。
+        """
+        self.respond(request_id, {"permissions": {}, "scope": "turn"})
+
+    # app-server 的 item 类型是 camelCase（agentMessage / commandExecution…），
+    # 而下游 _step_of 和正文提取都按 snake_case 写。命名对不上的后果不是报错，
+    # 是「正文永远是 (无输出)」——所以在这里统一一次，而不是两边各写一套。
+    _ITEM_ALIAS = {
+        "agentMessage": "agent_message",
+        "commandExecution": "command_execution",
+        "fileChange": "file_change",
+        "mcpToolCall": "mcp_tool_call",
+        "reasoning": "reasoning",
+        "userMessage": "user_message",
+    }
 
     async def _handle_notification(self, method: str, params: dict) -> None:
-        if method == "item/updated" or method == "item/completed":
-            item = params.get("item") or {}
-            t = str(item.get("type") or "")
+        if method in ("item/updated", "item/completed"):
+            item = dict(params.get("item") or {})
+            raw = str(item.get("type") or "")
+            t = self._ITEM_ALIAS.get(raw, raw)
+            item["type"] = t
             if t == "agent_message":
                 text = str(item.get("text") or "")
                 if text:
@@ -228,9 +327,64 @@ class CodexAppServer:
                                      "workdir": self.cfg.get("workdir") or ""})
                 if st:
                     self.last_steps.append(st)
+        elif method in ("error", "turn/error"):
+            msg = str((params.get("error") or {}).get("message") or params.get("message") or "")
+            if msg:
+                self._errors.append(msg)
         elif method in ("turn/completed", "thread/turnCompleted"):
             if self._turn_done and not self._turn_done.done():
                 self._turn_done.set_result(True)
+
+    # ------------------------------------------------------------ 线程归属
+    def _load_own(self) -> dict:
+        import sessions as _s
+        data = (_s._load_state() or {}).get("codex_app_server") or {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_own(self, bound: str, thread: str) -> None:
+        import sessions as _s
+        st = _s._load_state() or {}
+        st["codex_app_server"] = {"bound": bound, "thread_id": thread}
+        _s._save_state(st)
+
+    async def _attach(self, bound: str, on_chunk=None) -> str:
+        """拿到一条「这个进程真能写」的线程 id。
+
+        面板绑的那条是首选。但桌面版开着的时候握着它的写权限，app-server 只能
+        回 `already has an active writer`：一条线程同时只能有一个写者，这是协议
+        层面的硬限制，不是重试能绕过的。fork 也不可行——带历史 fork 要等它把整条
+        轨迹重新灌一遍，几千步的会话会卡几分钟（实测 >280s 没回），得不偿失。
+
+        所以这时候开一条「房间自己的」线程：快、干净、能收选择题和审批。id 记进
+        state，后续任务都续在那条上（不然每轮都新开一条）。这件事必须在消息里
+        说清楚——人在桌面上找不到自己刚派的那句话，是会困惑的。
+        """
+        cwd = self.cfg.get("workdir")
+        saved = self._load_own()
+        if saved.get("thread_id") and saved.get("bound") == bound:
+            try:
+                await self.request("thread/resume",
+                                   {"threadId": saved["thread_id"], "cwd": cwd}, timeout=60)
+                return str(saved["thread_id"])
+            except AppServerError:
+                pass          # 房间那条被删了：退回绑定那条重新判定
+        try:
+            await self.request("thread/resume", {"threadId": bound, "cwd": cwd}, timeout=60)
+            return bound
+        except AppServerError as exc:
+            if "active writer" not in str(exc):
+                raise
+        r = await self.request("thread/start", {"cwd": cwd}, timeout=60)
+        new_id = str(((r or {}).get("thread") or {}).get("id") or "")
+        if not new_id:
+            raise AppServerError("thread/start 没返回新的 thread id")
+        self._save_own(bound, new_id)
+        if on_chunk:
+            ret = on_chunk("_（桌面版正开着那条会话，它不让第二个写者进；这轮我开了一条"
+                           "房间自己的 Codex 会话。想接着原来那条，把桌面版里那条关掉再发一次。）_")
+            if asyncio.iscoroutine(ret):
+                await ret
+        return new_id
 
     async def run(self, prompt: str, on_chunk=None, on_prompt=None) -> tuple[str, bool]:
         """把一个 prompt 投进已绑定的 thread，等到这一轮结束。"""
@@ -238,6 +392,7 @@ class CodexAppServer:
         self._on_chunk = on_chunk
         self._on_prompt = on_prompt
         self._agent_text = []
+        self._errors = []
         self.last_steps = []
         self._turn_done = asyncio.get_running_loop().create_future()
 
@@ -245,20 +400,29 @@ class CodexAppServer:
         if not tid:
             return "[没绑会话] 先在面板一键接管 Codex 会话。", False
         try:
-            await self.request("thread/resume", {"threadId": tid, "cwd": self.cfg.get("workdir")},
-                               timeout=60)
-            await self.request("turn/start", {
+            tid = await self._attach(tid, on_chunk)
+            params = {
                 "threadId": tid,
                 "input": [{"type": "text", "text": prompt}],
                 "cwd": self.cfg.get("workdir"),
-            }, timeout=60)
+            }
+            if self.model:
+                params["model"] = self.model
+            await self.request("turn/start", params, timeout=60)
             timeout = float(self.cfg.get("timeout") or 900)
             await asyncio.wait_for(asyncio.shield(self._turn_done), timeout=timeout)
         except asyncio.TimeoutError:
             return "[等待 app-server 超时] 这一轮没等到 turn 结束。", False
         except AppServerError as exc:
             return f"[app-server 失败] {exc}", False
-        return "\n\n".join(self._agent_text).strip() or "(无输出)", True
+        text = "\n\n".join(self._agent_text).strip()
+        if text:
+            return text, True
+        # 一句正文都没有、只有报错：这不是「无输出」，是这一轮真的失败了。
+        # 以前这里返回 (无输出)+成功，手机上看不出模型根本没跑起来。
+        if self._errors:
+            return self._errors[-1], False
+        return "(无输出)", True
 
     async def close(self) -> None:
         if self._reader:
