@@ -39,6 +39,10 @@ class ChatAdapter(
     private val onLongPress: (Msg) -> Unit,
     private val onArtifact: (Artifact, Boolean) -> Unit,
     private val onThumb: (Artifact, ImageView) -> Unit,
+    /** 正文里的图：地址 + 那个 ImageView。像素由调用方去取（走服务端代理）。 */
+    private val onImage: (String, ImageView) -> Unit = { _, _ -> },
+    /** 点开正文里的图：看大图 */
+    private val onImageOpen: (String, ImageView) -> Unit = { _, _ -> },
     /** 「等你选择」：点了第几个选项。回传的只是序号，选项文字由服务端保管。 */
     private val onAnswer: (Msg, Int) -> Unit = { _, _ -> },
     /** 权限审批：消息 id + 允许/拒绝 */
@@ -729,7 +733,7 @@ class ChatAdapter(
         // 已经不是 ask 了（服务端把答案写回正文）：这笔账到此为止
         answering.remove(m.id)
 
-        if (!m.isMarkdown) {
+        if (!m.isMarkdown && !MdRender.hasImage(m.content)) {
             h.rich.visibility = View.GONE
             h.rich.removeAllViews()
             h.bubble.visibility = View.VISIBLE
@@ -766,6 +770,21 @@ class ChatAdapter(
                     budget -= 120
                 }
                 MdRender.KIND_RULE -> h.rich.addView(MdRender.ruleView(ctx))
+                MdRender.KIND_IMAGE -> {
+                    if (budget <= 0) break
+                    // 一张图占掉约 160 字的位置：折叠预览里它比一段字占地方得多，
+                    // 不算预算的话「预览三行」会变成半屏图。
+                    budget -= 160
+                    val iv = MdRender.imageView(ctx)
+                    // 复用行必须按地址认领：否则滑回去会看到上一张图
+                    iv.tag = b.text
+                    iv.contentDescription = b.lang.ifBlank {
+                        ctx.getString(R.string.artifact_thumb_desc)
+                    }
+                    iv.setOnClickListener { onImageOpen(b.text, iv) }
+                    h.rich.addView(iv)
+                    onImage(b.text, iv)
+                }
                 else -> {
                     if (budget <= 0) break
                     val body = if (b.text.length > budget) b.text.take(budget) else b.text

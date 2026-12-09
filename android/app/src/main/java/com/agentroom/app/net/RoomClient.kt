@@ -492,12 +492,42 @@ class RoomClient(baseUrl: String, token: String,
         val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
         var url = "$base/api/artifacts/${enc(id)}/thumb?token=${enc(token)}"
         if (deviceToken.isNotBlank()) url += "&device_token=${enc(deviceToken)}"
+        fetchBitmap(url, onBitmap)
+    }
+
+    /**
+     * 正文里的图。src 就是 markdown 里写的那条地址（可能是这台电脑上的绝对
+     * 路径），手机读不到，所以整段交给服务端去读（/api/media）。
+     *
+     * 带一层内存缓存：列表滚动时同一张图会被反复绑定，没有缓存的话每滑回来
+     * 一次就重下一遍——8MB 的截图能把流量和内存都吃掉。
+     */
+    fun loadMedia(src: String, onBitmap: (android.graphics.Bitmap) -> Unit,
+                  onFail: (String) -> Unit = {}) {
+        mediaCache.get(src)?.let { onBitmap(it); return }
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        var url = "$base/api/media?src=${enc(src)}&token=${enc(token)}"
+        if (deviceToken.isNotBlank()) url += "&device_token=${enc(deviceToken)}"
+        fetchBitmap(url, { bmp ->
+            mediaCache.put(src, bmp)
+            onBitmap(bmp)
+        }, onFail)
+    }
+
+    /** 正文图片的内存缓存，按张数算（24 张足够铺满一屏来回滑） */
+    private val mediaCache = object : android.util.LruCache<String, android.graphics.Bitmap>(24) {}
+
+    private fun fetchBitmap(url: String, onBitmap: (android.graphics.Bitmap) -> Unit,
+                            onFail: (String) -> Unit = {}) {
         val req = Request.Builder().url(url).build()
         api.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = Unit
+            override fun onFailure(call: Call, e: IOException) = onFail(e.message ?: "网络不通")
             override fun onResponse(call: Call, response: Response) {
                 response.use {
-                    if (!it.isSuccessful) return
+                    if (!it.isSuccessful) {
+                        onFail("HTTP ${it.code}")
+                        return
+                    }
                     val bytes = it.body?.bytes() ?: return
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
                     onBitmap(bmp)

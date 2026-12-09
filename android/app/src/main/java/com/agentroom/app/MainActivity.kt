@@ -1,11 +1,13 @@
 package com.agentroom.app
 
 import android.Manifest
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.BitmapDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -17,6 +19,7 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -296,6 +299,19 @@ class MainActivity : AppCompatActivity(), RoomListener {
             { a, iv -> client.loadThumb(a.id) { bmp ->
                 iv.post { if (iv.tag == a.id) iv.setImageBitmap(bmp) }
             } },
+            // 正文里的图：服务端替手机读这台电脑上的文件（见 /api/media）
+            { src, iv ->
+                client.loadMedia(
+                    src,
+                    onBitmap = { bmp ->
+                        iv.post { if (iv.tag == src) iv.setImageBitmap(bmp) }
+                    },
+                    onFail = { why ->
+                        iv.post { if (iv.tag == src) previewImageFallback(src, why) }
+                    },
+                )
+            },
+            { src, iv -> showImage(src, iv) },
             { m, choice ->
                 client.answer(m.id, choice) { err ->
                     if (err != null) {
@@ -535,6 +551,36 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private fun scrollToBottom() {
         if (adapter.itemCount == 0) return
         list.post { list.scrollToPosition(adapter.itemCount - 1) }
+    }
+
+    /**
+     * 点开正文里的图看大图。
+     *
+     * 不跳系统浏览器：图已经在这只 ImageView 里了，再走一次网络（地址里还挂着
+     * token）既慢，又把带 token 的 URL 留进浏览器历史。直接拿现成的 bitmap
+     * 铺满一整层，点一下就退。
+     */
+    private fun showImage(src: String, iv: ImageView) {
+        val d = iv.drawable
+        if (d !is BitmapDrawable || d.bitmap == null) {
+            toast("图片还没加载出来")
+            return
+        }
+        val full = ImageView(this)
+        full.setImageBitmap(d.bitmap)
+        full.scaleType = ImageView.ScaleType.FIT_CENTER
+        full.setBackgroundColor(0xFF0B0B0F.toInt())
+        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dlg.setContentView(full)
+        full.setOnClickListener { dlg.dismiss() }
+        dlg.show()
+    }
+
+    /** 图片没取到时只提示一次，别在滑动时反复弹同一个原因。 */
+    private val imageFailNoted = HashSet<String>()
+
+    private fun previewImageFallback(src: String, why: String) {
+        if (imageFailNoted.add(src)) toast("图片没加载出来：$why")
     }
 
     /**

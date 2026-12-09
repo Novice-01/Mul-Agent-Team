@@ -20,6 +20,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -43,7 +44,9 @@ object MdRender {
     const val KIND_CODE = 1
     const val KIND_TABLE = 2
     const val KIND_RULE = 3
+    const val KIND_IMAGE = 4
 
+    /** 图片块：text 是地址，lang 是 alt（拿不到 alt 时为空）。 */
     class Block(val kind: Int, val lang: String, val text: String) {
         val code: Boolean get() = kind == KIND_CODE
     }
@@ -56,6 +59,20 @@ object MdRender {
     private val ORDERED = Regex("^\\s*(\\d+[.)])\\s+(.*)$")
     private val RULE = Regex("^\\s*([-*_])\\s*(\\1\\s*){2,}$")
     private val TABLE_SEP = Regex("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$")
+
+    /**
+     * 正文里的图片：`![alt](地址)`。地址里不认空格（markdown 的写法本来就要求
+     * 有空格就转义），也不吃标题参数 `"..."`。
+     */
+    private val MD_IMG = Regex("!\\[([^\\]]*)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)")
+
+    /** agent 偶尔贴 HTML 的 <img>，独占一行时也认 */
+    private val HTML_IMG = Regex(
+        "<img\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
+        RegexOption.IGNORE_CASE)
+
+    /** 这条消息里有没有图。用来决定「纯文本气泡」要不要改走富文本渲染。 */
+    fun hasImage(src: String): Boolean = MD_IMG.containsMatchIn(src) || HTML_IMG.containsMatchIn(src)
 
     /** 按围栏/表格/分割线切成块。剩下的都归文字块。 */
     fun split(src: String): List<Block> {
@@ -93,6 +110,27 @@ object MdRender {
                     i++
                 }
                 out.add(Block(KIND_CODE, lang, body.toString().trim('\n')))
+                continue
+            }
+            // 独占一行的图片（或一行就几张图）才单独成块。夹在句子里、
+            // 前后还有字的图不拆——一段话被拆成「文字/图/文字」读起来更碎，
+            // 那种情况只把标记去掉，留 alt 当文字。
+            val imgs = MD_IMG.findAll(line).toList()
+            if (imgs.isNotEmpty() && MD_IMG.replace(line, "").isBlank()) {
+                flush()
+                for (m in imgs) {
+                    out.add(Block(KIND_IMAGE, m.groupValues[1], m.groupValues[2]))
+                }
+                i++
+                continue
+            }
+            val htmlImgs = HTML_IMG.findAll(line).toList()
+            if (htmlImgs.isNotEmpty() && HTML_IMG.replace(line, "").isBlank()) {
+                flush()
+                for (m in htmlImgs) {
+                    out.add(Block(KIND_IMAGE, "", m.groupValues[1]))
+                }
+                i++
                 continue
             }
             if (RULE.matches(line)) {
@@ -210,6 +248,21 @@ object MdRender {
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     i = end + 2
                     continue
+                }
+            }
+            // 行内图片：这里不放图（图片块由 split 单独出），只留 alt 当文字。
+            // 不先吃掉这个分支的话，下面的 [文字](链接) 会把 "![](...)" 里的
+            // 后半段当链接渲染，屏幕上就剩一个孤零零的 "!"。
+            if (s.startsWith("![", i)) {
+                val close = s.indexOf(']', i + 2)
+                if (close >= i + 2 && close + 1 < s.length && s[close + 1] == '(') {
+                    val paren = s.indexOf(')', close + 2)
+                    if (paren > close + 1) {
+                        val alt = s.substring(i + 2, close)
+                        if (alt.isNotBlank()) sb.append(alt)
+                        i = paren + 1
+                        continue
+                    }
                 }
             }
             if (s.startsWith("[", i)) {
@@ -442,6 +495,36 @@ object MdRender {
         lp.bottomMargin = dp(ctx, 8f)
         v.layoutParams = lp
         return v
+    }
+
+    /**
+     * 正文里的一张图。
+     *
+     * 这里只造一个「像图的容器」：圆角灰底、最小高度，图没到之前也不会把气泡
+     * 撑成一根细线。真正的像素由调用方去取——地址可能是这台电脑上的路径，
+     * 手机读不到，必须由服务端替它读（见服务端的 /api/media）。
+     *
+     * 不设最大高度：长截图本来就该整张看，硬裁一半比让人多滑两下更讨厌。
+     */
+    fun imageView(ctx: Context): ImageView {
+        val iv = ImageView(ctx)
+        iv.adjustViewBounds = true
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        iv.minimumHeight = dp(ctx, 96f)
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(ctx, 10f).toFloat()
+        bg.setColor(ContextCompat.getColor(ctx, R.color.code_bg))
+        iv.background = bg
+        // 让圆角真的切掉图（API 21+，minSdk 24 稳）
+        iv.clipToOutline = true
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 6f)
+        lp.bottomMargin = dp(ctx, 6f)
+        iv.layoutParams = lp
+        return iv
     }
 
     private fun dp(ctx: Context, v: Float): Int =

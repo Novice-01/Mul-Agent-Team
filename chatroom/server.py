@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 import artifacts
 import checkpoints
 import db
+import media as media_lib
 import panel_api
 import permissions
 import providers
@@ -527,6 +528,30 @@ async def artifact_thumb(request: Request, aid: str, side: int = 480):
     return Response(
         content=t[0], media_type=t[1],
         headers={"Cache-Control": "public, max-age=86400",
+                 "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/media")
+async def media(request: Request, src: str = ""):
+    """正文里的图片。
+
+    agent 贴的图多半是「这台电脑上的一个路径」（截图、matplotlib 出图），手机
+    上没有那个文件系统，照原样去请求只会得到一片空白。这里替手机把图读出来：
+    本地路径直接读，网络图代取，都只回图片本身。
+
+    不走 /api/artifacts：那条路要求先入库（有 id、有元数据、占 50MB 配额），
+    而正文里的引用是 agent 随手写的、下次可能就不在了，没必要为它建一条产物
+    记录。缓存交给 Cache-Control。
+    """
+    auth(request)
+    try:
+        data, mime = await asyncio.to_thread(media_lib.load, src, CFG.get("workdir", ""))
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    return Response(
+        content=data, media_type=mime,
+        headers={"Cache-Control": "private, max-age=600",
                  "X-Content-Type-Options": "nosniff"},
     )
 
