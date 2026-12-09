@@ -23,6 +23,8 @@ class AskPanel(
     private val onAnswered: (Long) -> Unit,
     private val toast: (String) -> Unit,
 ) {
+    // 这个 id 来自 ask_panel.xml 的根节点。别在 activity_main 的 <include> 上
+    // 再写 android:id —— 那会把根节点的 id 换掉，这里拿到 null，面板一显示就崩。
     private val panelRoot: View = root.findViewById(R.id.askPanelRoot)
     private val bar: View = root.findViewById(R.id.askBar)
     private val barTitle: TextView = root.findViewById(R.id.askBarTitle)

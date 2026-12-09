@@ -13,6 +13,18 @@
 
 **服务端一行没改**——网页版和这个 App 说的是同一套协议。
 
+## 改完先跑一下静态检查
+
+```bash
+python3 android/check_ui.py
+```
+
+不用 SDK、几秒钟，查三件事：`<include android:id>` 有没有把被包含布局根节点的
+id 覆盖掉（2.6.40/2.6.41 的选择题面板就是这么不显示的：`askPanelRoot` 在视图
+树里没了，`findViewById` 拿到 null，APK 能编能装、一提问就崩）；Kotlin 里引用的
+`R.id / R.string / R.color / R.drawable / R.layout` 是否真实存在；所有 XML 是否
+合法。CI 的安卓作业会先跑它再编包。
+
 ## 和谁说话
 
 | 用途 | 协议 |

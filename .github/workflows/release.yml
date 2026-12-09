@@ -143,6 +143,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 静态检查界面资源
+        # 只在安卓作业里跑：不用 SDK、几秒钟，卡的是「编得过但跑起来一片空白」
+        # 那一类。2.6.40/2.6.41 就是 <include android:id> 把 ask_panel 根节点
+        # 的 id 覆盖了，选择题面板 findViewById 拿到 null，APK 能编能装、
+        # 一到 agent 提问就崩，CI 全程绿的。见 android/check_ui.py。
+        run: python3 android/check_ui.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

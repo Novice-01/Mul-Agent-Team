@@ -173,10 +173,12 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- agent 的选择题面板：跟输入区一体，收起是胶囊、展开是卡片 -->
-        <include
-            android:id="@+id/askPanel"
-            layout="@layout/ask_panel" />
+        <!-- agent 的选择题面板：跟输入区一体，收起是胶囊、展开是卡片。
+             这里**不能**写 android:id：<include> 上的 id 会覆盖 ask_panel.xml
+             根节点的 askPanelRoot，AskPanel 按它 findViewById 拿到 null，
+             一到 agent 出选择题就崩（2.6.40/2.6.41 就是这么发出去的）。
+             android/check_ui.py 会把这条钉死。 -->
+        <include layout="@layout/ask_panel" />
 
         <!-- 快捷指令：常显。点一下只把 /c、/w、/a 前缀塞进输入框，发之前还能改 -->
         <HorizontalScrollView

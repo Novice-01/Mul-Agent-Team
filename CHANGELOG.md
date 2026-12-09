@@ -4,6 +4,28 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.42] - 2026-12-09
+
+### Fixed
+
+- **安卓的选择题 / 审批面板其实一直没渲染出来**（2.6.40、2.6.41 都是）。
+  `activity_main.xml` 里的 `<include android:id="@+id/askPanel" …>` 会把被包含
+  布局**根节点**的 id 覆盖掉（`LayoutInflater.parseInclude` 里就是 `setId`），
+  于是 `ask_panel.xml` 根上的 `askPanelRoot` 在视图树里根本不存在，
+  `AskPanel` 按它 `findViewById` 拿到 null——APK 能编、能装、能启动，
+  agent 一提问就崩，面板永远不出现。去掉这个多余的 id 即可（代码里从没引用过
+  `R.id.askPanel`）。
+- 新增 `android/check_ui.py`：不用 SDK、几秒钟的界面静态自检——`<include>`
+  覆盖根 id、Kotlin 里 `R.id / R.string / R.color / R.drawable / R.layout`
+  是否真实存在、所有 XML 是否合法。已接进 CI 的安卓作业，排在编包之前，
+  这类「编得过但跑起来是空的」不再能发出去。
+
+### Notes
+
+- 想让 codex 真的弹出选择题，`session_mode.codex` 要设成 `app-server`
+  （`queue` 是单向投递，问不了）；危险指令的「允许 / 拒绝」由权限模式决定，
+  默认 `supervised` 就会拦。
+
 ## [2.6.41] - 2026-12-09
 
 ### Added
