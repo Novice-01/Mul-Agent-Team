@@ -41,6 +41,12 @@ home = os.environ["CODEX_HOME"]
 marker = os.path.join(home, "daemon.up")
 args = sys.argv[1:]
 
+if args[-1:] == ["--help"]:
+    # 真 codex 有 app-server 子命令；这台假的不认。available() 因此判「不能双向」，
+    # 接管才会走「投递」分支——否则这条自测的结果会跟着本机装没装 codex 变。
+    print("error: unrecognized subcommand 'app-server'", file=sys.stderr)
+    sys.exit(2)
+
 if args[:3] == ["app-server", "daemon", "version"]:
     if not os.path.exists(marker):
         print("Error: failed to connect to app-server-control.sock", file=sys.stderr)
@@ -130,6 +136,8 @@ def case_auto_pick(cfg_path: str) -> None:
 
     cfg = read_cfg(cfg_path)
     assert cfg["session_mode"]["codex"] == "queue", cfg["session_mode"]
+    assert d.get("mode") == "queue", d          # 接管回包要说清最终走哪条
+    assert "手机上答不了" in texts, texts        # 投递要当场讲代价，别让人以为有审批
     assert cfg["sessions"]["codex"]["id"] == NEW, cfg["sessions"]
     assert cfg["sessions"]["codex"]["label"] == "最近的对话", cfg["sessions"]
 

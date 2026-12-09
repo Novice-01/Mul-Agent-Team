@@ -4,6 +4,43 @@
 版本号唯一来源是仓库根目录的 `VERSION`，发版时打 `vX.Y.Z` 标签，
 安装包挂在对应的 GitHub Release 上。
 
+## [2.6.44] - 2026-12-09
+
+### Changed
+
+- **「一键接管」之后不用再动任何开关，而且接管完就能在手机上答审批。**
+  以前接管把 codex 写成「投递」（`queue`）：消息进得去、答案出不来，所以它
+  停下来问「这条命令放行吗」时，服务端只能等到超时，手机上根本没有可点的卡片。
+  审批只存在于双向通道（`app-server`），而那条通道以前要人手去 config 里写
+  `session_mode.codex = "app-server"`——把机器能力问题变成了人的记忆负担。
+  现在接管会自己判一句「这台 codex 认不认 app-server」：认就写双向，不认才写
+  投递，并当场说明「能派活，但需要审批时手机上答不了」。不需要任何后续操作。
+- `sessions.mode_of` 对 codex 也改成同一套判定：能双向就双向，不再要求配置里
+  显式写了才走。`AGENTROOM_CODEX_CHANNEL=queue|app-server` 可强制指定（自测用）。
+  探不到原因记在 `sessions.CODEX_FALLBACK_WHY`，概览直接显示，省得人猜
+  「为什么没有选择题」。
+- `turn/start` 现在显式下发 `approvalPolicy`（`require_approval=true` → `on-request`）。
+  不靠用户机器上 `config.toml` 的默认值——那个可能是 `never`，于是它永远不问，
+  审批功能看起来就是坏的。
+- 概览的 Codex 卡片按**实际走的通道**渲染（双向时显示「双向通道」而不是
+  「队列 0 条 · 写锁：空闲」），面板标题从「Codex 投递」改成「Codex 通道」。
+
+### Fixed
+
+- **绑定的会话已经没轨迹时，第一次派活直接报错。** `thread/resume` 除了
+  `already has an active writer`，还会回 `no rollout found`（会话被删 / 换机器 /
+  刚建没跑过）。以前只放过前一种，后一种会把错误原样抛给用户；现在两种都退回
+  「房间自己开一条」，并在气泡里说清是哪一种。
+
+### Added
+
+- `chatroom/codex_live_selftest.py`：**真 codex** 的审批往返（派活 → 它要点头 →
+  我们答「允许一次」→ 它执行 → 回正文）。假 codex 只能证明我们认得自己编的协议，
+  这一条证明真协议也认得。要联网、要花额度，所以不在默认自测集合里。
+- `chatroom/run_all_selftests.py`：一条命令跑完所有自测并汇总。
+- `antigravity_selftest` 不再偶发红：派活前先等 chrome 的调试端口真的起来
+  （只等服务端 `/health` 不够，冷启动那两秒会让消息落到没就绪的端口上）。
+
 ## [2.6.43] - 2026-12-09
 
 ### Added

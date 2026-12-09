@@ -449,7 +449,7 @@ td .ell{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;whi
       </div>
 
       <div class="card" id="cqCard" hidden>
-        <header><h2>Codex 投递</h2><span class="hint">手机发的消息直接进桌面版那条会话</span></header>
+        <header><h2>Codex 通道</h2><span class="hint">接管一次，之后手机能派活、能答审批</span></header>
         <div class="pad" id="cqBody"></div>
       </div>
 
@@ -698,15 +698,18 @@ let CFG = null;           // 最近一次磁盘配置
 let AGY_MODE = '';        // Antigravity 真正会走的通道（后端判的，可能和配置里写的不一样）
 let showToken = false;
 let tab = 'overview';
+let CODEX_MODE = '';   // 概览里服务端算好的当前通道
 let doctorRan = false;
 
 const HEX = { codex:'#2f6fed', workbuddy:'#12a37a', antigravity:'#c2761f', me:'#12b7f5' };
 const NAMES = { codex:'Codex', workbuddy:'WorkBuddy', antigravity:'Antigravity', me:'我' };
 const INITIAL = { codex:'C', workbuddy:'W', antigravity:'A', me:'我' };
 const MODE_LABEL = { duplex:'双工（服务端拉起）', cooperative:'协作（队列自取）', cdp:'CDP 直控',
-                     queue:'投递（进桌面版会话）', hub:'本地接口（投给它自己，不用重启）' };
+                     queue:'投递（进桌面版会话）', hub:'本地接口（投给它自己，不用重启）',
+                     'app-server':'双向（能答选择题/审批）' };
 // 分段控件上只用两个字，标签太长会把三格撑变形
-const MODE_SHORT = { duplex:'双工', cooperative:'协作', cdp:'CDP', queue:'投递', hub:'接口' };
+const MODE_SHORT = { duplex:'双工', cooperative:'协作', cdp:'CDP', queue:'投递', hub:'接口',
+                     'app-server':'双向' };
 
 function toast(msg, bad){
   toastEl.textContent = msg;
@@ -912,13 +915,16 @@ async function loadOverview(){
   // 投递通道（Codex）—— 能不能发、为什么不能，服务端算好直接说。
   // 三个数字以前各占一格，把小卡片撑成一排仪表；归成一行就够看见处境了。
   const cq = OV.codex_queue || {};
+  CODEX_MODE = cq.mode || '';   // 服务端判的才是真走的，配置里写的可能是旧值
   const cqCard = document.getElementById('cqCard');
   if (!cq.enabled) {
     cqCard.hidden = true;
   } else {
     cqCard.hidden = false;
     const who = cq.thread ? esc(String(cq.thread).slice(0, 8)) + '…' : '未绑会话';
-    const line = `${who} · 队列 ${cq.pending || 0} 条 · 写锁：${cq.owner ? esc(cq.owner) : '空闲'}`;
+    const line = cq.mode === 'app-server'
+      ? `${who} · 双向通道（审批/选择题会到手机）`
+      : `${who} · 队列 ${cq.pending || 0} 条 · 写锁：${cq.owner ? esc(cq.owner) : '空闲'}`;
     document.getElementById('cqBody').innerHTML =
       `<div class="inline" style="font-size:12px;color:var(--sub);margin-bottom:${cq.hint ? '10px' : '0'}">${line}</div>`
       + (cq.hint ? `<div class="alert ${(cq.pending > 0 || cq.owner) ? 'warn' : 'ok'}"><span class="ic">${(cq.pending > 0 || cq.owner) ? '!' : '✓'}</span><span>${esc(cq.hint)}</span></div>` : '');
@@ -1159,7 +1165,8 @@ function renderSessionCards(){
     if (aid === 'antigravity' && mode === 'duplex') mode = 'hub';
     // Codex 只有两条路：投递（进桌面版会话，能同时看到）和双工（后台跑，看不见）。
     // cdp 不再出现在选项里——那是死路，以前摆出来等于让人自己撞墙。
-    const modeList = aid === 'codex' ? ['queue', 'duplex']
+    if (aid === 'codex' && CODEX_MODE) mode = CODEX_MODE;
+    const modeList = aid === 'codex' ? ['app-server', 'queue', 'duplex']
                    : (aid === 'antigravity' ? ['hub', 'cooperative', 'cdp']
                                             : ['duplex', 'cooperative', 'cdp']);
 
@@ -1174,12 +1181,12 @@ function renderSessionCards(){
             <select id="cqPick" class="grow"><option value="">载入最近会话…</option></select>
             <button class="btn" onclick="loadCodexTargets()">刷新</button>
           </div>
-          <span class="tip" style="margin-top:2px">列的就是桌面版侧栏里的对话（没起名字的显示首句）。接管只是把手机发的话续在这条历史后面，不会新开一条。不想搅进正在用的主线，就先在那里新建一条空对话，回来点「刷新」选它。</span>
+          <span class="tip" style="margin-top:2px">列的就是桌面版侧栏里的对话（没起名字的显示首句）。桌面版正开着这条时，它不让第二个写者进，房间会另起一条自己的会话接着做——历史不动、原来那条也不受影响。</span>
         </div>
         <div class="row" style="gap:8px;margin-bottom:12px">
           <button class="btn primary" onclick="codexTakeover()">一键接管</button>
         </div>
-        <div id="cqMsg" class="tip" style="min-height:16px">接管后手机发的话直接进这条会话，你在桌面版里能一起看到。</div>
+        <div id="cqMsg" class="tip" style="min-height:16px">点一次「一键接管」就行，之后不用再动任何开关。</div>
         <details style="margin-top:14px">
           <summary style="cursor:pointer;font-size:11.5px;color:var(--sub)">高级（一般不用动）</summary>
           <div class="seg mode" data-seg="${aid}" style="margin-top:12px">${modeList.map(m =>
@@ -1188,7 +1195,7 @@ function renderSessionCards(){
             <input type="text" data-s="${aid}" data-k="id" value="${esc(sp.id || '')}" placeholder="01a22ce5-..."></div>
           <div class="field"><label>显示名</label>
             <input type="text" data-s="${aid}" data-k="label" value="${esc(sp.label || '')}" placeholder="重构 data 管线"></div>
-          <span class="tip">投递 = 消息塞进这条活会话（桌面版里看得见）；双工 = 服务端自己起进程（界面里看不见）。留空 id 则自己新开一条。</span>
+          <span class="tip">双向 = 房间自己起 codex 进程，能收选择题和审批（默认，一键接管就选它）；投递 = 消息塞进这条活会话，桌面版看得见但手机上答不了；双工 = 服务端起 codex exec，界面里看不见。留空 id 则自己新开一条。</span>
         </details>
       </div>`;
     }
@@ -1323,7 +1330,7 @@ async function codexTakeover(){
     if (st.hint) lines.push(`${(st.pending || st.owner) ? '!' : '✓'} ${st.hint}`);
     // 先按新配置重画卡片（通道可能刚从别的改成投递），再写回message，
     // 否则重画会把刚写进去的结果冲掉。
-    (CFG.session_mode = CFG.session_mode || {}).codex = 'queue';
+    (CFG.session_mode = CFG.session_mode || {}).codex = d.mode || 'queue';
     (CFG.sessions = CFG.sessions || {}).codex = { id: d.thread, label: d.label || '' };
     renderSessionCards();
     const box = document.getElementById('cqMsg');

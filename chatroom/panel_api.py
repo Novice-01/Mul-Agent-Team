@@ -207,17 +207,22 @@ def _codex_queue_state(cfg: dict) -> dict:
     这些判断以前留给用户记（「先切走那个会话」「daemon 别停」），记不住就
     只看到「执行中」。放到概览里，面板和手机端能直接显示当前状态。
     """
-    mode = (cfg.get("session_mode") or {}).get("codex")
+    # 用 mode_of 而不是照抄配置：配置写 queue，实际可能已经走 app-server
+    # （能双向就双向，见 sessions.mode_of）。照抄会让概览说「投递、等桌面版接手」，
+    # 而实际跑的是另一条通道——正是那种「对着假状态排查」的坑。
+    import sessions as _sessions
+    mode = _sessions.mode_of("codex", cfg)
     tid = str(((cfg.get("sessions") or {}).get("codex") or {}).get("id") or "").strip()
-    # 老配置里可能还留着 codex: cdp。那条路走不通（见 put_sessions 里的说明），
-    # 而 mode_of 已经把它改判成投递，所以这里按 queue 去查，否则概览会显示
-    # 「没启用」——明明能发，却说没配。
-    legacy_cdp = mode == "cdp"
-    if legacy_cdp:
-        mode = "queue"
-    state = {"enabled": mode == "queue", "mode": mode or "", "thread": tid,
+    state = {"enabled": mode in ("queue", "app-server"), "mode": mode or "", "thread": tid,
              "pending": 0, "locked": False, "owner": "", "hint": ""}
+    if mode == "app-server":
+        state["hint"] = ("双向：它要你选/要你点头会直接送到手机，答了它接着做"
+                         "（房间里给它单开一条线程，不占你桌面版那条）")
+        return state
     if mode != "queue":
+        fallback = getattr(_sessions, "CODEX_FALLBACK_WHY", "")
+        if fallback and (cfg.get("session_mode") or {}).get("codex") in ("queue", "duplex", None):
+            state["hint"] = f"双向通道没起来（{fallback}），这轮只能投递——选择题得你上电脑点"
         return state
     try:
         from drivers import rollout
@@ -244,7 +249,7 @@ def _codex_queue_state(cfg: dict) -> dict:
                          "占着也不是一定失败，只是可能要等一下")
     else:
         state["hint"] = "可以发：消息会直接进 Codex 桌面版那条会话"
-    if legacy_cdp:
+    if (cfg.get("session_mode") or {}).get("codex") == "cdp":
         state["hint"] = ("配置里还写着 CDP——Codex 桌面版不允许调试端口，这条走不通，"
                          "已按投递处理；点「一键接管」把配置改回来")
     return state
@@ -664,10 +669,22 @@ async def codex_takeover(request: Request):
     # 不是它叫什么。真要看文件名去 rollout 目录。
     steps.append({"ok": True, "text": "会话文件找到了，这条会话能被读到"})
 
-    ok, msg = await asyncio.to_thread(_daemon_up, cfg)
-    steps.append({"ok": ok, "text": msg})
-
-    cfg.setdefault("session_mode", {})["codex"] = "queue"
+    # 接管选哪条通道，不该由用户去 config 里写。
+    # 「能双向就双向」：双向才答得了审批和选择题，而这是接管之后唯一要的
+    # 效果；投递只在这台 codex 没有 app-server 子命令时才用，并且当场说清
+    # 代价（手机上答不了，得去电脑前点）—— 别让人以为接管完就什么都有了。
+    import codex_app_server
+    bidi, why = await asyncio.to_thread(codex_app_server.available, cfg)
+    if bidi:
+        cfg.setdefault("session_mode", {})["codex"] = "app-server"
+        steps.append({"ok": True, "text": "通道：双向 —— 它要你选/要你点头会直接送到手机"})
+    else:
+        # 投递才需要 daemon 来接手，双向是我们自己起进程，不用它
+        ok, msg = await asyncio.to_thread(_daemon_up, cfg)
+        steps.append({"ok": ok, "text": msg})
+        cfg.setdefault("session_mode", {})["codex"] = "queue"
+        steps.append({"ok": False,
+                      "text": f"通道：投递（{why}）—— 能派活，但需要审批时手机上答不了"})
     sess = dict(cfg.get("sessions") or {})
     spec = dict(sess.get("codex") or {})
     spec["id"] = want
@@ -679,8 +696,10 @@ async def codex_takeover(request: Request):
     _ctx["db"].set_agent("codex", session_label=spec.get("label") or "")
 
     state = _codex_queue_state(_read_cfg())
-    steps.append({"ok": True, "text": f"通道已设为投递，目标是 {spec.get('label') or want[:8]}"})
+    steps.append({"ok": True,
+                  "text": f"接管完成，目标是 {spec.get('label') or want[:8]}；之后不用再点任何开关"})
     return {"ok": True, "backup": backup, "thread": want, "label": spec.get("label") or "",
+            "mode": cfg.get("session_mode", {}).get("codex") or "",
             "steps": steps, "state": state}
 
 

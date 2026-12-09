@@ -183,7 +183,16 @@ def check_codex_queue(cfg: dict) -> None:
     这两条任意一条不成立，症状都是「消息发出去了但没人接」，而界面只说
     「执行中」——不在这两项里提前喊一声，排查会很痛苦。
     """
-    if _mode_of("codex", cfg) != "queue":
+    mode = _mode_of("codex", cfg)
+    if mode == "app-server":
+        # 双向通道：不用等桌面版来接手，也就不查队列；但要确认它真起得来，
+        # 否则「能答审批」这句承诺是空的。
+        import codex_app_server
+        ok, why = codex_app_server.available(cfg)
+        add(OK if ok else WARN, "Codex app-server（双向）",
+            "能接住选择题/审批" if ok else f"配成双向但起不来：{why}")
+        return
+    if mode != "queue":
         return
     exe = (cfg.get("codex_cmd") or ["codex"])[0]
     try:

@@ -24,10 +24,79 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import time
 from typing import Callable
 
 ASK_METHOD = "item/tool/requestUserInput"
+
+# 「这台机器上的 codex 到底认不认 app-server」的答案缓存：命令 → (问到的时间, 结论, 原因)。
+# 面板一次刷新会连着问好几遍「codex 走哪条通道」，每次都 fork 一个 codex 太浪费。
+_CHAN_CACHE: dict[tuple, tuple[float, bool, str]] = {}
+_CHAN_TTL = 120.0
+
+
+def cmd_of(cfg: dict) -> list[str]:
+    """起 app-server 的完整命令。测试和特殊安装可用 app_server_cmd 覆盖。"""
+    explicit = cfg.get("app_server_cmd")
+    if explicit:
+        if isinstance(explicit, str):
+            return [explicit]
+        return [str(x) for x in explicit]
+    import sessions  # 复用命令解析，避免两处实现漂移
+    cmd = cfg.get("codex_cmd") or ["codex", "exec", "{prompt}"]
+    base, _ = sessions._resolve(str(cmd[0]))
+    return base + ["app-server"]
+
+
+def available(cfg: dict) -> tuple[bool, str]:
+    """codex 这条通道能不能双向。返回 (能用, 为什么)。
+
+    为什么需要问这一句：queue 是单向投递——消息进得去，答案出不来，所以
+    「要不要你点」这类问题它答不了。app-server 是唯一能答的通道，可是老版本
+    codex 根本没有这个子命令，硬切会让每次派活都失败。于是判一句再定，
+    起得来就双向、起不来就退回投递，让用户不必记这个开关。
+    """
+    force = (os.environ.get("AGENTROOM_CODEX_CHANNEL") or "").strip().lower()
+    if force in ("queue", "cooperative"):
+        return False, f"AGENTROOM_CODEX_CHANNEL={force}"
+    if force in ("app-server", "appserver"):
+        return True, f"AGENTROOM_CODEX_CHANNEL={force}"
+    if cfg.get("app_server_cmd"):
+        # 显式给了启动命令就是「我说了算」，不再去探——测试用的假服务端经不起 --help
+        return True, "配置里指定了 app_server_cmd"
+
+    exe = cmd_of(cfg)
+    key = tuple(exe) + (str(cfg.get("app_server_model") or ""),)
+    now = time.time()
+    hit = _CHAN_CACHE.get(key)
+    if hit and now - hit[0] < _CHAN_TTL:
+        return hit[1], hit[2]
+    ok, why = _probe(exe)
+    _CHAN_CACHE[key] = (now, ok, why)
+    return ok, why
+
+
+def _probe(exe: list[str]) -> tuple[bool, str]:
+    """`codex app-server --help`：认得这个子命令就退出 0。
+
+    只探子命令存不存在，不起真服务——真起来会占住一条 thread，而这里只是
+    想知道「有没有这个口」。3 秒足够，慢就是不对劲。
+    """
+    try:
+        out = subprocess.run(exe + ["--help"], capture_output=True, text=True, timeout=3)
+    except FileNotFoundError:
+        return False, f"没找到 {exe[0]}"
+    except subprocess.TimeoutExpired:
+        return False, "问 --help 超时（codex 卡住了？）"
+    except OSError as exc:
+        return False, f"起不来：{exc}"
+    blob = (out.stdout or "") + (out.stderr or "")
+    if out.returncode != 0:
+        first = next((ln.strip() for ln in blob.splitlines() if ln.strip()), "")
+        return False, f"这个 codex 没有 app-server 子命令" + (f"（{first[:60]}）" if first else "")
+    return True, "app-server 可用"
+
 
 
 class AppServerError(RuntimeError):
@@ -58,19 +127,8 @@ class CodexAppServer:
 
     @property
     def exe(self) -> list[str]:
-        """起 app-server 的完整命令。
-
-        app_server_cmd 优先（测试和特殊安装用）；否则取 codex_cmd 的第一个
-        token 解析成可执行路径，再补 "app-server"。codex_cmd 里可能有
-        `{prompt}` 这种占位符，绝不能整条拿来用——那会把提示词当成子命令。
-        """
-        explicit = self.cfg.get("app_server_cmd")
-        if explicit:
-            return [str(x) for x in explicit]
-        import sessions  # 复用命令解析，避免两处实现漂移
-        cmd = self.cfg.get("codex_cmd") or ["codex", "exec", "{prompt}"]
-        base, _ = sessions._resolve(str(cmd[0]))
-        return base + ["app-server"]
+        """起 app-server 的完整命令，见 cmd_of()。"""
+        return cmd_of(self.cfg)
 
     @property
     def model(self) -> str:
@@ -372,7 +430,13 @@ class CodexAppServer:
             await self.request("thread/resume", {"threadId": bound, "cwd": cwd}, timeout=60)
             return bound
         except AppServerError as exc:
-            if "active writer" not in str(exc):
+            # 两种情况都得自己开一条，不能把这一轮直接判死：
+            #   active writer —— 桌面版正握着这条会话的写权限（最常见，桌面版开着就这样）
+            #   no rollout    —— 绑的那条已经没有轨迹文件了（会话被删/换机器/刚建没跑过）
+            # 以前只放过 active writer，后一种会把错误原样抛给用户，症状是
+            # 「刚接管完，第一次派活就报错」。
+            why = str(exc)
+            if "active writer" not in why and "no rollout" not in why and "not found" not in why:
                 raise
         r = await self.request("thread/start", {"cwd": cwd}, timeout=60)
         new_id = str(((r or {}).get("thread") or {}).get("id") or "")
@@ -380,8 +444,13 @@ class CodexAppServer:
             raise AppServerError("thread/start 没返回新的 thread id")
         self._save_own(bound, new_id)
         if on_chunk:
-            ret = on_chunk("_（桌面版正开着那条会话，它不让第二个写者进；这轮我开了一条"
-                           "房间自己的 Codex 会话。想接着原来那条，把桌面版里那条关掉再发一次。）_")
+            if "active writer" in why:
+                note = ("_（桌面版正开着那条会话，它不让第二个写者进；这轮我开了一条"
+                        "房间自己的 Codex 会话。想接着原来那条，把桌面版里那条关掉再发一次。）_")
+            else:
+                note = ("_（绑定那条会话的轨迹已经不在了，我在房间里新开了一条；"
+                        "要换回原来那条，去面板重新接管一次。）_")
+            ret = on_chunk(note)
             if asyncio.iscoroutine(ret):
                 await ret
         return new_id
@@ -405,6 +474,12 @@ class CodexAppServer:
                 "threadId": tid,
                 "input": [{"type": "text", "text": prompt}],
                 "cwd": self.cfg.get("workdir"),
+                # 审批策略显式下发，不靠用户机器上 config.toml 的默认值。
+                # 默认值可能是 never（全自动）——那样它永远不问，手机上自然也
+                # 就没有可点的卡片；用户会以为「审批功能坏了」。
+                # require_approval=true → on-request：要越界（写盘/联网/越出工作区）
+                # 就停下来问，问到的是我们，再推到手机上。
+                "approvalPolicy": "on-request" if self.cfg.get("require_approval", True) else "never",
             }
             if self.model:
                 params["model"] = self.model

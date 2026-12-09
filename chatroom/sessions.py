@@ -1250,6 +1250,10 @@ class CooperativeSession:
 # 所以它的兜底是双工：至少还能起 `codex exec` 把话送到。
 DEFAULT_MODE = {"codex": "duplex"}
 
+# codex 没能走成双向时的原因（「codex 版本太老」「被判死了」…）。
+# 面板和自检读它来解释「为什么没有选择题」，比让人猜好。
+CODEX_FALLBACK_WHY = ""
+
 # Codex 能走的通道就两种。cdp 在这里是死路：桌面版（ChatGPT.app）把
 # allowDevtools 关着，--remote-debugging-port 只在启动瞬间打印一行就关，
 # 探不到页面；写进配置的人会以为「配好了」，实际每次派活都超时。
@@ -1266,12 +1270,24 @@ ANTIGRAVITY_MODES = ("hub", "cooperative", "cdp")
 def mode_of(agent_id: str, cfg: dict) -> str:
     """某成员当前的通道。面板展示和真正派活必须用同一个判断，否则会对着假状态排查。"""
     mode = (cfg.get("session_mode") or {}).get(agent_id) or DEFAULT_MODE.get(agent_id, "cooperative")
-    if agent_id == "codex" and mode == "cdp":
-        return "queue"
-    # app-server 是 Codex 唯一能回答选择题的通道（见 codex_app_server.py）。
-    # 显式配了才走，不自动切换——它要求 app-server 能被服务端起起来。
-    if agent_id == "codex" and mode == "app-server":
-        return "app-server"
+    # Codex：能双向就双向，不叫人去改配置。
+    #
+    # queue 是单向投递——话塞得进去，答案出不来。所以「要不要你点」这类问题
+    # 它挂在那条 WAITING 上等，等到超时（要么你去电脑前点，要么这一轮白跑）。
+    # app-server 是唯一有回答通道的接法，而它只是「codex 有没有这个子命令」的
+    # 客观问题，不是用户该记的开关：起得来就走它，起不来退回投递。
+    # 老配置里 codex: cdp 早就是死路了（桌面版关着 devtools），一并在这里收掉。
+    if agent_id == "codex":
+        try:
+            from codex_app_server import available
+            ok, why = available(cfg)
+        except Exception as exc:  # 探不通就当没有，别因为一句探测把派活打死
+            ok, why = False, f"探测失败：{exc}"
+        if ok:
+            return "app-server"
+        # 探不到就把原因留给面板/自检显示，否则用户只看到「没有选择题」而没有线索
+        global CODEX_FALLBACK_WHY
+        CODEX_FALLBACK_WHY = why
     # Antigravity 的三条路各有前提，这里按「现在真的能用哪条」判，而不是照抄配置：
     #
     #   hub         接口在（桌面版开着）+ 手里有会话 → 直接投，不用重启
@@ -1279,6 +1295,8 @@ def mode_of(agent_id: str, cfg: dict) -> str:
     #               只有 hub 彻底不可用（应用没开 / 老版本没这个接口）时才值得走，
     #               否则为了一个通道去中断用户手上的活（启动器拉起来的还得重来一遍）
     #   cooperative 没绑会话就没法投；退回队列等人工接手，别把任务直接判失败
+    if agent_id == "codex" and mode == "cdp":
+        return "queue"
     if agent_id == "antigravity" and mode in ("cdp", "cooperative"):
         spec = (cfg.get("sessions") or {}).get(agent_id) or {}
         bound = str(spec.get("id") or "").strip()

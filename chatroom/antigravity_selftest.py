@@ -91,6 +91,17 @@ def main() -> None:
         cwd=BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     try:
+        # 等 chrome 真的把调试端口开起来再发：只等服务端 /health 是不够的，
+        # chrome 冷启动偶尔要两秒，此时派活会落在一个还没就绪的端口上 →
+        # 「没有收到 IDE 面板的回复」。这条自测以前偶发红就是它。
+        deadline0 = time.time() + 20
+        while time.time() < deadline0:
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
+                break
+            except Exception:
+                time.sleep(0.2)
         for _ in range(80):
             try:
                 urllib.request.urlopen(BASE + "/api/health", timeout=1)
