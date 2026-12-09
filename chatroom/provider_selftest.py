@@ -28,6 +28,9 @@ def main():
     a2 = adapters.get("codex", CFG)
     assert a1 is a2, "同一个 agent 不该反复建 adapter"
     assert getattr(a1, "driver_id", "") == "duplex"
+    # mode 是上游（/api/state、面板概览）唯一读的字段。注册表刚接过来时漏了它，
+    # getattr(v, "mode", v.kind) 就静默退回 kind，界面把 hub 当 duplex 显示。
+    assert getattr(a1, "mode", "") == "duplex", getattr(a1, "mode", None)
     print("[3/5] adapter 复用 OK")
 
     # 改配置让驱动变化，再 get 必须换 adapter（否则面板和实际对不上）
@@ -36,6 +39,7 @@ def main():
     a3 = adapters.get("codex", cfg2)
     assert a3 is not a1, "驱动变了 adapter 没换"
     assert getattr(a3, "driver_id", "") == "queue"
+    assert getattr(a3, "mode", "") == "queue", "换了驱动，mode 没跟着换"
     print("[4/5] 驱动切换后 adapter 重建 OK")
 
     adapters.drop("codex")

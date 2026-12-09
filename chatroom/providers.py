@@ -115,9 +115,15 @@ class AdapterRegistry:
         adapter = self._adapters.get(agent_id)
         if adapter is None or getattr(adapter, "driver_id", None) != inst.driver_id:
             adapter = DRIVERS[inst.driver_id].build(agent_id, cfg)
-            # 打个标记，方便排查「面板说 hub，实际跑的是 cdp」这类错位
+            # 打两个标记：
+            #   driver_id  排查「面板说 hub，实际跑的是 cdp」这类错位用
+            #   mode       上层（/api/state、面板概览）读的就是它
+            # mode 必须在这里补上。以前由 sessions.build() 写，走注册表之后那条路
+            # 不再经过，getattr(v, "mode", v.kind) 就静默退回 kind —— 面板上
+            # Antigravity 明明走的是 hub，却被当成 duplex，连「· 本地接口」都补不出来。
             try:
                 adapter.driver_id = inst.driver_id
+                adapter.mode = inst.driver_id
             except AttributeError:
                 pass
             self._adapters[agent_id] = adapter
