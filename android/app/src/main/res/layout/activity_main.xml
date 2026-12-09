@@ -173,6 +173,11 @@
                 android:visibility="gone" />
         </FrameLayout>
 
+        <!-- agent 的选择题面板：跟输入区一体，收起是胶囊、展开是卡片 -->
+        <include
+            android:id="@+id/askPanel"
+            layout="@layout/ask_panel" />
+
         <!-- 快捷指令：常显。点一下只把 /c、/w、/a 前缀塞进输入框，发之前还能改 -->
         <HorizontalScrollView
             android:id="@+id/quickRow"

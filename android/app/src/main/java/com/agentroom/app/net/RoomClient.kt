@@ -568,6 +568,43 @@ class RoomClient(baseUrl: String, token: String,
     }
 
     /**
+     * 回答选择题（新格式）：支持多选、自定义答案、跳过。
+     * 老的 answer(id, choice) 保留，给还没改的地方兜底。
+     */
+    fun answer(id: Long, choices: List<Int>, custom: String, dismiss: Boolean,
+               onDone: (String?) -> Unit) {
+        val body = JSONObject()
+            .put("id", id)
+            .put("choices", org.json.JSONArray().apply { choices.forEach { put(it) } })
+            .put("custom", custom)
+            .put("dismiss", dismiss)
+            .toString()
+        val req = Request.Builder()
+            .url("$base/api/answer")
+            .header("x-token", token)
+            .post(body.toRequestBody(jsonType))
+            .build()
+        val call = api.newCall(req)
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                post { onDone(e.message ?: "网络错误") }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    when {
+                        it.isSuccessful -> post { onDone(null) }
+                        it.code in listOf(409, 404) -> post { onDone("这条选择已经过期") }
+                        it.code == 401 -> post { onDone("口令不对") }
+                        else -> post { onDone("服务端返回 ${it.code}") }
+                    }
+                }
+            }
+        })
+    }
+
+    /**
      * 权限审批：允许/拒绝一条危险指令。和 answer 一样不能长超时——
      * 手机信号差时 15 秒还没回就当没送出去，让用户能再点一次。
      */

@@ -659,19 +659,45 @@ async def run_duplex(task: dict, agent_id: str) -> None:
     async def on_chunk(line: str) -> None:
         await broadcast({"type": "chunk", "id": stream_msg["id"], "text": line})
 
-    async def on_prompt(question: str, options: list[str]):
+    async def on_prompt(question: str, options: list[str], spec: dict | None = None):
         """agent 卡在「等你选」上：把题面和选项发出去，然后等人回。
 
-        fmt 用 ask 而不是 plain：客户端据此把它渲染成「问题 + 一排按钮」，
-        而不是一条普通气泡。答案回来后把这条消息改成纯文本（带已选项），
-        前端收到 final 帧自然会换成文本、按钮消失——不用再定义一个事件类型。
+        fmt 用 ask 而不是 plain：客户端据此把它渲染成「问题 + 选项卡片」。
+        spec 是驱动给的附加能力（multiSelect / allowCustomAnswer / dismissible /
+        结构化选项），缺省值让老驱动和老客户端照常工作。
+
+        答案支持三种形态，混在一条消息里回：
+          {"choice": 2}                    单选（老客户端只回一个整数也认）
+          {"choices": [0, 2], "custom": ""}  多选 + 自定义答案
+          {"dismiss": true}                跳过不答
+        回写时统一转成人类可读的一行正文，前端收到 final 就把卡片换成文本。
         """
+        spec = spec or {}
+        # 结构化选项：驱动可能给 [{label, description, preview}]，也可能只给字符串。
+        raw_opts = spec.get("options") or options
+        details = []
+        for i, o in enumerate(raw_opts):
+            if isinstance(o, dict):
+                details.append({
+                    "label": str(o.get("label") or o.get("text") or
+                                 (options[i] if i < len(options) else "")),
+                    "description": str(o.get("description") or ""),
+                    "preview": str(o.get("preview") or ""),
+                })
+            else:
+                details.append({"label": str(o), "description": "", "preview": ""})
+        ask_meta = {
+            "options": options,
+            "details": details,
+            "multiSelect": bool(spec.get("multiSelect", False)),
+            "allowCustomAnswer": bool(spec.get("allowCustomAnswer", True)),
+            "dismissible": bool(spec.get("dismissible", True)),
+        }
         ask = db.add_message(agent_id, "ask", question or "（需要你选择）",
-                             task_id=tid, meta={"options": options}, fmt="ask")
+                             task_id=tid, meta=ask_meta, fmt="ask")
         # meta 要一起带上：add_message 的返回值里没有 meta，而两端的 render
-        # 都靠 meta.options 拿选项。重连走 bootstrap 时是从库里读的，那份有。
-        await broadcast({"type": "message",
-                         "data": {**ask, "meta": {"options": options}}})
+        # 都靠它拿选项和能力开关。重连走 bootstrap 时是从库里读的，那份有。
+        await broadcast({"type": "message", "data": {**ask, "meta": ask_meta}})
         # 成员状态保持 working，只把 activity 改掉：状态机里没有 waiting，
         # 多造一个状态会让两端的头像/圆点显示不一致。
         db.set_agent(agent_id, "working", "等你选择")
@@ -680,21 +706,45 @@ async def run_duplex(task: dict, agent_id: str) -> None:
         fut = asyncio.get_running_loop().create_future()
         PENDING_ANSWERS[ask["id"]] = fut
         try:
-            choice = await fut
+            answer = await fut
         finally:
             PENDING_ANSWERS.pop(ask["id"], None)
 
-        picked = options[choice] if 0 <= choice < len(options) else f"#{choice}"
-        text = f"{question}\n\n→ 已选择：{picked}"
+        # 老客户端回整数，新客户端回 dict；统一成 dict
+        if isinstance(answer, int):
+            answer = {"choice": answer}
+        if not isinstance(answer, dict):
+            answer = {}
+        choices = answer.get("choices")
+        if choices is None and "choice" in answer:
+            choices = [answer["choice"]]
+        choices = [int(c) for c in (choices or []) if isinstance(c, int) and 0 <= c < len(options)]
+        custom = str(answer.get("custom") or "").strip()
+        dismissed = bool(answer.get("dismiss"))
+
+        picked = [options[c] for c in choices]
+        if dismissed:
+            summary = "已跳过，没有作答"
+        else:
+            summary = "已选择：" + ("、".join(picked) if picked else "（未选项）")
+            if custom:
+                summary += f"\n补充：{custom}"
+        text = f"{question}\n\n→ {summary}"
         db.set_message_content(ask["id"], text, "plain",
-                               meta={"options": options, "chosen": choice})
+                               meta={**ask_meta, "chosen": choices, "custom": custom,
+                                     "dismissed": dismissed})
         await broadcast({"type": "final", "id": ask["id"], "text": text,
                          "fmt": "plain", "steps": [], "task": tid,
                          "agent": agent_id, "status": "running"})
         # 选完了接着干活，别让成员列表一直停在「等你选择」上
         db.set_agent(agent_id, "working", f"执行 {tid}")
         await broadcast({"type": "agents", "data": db.agents()})
-        return choice
+        # 驱动拿到的答案：单选给整数（兼容老驱动），多选/自定义给 dict
+        if dismissed:
+            return {"dismiss": True}
+        if len(choices) == 1 and not custom:
+            return choices[0]
+        return {"choices": choices, "custom": custom}
 
     text, ok = await sess.run(prompt, on_chunk, on_prompt)
     text = text or "(无输出)"
@@ -1045,22 +1095,39 @@ async def send(request: Request):
 async def answer(request: Request):
     """回答 agent 的「选择题」。
 
-    body: {"id": <ask 消息 id>, "choice": <选项序号>}
-    回的是「这条选择收到没有」，不是「agent 跑完了」——解答之后它还在继续
-    干活，结果照常走 chunk/final 推回来。所以这里必须立刻返回，不能 await
-    派发，否则手机端又会在 20 秒后报超时。
+    老格式 {"id", "choice": 序号} 仍然支持（旧版 App）。
+    新格式 {"id", "choices": [序号...], "custom": "文字", "dismiss": bool}：
+      - 单选传 choices 一项
+      - 多选传多项
+      - 自定义答案走 custom
+      - 跳过不答走 dismiss:true
+    回的是「答案收到没有」，不是「agent 跑完了」——答完它还在继续干活，
+    结果照常走 chunk/final。所以这里必须立刻返回，不能 await 派发。
     """
     auth(request)
     body = await request.json()
     try:
         mid = int(body.get("id") or 0)
-        choice = int(body.get("choice") or 0)
     except (TypeError, ValueError):
-        raise HTTPException(400, "id / choice 必须是整数")
+        raise HTTPException(400, "id 必须是整数")
     fut = PENDING_ANSWERS.get(mid)
     if fut is None or fut.done():
         raise HTTPException(409, "这条选择已经过期（agent 不在等它了）")
-    fut.set_result(choice)
+
+    if "choice" in body:
+        try:
+            answer_data = {"choice": int(body["choice"])}
+        except (TypeError, ValueError):
+            raise HTTPException(400, "choice 必须是整数")
+    else:
+        answer_data = {
+            "choices": body.get("choices") or [],
+            "custom": str(body.get("custom") or ""),
+            "dismiss": bool(body.get("dismiss")),
+        }
+        if not answer_data["choices"] and not answer_data["custom"] and not answer_data["dismiss"]:
+            raise HTTPException(400, "至少选一项、写自定义答案，或者明确跳过")
+    fut.set_result(answer_data)
     return {"ok": True}
 
 

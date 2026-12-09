@@ -654,6 +654,39 @@ class CDPDriver:
 }})()"""
         return bool(await self.eval(js))
 
+    async def _fill_custom(self, text: str) -> bool:
+        """把自定义答案填进选择题卡片里的输入框，尽力而为。
+
+        没有 ask_custom 选择器就返回 False——驱动没法猜哪个输入框是答案框，
+        猜错会把文字填到别的地方。配了选择器就找卡片里的 input/textarea 填。
+        """
+        sel = (self.cfg.get("ask_custom") or "").strip()
+        if not sel or not text:
+            return False
+        js = """(() => {
+  const card = document.querySelector(%s);
+  if (!card) return false;
+  const box = card.querySelector('textarea,input[type="text"],[contenteditable="true"]');
+  if (!box) return false;
+  const val = %s;
+  box.focus();
+  if (box.isContentEditable) box.textContent = val;
+  else box.value = val;
+  box.dispatchEvent(new Event('input', {bubbles: true}));
+  box.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+})()""" % (json.dumps(sel), json.dumps(text))
+        return bool(await self.eval(js))
+
+    async def _click_dismiss(self) -> bool:
+        """跳过/取消这道题，尽力而为。没有 ask_dismiss 选择器就不动。"""
+        sel = (self.cfg.get("ask_dismiss") or "").strip()
+        if not sel:
+            return False
+        return bool(await self.eval(
+            "(() => { const b = document.querySelector(%s); if (!b) return false;"
+            " b.click(); return true; })()" % json.dumps(sel)))
+
     async def _wait_ask_gone(self, limit: float = 20.0) -> None:
         """点完等卡片消失。它还在的时候读正文，读到的是同一段，白等一轮。"""
         end = time.time() + limit
@@ -809,21 +842,57 @@ class CDPDriver:
                             asked_sig = sig
                             self.last_stats["asked"] = True
                             t_wait = time.time()
-                            choice = await on_prompt(card.get("question") or "", opts)
+                            # spec 告诉服务端这道题能不能多选、能不能自定义、能不能跳过。
+                            # 驱动只能从卡片文本读选项，结构化能力靠 config 的 ask_spec。
+                            spec = dict(self.cfg.get("ask_spec") or {})
+                            spec.setdefault("options", opts)
+                            # 老驱动/老测试的 on_prompt 只接 (question, options)；
+                            # 新服务端接三个参数。用签名探测兼容两种，别硬改测试。
+                            import inspect
+                            argc = len(inspect.signature(on_prompt).parameters)
+                            if argc >= 3:
+                                answer = await on_prompt(card.get("question") or "", opts, spec)
+                            else:
+                                answer = await on_prompt(card.get("question") or "", opts)
                             # 等人回答的时间不算进 timeout：人可能在外面，
                             # 半小时才回也应当能接上，不该判它超时。
                             deadline += time.time() - t_wait
                             last_change = time.time()
                             stall_since = 0.0
-                            if choice is None or not (0 <= int(choice) < len(opts)):
+
+                            # 老驱动只会回整数（单选），新服务端可能回 dict。
+                            if isinstance(answer, dict):
+                                if answer.get("dismiss"):
+                                    await self._click_dismiss()
+                                    self.last_stats["ask_dismissed"] = True
+                                    await self._wait_ask_gone()
+                                    last_change = time.time()
+                                    continue
+                                picked = [int(c) for c in (answer.get("choices") or [])
+                                          if 0 <= int(c) < len(opts)]
+                                custom = str(answer.get("custom") or "")
+                                if custom:
+                                    await self._fill_custom(custom)
+                            else:
+                                try:
+                                    picked = [int(answer)] if answer is not None else []
+                                except (TypeError, ValueError):
+                                    picked = []
+                                custom = ""
+                            if not picked and not custom:
                                 break
-                            self.last_stats["answer"] = int(choice)
-                            if not await self._click_option(int(choice)):
-                                # 没点到（页面重绘、选项文案变了）：清掉签名，
-                                # 下一轮重新问一次，别静默吞掉这次选择。
+                            # 多选逐项点；点完一项卡片可能重绘，索引会变，
+                            # 失败就清签名下一轮重问（不静默吞）。
+                            click_ok = True
+                            for idx in picked:
+                                if not await self._click_option(idx):
+                                    click_ok = False
+                                    break
+                            if not click_ok:
                                 asked_sig = ""
                                 self.last_stats["ask_click_failed"] = True
                                 continue
+                            self.last_stats["answer"] = picked[0] if picked else -1
                             await self._wait_ask_gone()
                             last_change = time.time()
                         continue

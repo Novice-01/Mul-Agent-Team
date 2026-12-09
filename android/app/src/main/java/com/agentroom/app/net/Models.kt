@@ -27,6 +27,11 @@ data class Msg(
      * 顺序就是服务端给 agent 看的顺序，回传时只回序号。
      */
     val options: List<String> = emptyList(),
+    /** 结构化选项：label / description / preview。空时退回用 options 显示 */
+    val askDetails: List<AskOption> = emptyList(),
+    val askMultiSelect: Boolean = false,
+    val askAllowCustom: Boolean = true,
+    val askDismissible: Boolean = true,
     /** 权限审批：fmt=="approval" 时带任务号；已批准/拒绝后 decision 非空 */
     val approvalTask: String = "",
     val approvalMode: String = "",
@@ -45,6 +50,13 @@ data class Msg(
     val isApproval: Boolean get() = fmt == "approval"
     val approvalPending: Boolean get() = isApproval && approvalDecision.isEmpty()
 }
+
+/** 一道选择题的选项：标题 + 可选描述 + 可选 Markdown 预览 */
+data class AskOption(
+    val label: String,
+    val description: String = "",
+    val preview: String = "",
+)
 
 /** 产物。文件按 id 存在服务端，手机点下载/预览时才去取。 */
 data class Artifact(
@@ -115,12 +127,29 @@ object Json {
         live = metaObj(o.opt("meta"))?.optBoolean("stream", false) ?: false,
         artifact = metaObj(o.opt("meta"))?.optJSONObject("artifact")?.let { Artifact.from(it) },
         options = strList(metaObj(o.opt("meta"))?.optJSONArray("options")),
+        askDetails = askOptions(metaObj(o.opt("meta"))?.optJSONArray("details")),
+        askMultiSelect = metaObj(o.opt("meta"))?.optBoolean("multiSelect", false) ?: false,
+        askAllowCustom = metaObj(o.opt("meta"))?.optBoolean("allowCustomAnswer", true) ?: true,
+        askDismissible = metaObj(o.opt("meta"))?.optBoolean("dismissible", true) ?: true,
         approvalTask = metaObj(o.opt("meta"))?.optString("task", "") ?: "",
         approvalMode = metaObj(o.opt("meta"))?.optString("mode", "") ?: "",
         approvalDecision = metaObj(o.opt("meta"))?.optString("decision", "") ?: "",
         approvalReason = metaObj(o.opt("meta"))?.optString("reason", "") ?: "",
         taskId = o.optString("task_id", ""),
     )
+
+    /** 结构化选项，坏数据跳过；老服务端没有 details 时返回空，UI 退回 options */
+    fun askOptions(arr: JSONArray?): List<AskOption> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<AskOption>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val label = o.optString("label", "")
+            if (label.isEmpty()) continue
+            out.add(AskOption(label, o.optString("description", ""), o.optString("preview", "")))
+        }
+        return out
+    }
 
     /** 字符串数组（选项、标签这类），脏数据直接跳过，不影响整条消息 */
     fun strList(arr: JSONArray?): List<String> {

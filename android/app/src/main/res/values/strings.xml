@@ -118,6 +118,13 @@
     <string name="ask_hint_named">%1$s 在等你选一项</string>
     <string name="ask_hint">选一项</string>
     <string name="ask_cancel">取消</string>
+    <string name="ask_bar_title">等待你的选择</string>
+    <string name="ask_card_title">回答问题后继续</string>
+    <string name="ask_submit">提交答案</string>
+    <string name="ask_dismiss">跳过，不回答</string>
+    <string name="ask_custom_hint">或者直接写下你的答案…</string>
+    <string name="ask_multi_hint">可多选</string>
+    <string name="ask_need_answer">至少选一项或写点什么</string>
 
     <string name="empty_title">还没有消息</string>
     <string name="empty_body">在下面说一句，家里那台电脑上的 agent 会收到。\n想指定谁来做，点左边的「+」用快捷指令。</string>

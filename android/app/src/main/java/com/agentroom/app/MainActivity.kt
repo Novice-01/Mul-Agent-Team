@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
     private lateinit var input: EditText
     private lateinit var btnSend: TextView
     private lateinit var newMsgs: TextView
+    private lateinit var askPanel: AskPanel
 
     /**
      * 已经画在屏幕上、但服务端还没回执的自己那条消息（本地 id 是负数）。
@@ -286,6 +287,9 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     private fun setupList() {
+        askPanel = AskPanel(findViewById(android.R.id.content), client,
+            onAnswered = { id -> adapter.rebind(id) },
+            toast = { msg -> toast(msg) })
         adapter = ChatAdapter(
             { m -> messageActions(m) },
             { a, inline -> openArtifact(a, inline) },
@@ -413,6 +417,8 @@ class MainActivity : AppCompatActivity(), RoomListener {
         renderMembers()
         renderSubtitle()
         scrollToBottom()
+        // 重连时服务端可能还在等一道题的答案：从历史里把最后一条未答的 ask 恢复出来
+        messages.lastOrNull { it.isAsk }?.let { askPanel.show(it) }
     }
 
     override fun onMessage(m: Msg) {
@@ -428,6 +434,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
                 return
             }
         }
+        if (m.isAsk) askPanel.show(m)   // 选择题走输入区上方的常驻面板
         val stick = atBottom()
         adapter.append(m)
         syncEmpty()
@@ -447,6 +454,7 @@ class MainActivity : AppCompatActivity(), RoomListener {
     }
 
     override fun onFinal(id: Long, text: String, fmt: String, steps: List<Step>) {
+        askPanel.clear(id)   // 答完（或服务端改成纯文本）就收起面板
         val stick = atBottom()
         adapter.finish(id, text, fmt, steps)
         if (stick) scrollToBottom()
